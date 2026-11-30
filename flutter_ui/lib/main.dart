@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'services/obs_bridge.dart';
 import 'theme/obs_theme.dart';
+import 'widgets/studio_sheets.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -170,6 +171,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   final Map<String, double> _draggingVolumes = {};
   Timer? _pollTimer;
   bool _pollBusy = false;
+  int _extraActiveStreams = 0;
 
   // Shared Custom Browser Docks (Mozilla GeckoView, synced with Qt user.ini)
   List<ObsBrowserDock> _browserDocks = [];
@@ -308,8 +310,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     _pollBusy = true;
     try {
       final next = await _bridge.getState();
+      final ms = next.connected ? await _bridge.getMultistream() : const ObsMultistreamState();
       if (!mounted) return;
-      setState(() => _state = next);
+      setState(() {
+        _state = next;
+        _extraActiveStreams = ms.extraActiveCount;
+      });
       if (next.connected && next.theme.isNotEmpty) {
         widget.onThemeChanged(next.theme);
       }
@@ -373,200 +379,139 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Future<void> _handleLiveButtonTap() async {
     await _withDockSuspended(() async {
-      await _handleLiveButtonTapInner();
+      await showMultistreamGoLiveSheet(
+        context: context,
+        bridge: _bridge,
+        palette: _p,
+        studioState: _state,
+        onStateChanged: _refreshState,
+        onSnack: _showSnack,
+      );
     });
   }
 
-  Future<void> _handleLiveButtonTapInner() async {
-    if (_state.streaming) {
-      final res = await _bridge.executeAction({'action': 'stop_stream'});
+  Future<void> _promptCreateScene() async {
+    await _withDockSuspended(() async {
+      final ctrl = TextEditingController(text: 'Escena ${_state.scenes.length + 1}');
+      final name = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Nueva escena', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Nombre de la escena'),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('Crear'),
+            ),
+          ],
+        ),
+      );
+      ctrl.dispose();
+      if (name != null && name.isNotEmpty) {
+        final res = await _bridge.sceneSourceAction({'action': 'create_scene', 'name': name});
+        await _refreshState();
+        if (res['ok'] == true) {
+          _showSnack('Escena "${res['name'] ?? name}" creada');
+        } else if (res['error'] is String) {
+          _showSnack(res['error'] as String, isError: true);
+        }
+      }
+    });
+  }
+
+  Future<void> _promptRenameScene(String currentName) async {
+    if (currentName.isEmpty) return;
+    await _withDockSuspended(() async {
+      final ctrl = TextEditingController(text: currentName);
+      final next = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Renombrar escena', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Nuevo nombre'),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              child: const Text('Renombrar'),
+            ),
+          ],
+        ),
+      );
+      ctrl.dispose();
+      if (next != null && next.isNotEmpty && next != currentName) {
+        final res = await _bridge.sceneSourceAction({
+          'action': 'rename_scene',
+          'oldName': currentName,
+          'newName': next,
+        });
+        await _refreshState();
+        if (res['ok'] == true) {
+          _showSnack('Escena renombrada a "$next"');
+        } else if (res['error'] is String) {
+          _showSnack(res['error'] as String, isError: true);
+        }
+      }
+    });
+  }
+
+  Future<void> _confirmDeleteScene(String sceneName) async {
+    if (sceneName.isEmpty) return;
+    await _withDockSuspended(() async {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Eliminar escena', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+          content: Text('¿Seguro que querés eliminar la escena "$sceneName"?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: _p.liveRed),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Eliminar'),
+            ),
+          ],
+        ),
+      );
+      if (ok == true) {
+        final res = await _bridge.sceneSourceAction({'action': 'delete_scene', 'name': sceneName});
+        await _refreshState();
+        if (res['ok'] == true) {
+          _showSnack('Escena "$sceneName" eliminada');
+        } else if (res['error'] is String) {
+          _showSnack(res['error'] as String, isError: true);
+        }
+      }
+    });
+  }
+
+  Future<void> _openAddSource() async {
+    await _withDockSuspended(() async {
+      final created = await showAddSourceSheet(
+        context: context,
+        bridge: _bridge,
+        palette: _p,
+      );
       await _refreshState();
-      if (res.ok) _showSnack('Transmisión detenida');
-      return;
-    }
-
-    // Open platform selector & quick go-live sheet (just like Qt)
-    final cfg = await _bridge.getSettings();
-    if (!mounted) return;
-
-    String selectedPlatform = cfg.platform;
-    final serverCtrl = TextEditingController(
-      text: cfg.server.isNotEmpty ? cfg.server : presetForId(selectedPlatform).defaultServer,
-    );
-    final keyCtrl = TextEditingController(text: cfg.key);
-    bool obscureKey = true;
-    bool starting = false;
-
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: _p.bgBase,
-      shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-        side: BorderSide(color: _p.borderStrong),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheet) {
-            return SafeArea(
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  18,
-                  14,
-                  18,
-                  MediaQuery.of(ctx).viewInsets.bottom + 18,
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.sensors_rounded, color: Color(0xFFEF4444)),
-                          const SizedBox(width: 10),
-                          const Text(
-                            'Iniciar transmisión en vivo',
-                            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-                          ),
-                          const Spacer(),
-                          IconButton(
-                            onPressed: () => Navigator.pop(ctx),
-                            icon: const Icon(Icons.close_rounded),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Elegí la plataforma',
-                        style: TextStyle(fontSize: 12.5, color: Color(0xFF94A3B8), fontWeight: FontWeight.w600),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: kStreamPlatforms.map((p) {
-                          final active = selectedPlatform == p.id;
-                          return ChoiceChip(
-                            avatar: Icon(p.icon, size: 16, color: active ? Colors.white : p.accent),
-                            label: Text(p.label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                            selected: active,
-                            selectedColor: p.accent.withValues(alpha: 0.85),
-                            backgroundColor: const Color(0xFF1A2336),
-                            onSelected: (_) {
-                              setSheet(() {
-                                selectedPlatform = p.id;
-                                serverCtrl.text = p.defaultServer;
-                              });
-                            },
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: serverCtrl,
-                        style: const TextStyle(fontSize: 13),
-                        decoration: InputDecoration(
-                          labelText: selectedPlatform == 'srt'
-                              ? 'URL SRT (srt://host:puerto?...)'
-                              : 'Servidor RTMP / RTMPS',
-                          filled: true,
-                          fillColor: const Color(0xFF0B1220),
-                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                          isDense: true,
-                        ),
-                      ),
-                      if (selectedPlatform != 'srt') ...[
-                        const SizedBox(height: 10),
-                        TextField(
-                          controller: keyCtrl,
-                          obscureText: obscureKey,
-                          style: const TextStyle(fontSize: 13),
-                          decoration: InputDecoration(
-                            labelText: 'Clave de transmisión (Stream Key)',
-                            filled: true,
-                            fillColor: const Color(0xFF0B1220),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-                            isDense: true,
-                            suffixIcon: IconButton(
-                              onPressed: () => setSheet(() => obscureKey = !obscureKey),
-                              icon: Icon(obscureKey ? Icons.visibility_rounded : Icons.visibility_off_rounded, size: 18),
-                            ),
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 14),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton(
-                              onPressed: starting
-                                  ? null
-                                  : () async {
-                                      cfg.platform = selectedPlatform;
-                                      cfg.server = serverCtrl.text.trim();
-                                      cfg.key = keyCtrl.text.trim();
-                                      await _bridge.saveSettings(cfg);
-                                      if (ctx.mounted) Navigator.pop(ctx);
-                                      _showSnack('Plataforma guardada en service.json');
-                                    },
-                              child: const Text('Solo guardar'),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            flex: 2,
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: const Color(0xFFDC2626),
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(vertical: 12),
-                              ),
-                              onPressed: starting
-                                  ? null
-                                  : () async {
-                                      setSheet(() => starting = true);
-                                      final res = await _bridge.executeAction({
-                                        'action': 'start_stream',
-                                        'platform': selectedPlatform,
-                                        'server': serverCtrl.text.trim(),
-                                        'key': keyCtrl.text.trim(),
-                                      });
-                                      await _refreshState();
-                                      if (ctx.mounted) Navigator.pop(ctx);
-                                      if (res.ok) {
-                                        _showSnack('Transmitiendo en ${presetForId(selectedPlatform).label}');
-                                      } else {
-                                        _showSnack(
-                                          res.error.isNotEmpty ? res.error : 'No se pudo iniciar la transmisión',
-                                          isError: true,
-                                        );
-                                      }
-                                    },
-                              icon: starting
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                    )
-                                  : const Icon(Icons.sensors_rounded, size: 18),
-                              label: Text(
-                                starting ? 'Conectando...' : 'INICIAR EN VIVO',
-                                style: const TextStyle(fontWeight: FontWeight.w800),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
+      if (created != null && created.isNotEmpty && mounted) {
+        _showSnack('Fuente "$created" agregada');
+        await showDynamicPropertiesSheet(
+          context: context,
+          bridge: _bridge,
+          palette: _p,
+          sourceName: created,
         );
-      },
-    );
+        await _refreshState();
+      }
+    });
   }
 
   Future<void> _openFullSettingsDialog() async {
@@ -1406,27 +1351,31 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Widget _buildTransportBar() {
     final plat = presetForId(_state.platform);
+    final totalLive = (_state.streaming ? 1 : 0) + _extraActiveStreams;
+    final anyLive = totalLive > 0;
     return Row(
       children: [
         Expanded(
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: _state.streaming ? _p.liveRed : _p.bgButton,
-              foregroundColor: _state.streaming ? Colors.white : _p.text,
+              backgroundColor: anyLive ? _p.liveRed : _p.bgButton,
+              foregroundColor: anyLive ? Colors.white : _p.text,
               side: BorderSide(
-                color: _state.streaming ? const Color(0xFFE85E75) : _p.borderStrong,
+                color: anyLive ? const Color(0xFFE85E75) : _p.borderStrong,
               ),
               padding: const EdgeInsets.symmetric(vertical: 10),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
             ),
             onPressed: _state.connected ? _handleLiveButtonTap : null,
             icon: Icon(
-              _state.streaming ? Icons.stop_circle_rounded : Icons.sensors_rounded,
+              anyLive ? Icons.sensors_rounded : Icons.sensors_rounded,
               size: 17,
-              color: _state.streaming ? Colors.white : plat.accent,
+              color: anyLive ? Colors.white : plat.accent,
             ),
             label: Text(
-              _state.streaming ? 'Detener emisión' : 'Iniciar emisión',
+              anyLive
+                  ? (totalLive > 1 ? 'EN VIVO ($totalLive)' : 'EN VIVO')
+                  : 'Iniciar emisión',
               style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
             ),
           ),
@@ -1533,68 +1482,114 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Widget _buildScenesTab() {
-    if (_state.scenes.isEmpty) {
-      return Center(
-        child: Text('Cargando colección de escenas...', style: TextStyle(color: _p.textMuted)),
-      );
-    }
-    return GridView.builder(
-      padding: const EdgeInsets.all(8),
-      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: 170,
-        childAspectRatio: 2.45,
-        crossAxisSpacing: 6,
-        mainAxisSpacing: 6,
-      ),
-      itemCount: _state.scenes.length,
-      itemBuilder: (ctx, i) {
-        final name = _state.scenes[i];
-        final isActive = name == _state.activeScene ||
-            (_state.studioMode && name == _state.previewScene);
-        return Material(
-          color: isActive ? _p.primary : _p.bgButton,
-          borderRadius: BorderRadius.circular(4),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(4),
-            onTap: () async {
-              await _bridge.executeAction({'action': 'switch_scene', 'scene': name});
-              await _refreshState();
-            },
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(
-                  color: isActive ? _p.primaryLight : _p.borderStrong,
-                  width: isActive ? 1.5 : 1,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    isActive ? Icons.play_arrow_rounded : Icons.video_label_rounded,
-                    size: 16,
-                    color: isActive ? Colors.white : _p.textMuted,
+    final currentTarget = (_state.studioMode && _state.previewScene.isNotEmpty)
+        ? _state.previewScene
+        : _state.activeScene;
+    return Column(
+      children: [
+        Expanded(
+          child: _state.scenes.isEmpty
+              ? Center(
+                  child: Text('Cargando colección de escenas...', style: TextStyle(color: _p.textMuted)),
+                )
+              : GridView.builder(
+                  padding: const EdgeInsets.all(8),
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 170,
+                    childAspectRatio: 2.45,
+                    crossAxisSpacing: 6,
+                    mainAxisSpacing: 6,
                   ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
-                        color: isActive ? Colors.white : _p.text,
+                  itemCount: _state.scenes.length,
+                  itemBuilder: (ctx, i) {
+                    final name = _state.scenes[i];
+                    final isActive = name == _state.activeScene ||
+                        (_state.studioMode && name == _state.previewScene);
+                    return Material(
+                      color: isActive ? _p.primary : _p.bgButton,
+                      borderRadius: BorderRadius.circular(4),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(4),
+                        onTap: () async {
+                          await _bridge.executeAction({'action': 'switch_scene', 'scene': name});
+                          await _refreshState();
+                        },
+                        onLongPress: () => _promptRenameScene(name),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: isActive ? _p.primaryLight : _p.borderStrong,
+                              width: isActive ? 1.5 : 1,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                isActive ? Icons.play_arrow_rounded : Icons.video_label_rounded,
+                                size: 16,
+                                color: isActive ? Colors.white : _p.textMuted,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  name,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+                                    color: isActive ? Colors.white : _p.text,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+                    );
+                  },
+                ),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: _p.bgWindow,
+            border: Border(top: BorderSide(color: _p.border)),
           ),
-        );
-      },
+          child: Row(
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                  minimumSize: const Size(0, 30),
+                ),
+                onPressed: _state.connected ? _promptCreateScene : null,
+                icon: Icon(Icons.add_rounded, size: 16, color: _p.primaryLight),
+                label: const Text('Escena', style: TextStyle(fontSize: 11.5)),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Renombrar escena actual',
+                onPressed: _state.connected && currentTarget.isNotEmpty
+                    ? () => _promptRenameScene(currentTarget)
+                    : null,
+                icon: Icon(Icons.drive_file_rename_outline_rounded, size: 18, color: _p.textMuted),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Eliminar escena actual',
+                onPressed: _state.connected && _state.scenes.length > 1 && currentTarget.isNotEmpty
+                    ? () => _confirmDeleteScene(currentTarget)
+                    : null,
+                icon: Icon(Icons.delete_outline_rounded, size: 18, color: _p.liveRed),
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -1614,7 +1609,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   itemBuilder: (ctx, i) {
                     final src = _state.sources[i];
                     return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
                         color: _p.bgButton,
                         borderRadius: BorderRadius.circular(4),
@@ -1624,34 +1619,103 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       ),
                       child: Row(
                         children: [
-                          Icon(
-                            src.visible ? Icons.visibility_rounded : Icons.visibility_off_rounded,
-                            size: 17,
-                            color: src.visible ? _p.primaryLight : _p.textMuted,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              src.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                                color: src.visible ? _p.text : _p.textMuted,
-                              ),
-                            ),
-                          ),
-                          Switch(
-                            value: src.visible,
-                            onChanged: (v) async {
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: src.visible ? 'Ocultar' : 'Mostrar',
+                            onPressed: () async {
                               await _bridge.executeAction({
                                 'action': 'set_source_visible',
                                 'id': src.id,
-                                'visible': v,
+                                'visible': !src.visible,
                               });
                               await _refreshState();
                             },
+                            icon: Icon(
+                              src.visible ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                              size: 18,
+                              color: src.visible ? _p.primaryLight : _p.textMuted,
+                            ),
+                          ),
+                          Expanded(
+                            child: InkWell(
+                              onTap: () => _withDockSuspended(() async {
+                                await showDynamicPropertiesSheet(
+                                  context: context,
+                                  bridge: _bridge,
+                                  palette: _p,
+                                  sourceName: src.name,
+                                );
+                                await _refreshState();
+                              }),
+                              child: Text(
+                                src.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: src.visible ? _p.text : _p.textMuted,
+                                ),
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Propiedades',
+                            onPressed: () => _withDockSuspended(() async {
+                              await showDynamicPropertiesSheet(
+                                context: context,
+                                bridge: _bridge,
+                                palette: _p,
+                                sourceName: src.name,
+                              );
+                              await _refreshState();
+                            }),
+                            icon: Icon(Icons.tune_rounded, size: 17, color: _p.text),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: 'Filtros',
+                            onPressed: () => _withDockSuspended(() async {
+                              await showSourceFiltersSheet(
+                                context: context,
+                                bridge: _bridge,
+                                palette: _p,
+                                sourceName: src.name,
+                              );
+                              await _refreshState();
+                            }),
+                            icon: Icon(Icons.auto_fix_high_rounded, size: 17, color: _p.primaryLight),
+                          ),
+                          PopupMenuButton<String>(
+                            padding: EdgeInsets.zero,
+                            icon: Icon(Icons.more_vert_rounded, size: 18, color: _p.textMuted),
+                            onSelected: (cmd) async {
+                              if (cmd == 'up' || cmd == 'down') {
+                                await _bridge.sceneSourceAction({
+                                  'action': 'move_source_order',
+                                  'id': src.id,
+                                  'direction': cmd,
+                                });
+                              } else if (cmd == 'fit') {
+                                await _bridge.sceneSourceAction({
+                                  'action': 'fit_source',
+                                  'id': src.id,
+                                });
+                              } else if (cmd == 'remove') {
+                                await _bridge.sceneSourceAction({
+                                  'action': 'remove_source',
+                                  'id': src.id,
+                                });
+                              }
+                              await _refreshState();
+                            },
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(value: 'up', child: Text('Subir capa')),
+                              PopupMenuItem(value: 'down', child: Text('Bajar capa')),
+                              PopupMenuItem(value: 'fit', child: Text('Ajustar a la pantalla')),
+                              PopupMenuItem(value: 'remove', child: Text('Quitar de la escena')),
+                            ],
                           ),
                         ],
                       ),
@@ -1659,19 +1723,28 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   },
                 ),
         ),
-        if (_hasDesktopFallback)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
-            child: SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: _confirmAndSwitchToDesktop,
-                icon: Icon(Icons.desktop_windows_rounded, size: 15, color: _p.primaryLight),
-                label: const Text('Abrir modo Escritorio para edición avanzada',
-                    style: TextStyle(fontSize: 11.5)),
-              ),
-            ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: _p.bgWindow,
+            border: Border(top: BorderSide(color: _p.border)),
           ),
+          child: Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    minimumSize: const Size(0, 32),
+                  ),
+                  onPressed: _state.connected ? _openAddSource : null,
+                  icon: Icon(Icons.add_rounded, size: 16, color: _p.primaryLight),
+                  label: const Text('Agregar fuente', style: TextStyle(fontSize: 12)),
+                ),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }

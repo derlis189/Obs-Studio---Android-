@@ -75,5 +75,14 @@ final class NativeBridge {
     static native int targetVideoFps();
     static native String flutterGetBrowserDocks();
     static native boolean flutterSaveBrowserDocks(String json);
+    static native String flutterGetMultistream();
+    static native String flutterMultistreamAction(String actionJson);
+    static native String flutterGetCatalog();
+    static native String flutterSceneSourceAction(String actionJson);
+    static native String flutterGetProperties(String sourceName, String filterName);
+    static native String flutterUpdateProperties(String sourceName, String filterName, String valuesJson);
+    static native String flutterClickPropertyButton(String sourceName, String filterName, String propName);
+    static native String flutterGetFilters(String sourceName);
+    static native String flutterFilterAction(String actionJson);
     private NativeBridge() {}
 }

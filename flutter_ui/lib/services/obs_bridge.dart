@@ -344,6 +344,127 @@ class ObsBrowserDock {
       };
 }
 
+class ObsMultistreamTarget {
+  String id;
+  String name;
+  String server;
+  String key;
+  int bitrate;
+  bool vertical;
+  bool active;
+  bool reconnecting;
+
+  ObsMultistreamTarget({
+    required this.id,
+    required this.name,
+    required this.server,
+    required this.key,
+    required this.bitrate,
+    required this.vertical,
+    this.active = false,
+    this.reconnecting = false,
+  });
+
+  factory ObsMultistreamTarget.fromJson(Map<String, dynamic> j) => ObsMultistreamTarget(
+        id: (j['id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? 'Destino',
+        server: (j['server'] as String?) ?? '',
+        key: (j['key'] as String?) ?? '',
+        bitrate: (j['bitrate'] as num?)?.toInt() ?? 4000,
+        vertical: (j['vertical'] as bool?) ?? false,
+        active: (j['active'] as bool?) ?? false,
+        reconnecting: (j['reconnecting'] as bool?) ?? false,
+      );
+}
+
+class ObsVerticalStreamState {
+  final bool configured;
+  final String server;
+  final String key;
+  final int bitrate;
+  final int res;
+  final bool active;
+  final bool reconnecting;
+
+  const ObsVerticalStreamState({
+    this.configured = false,
+    this.server = '',
+    this.key = '',
+    this.bitrate = 3500,
+    this.res = 0,
+    this.active = false,
+    this.reconnecting = false,
+  });
+
+  factory ObsVerticalStreamState.fromJson(Map<String, dynamic> j) => ObsVerticalStreamState(
+        configured: (j['configured'] as bool?) ?? false,
+        server: (j['server'] as String?) ?? '',
+        key: (j['key'] as String?) ?? '',
+        bitrate: (j['bitrate'] as num?)?.toInt() ?? 3500,
+        res: (j['res'] as num?)?.toInt() ?? 0,
+        active: (j['active'] as bool?) ?? false,
+        reconnecting: (j['reconnecting'] as bool?) ?? false,
+      );
+}
+
+class ObsMultistreamState {
+  final List<ObsMultistreamTarget> targets;
+  final ObsVerticalStreamState vertical;
+  final int extraActiveCount;
+
+  const ObsMultistreamState({
+    this.targets = const [],
+    this.vertical = const ObsVerticalStreamState(),
+    this.extraActiveCount = 0,
+  });
+
+  factory ObsMultistreamState.fromJson(Map<String, dynamic> j) => ObsMultistreamState(
+        targets: ((j['targets'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .map(ObsMultistreamTarget.fromJson)
+            .toList(),
+        vertical: (j['vertical'] is Map<String, dynamic>)
+            ? ObsVerticalStreamState.fromJson(j['vertical'] as Map<String, dynamic>)
+            : const ObsVerticalStreamState(),
+        extraActiveCount: (j['extraActiveCount'] as num?)?.toInt() ?? 0,
+      );
+}
+
+class ObsTypeEntry {
+  final String id;
+  final String name;
+  final bool video;
+  final bool audio;
+
+  const ObsTypeEntry({
+    required this.id,
+    required this.name,
+    required this.video,
+    required this.audio,
+  });
+
+  factory ObsTypeEntry.fromJson(Map<String, dynamic> j) => ObsTypeEntry(
+        id: (j['id'] as String?) ?? '',
+        name: (j['name'] as String?) ?? '',
+        video: (j['video'] as bool?) ?? false,
+        audio: (j['audio'] as bool?) ?? false,
+      );
+}
+
+class ObsFilterItem {
+  final String name;
+  final String id;
+  final bool enabled;
+
+  const ObsFilterItem({required this.name, required this.id, required this.enabled});
+
+  factory ObsFilterItem.fromJson(Map<String, dynamic> j) => ObsFilterItem(
+        name: (j['name'] as String?) ?? '',
+        id: (j['id'] as String?) ?? '',
+        enabled: (j['enabled'] as bool?) ?? true,
+      );
+}
+
 class ObsActionResult {
   final bool ok;
   final String error;
@@ -576,5 +697,158 @@ class ObsBridge {
     try {
       await _channel.invokeMethod<void>('browserDockSuspend', {'suspended': suspended});
     } catch (_) {}
+  }
+
+  Future<ObsMultistreamState> getMultistream() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getMultistream');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          return ObsMultistreamState.fromJson(decoded);
+        }
+      }
+    } catch (_) {}
+    return const ObsMultistreamState();
+  }
+
+  Future<ObsActionResult> multistreamAction(Map<String, dynamic> payload) async {
+    try {
+      final raw = await _channel.invokeMethod<String>(
+        'multistreamAction',
+        {'json': jsonEncode(payload)},
+      );
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) {
+          return ObsActionResult(
+            ok: (d['ok'] as bool?) ?? false,
+            error: (d['error'] as String?) ?? '',
+          );
+        }
+      }
+    } catch (_) {}
+    return const ObsActionResult(ok: false);
+  }
+
+  Future<({List<ObsTypeEntry> sources, List<ObsTypeEntry> filters})> getCatalog() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getCatalog');
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) {
+          return (
+            sources: ((d['sources'] as List?) ?? const [])
+                .whereType<Map<String, dynamic>>()
+                .map(ObsTypeEntry.fromJson)
+                .toList(),
+            filters: ((d['filters'] as List?) ?? const [])
+                .whereType<Map<String, dynamic>>()
+                .map(ObsTypeEntry.fromJson)
+                .toList(),
+          );
+        }
+      }
+    } catch (_) {}
+    return (sources: <ObsTypeEntry>[], filters: <ObsTypeEntry>[]);
+  }
+
+  Future<Map<String, dynamic>> sceneSourceAction(Map<String, dynamic> payload) async {
+    try {
+      final raw = await _channel.invokeMethod<String>(
+        'sceneSourceAction',
+        {'json': jsonEncode(payload)},
+      );
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return {'ok': false};
+  }
+
+  Future<List<Map<String, dynamic>>> getProperties(String sourceName, {String filterName = ''}) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getProperties', {
+        'source': sourceName,
+        'filter': filterName,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic> && d['properties'] is List) {
+          return (d['properties'] as List).whereType<Map<String, dynamic>>().toList();
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<List<Map<String, dynamic>>?> updateProperties(
+    String sourceName,
+    Map<String, dynamic> values, {
+    String filterName = '',
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('updateProperties', {
+        'source': sourceName,
+        'filter': filterName,
+        'values': jsonEncode(values),
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic> && d['ok'] == true && d['properties'] is List) {
+          return (d['properties'] as List).whereType<Map<String, dynamic>>().toList();
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<List<Map<String, dynamic>>?> clickPropertyButton(
+    String sourceName,
+    String propName, {
+    String filterName = '',
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('clickPropertyButton', {
+        'source': sourceName,
+        'filter': filterName,
+        'property': propName,
+      });
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic> && d['properties'] is List) {
+          return (d['properties'] as List).whereType<Map<String, dynamic>>().toList();
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<List<ObsFilterItem>> getFilters(String sourceName) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getFilters', {'source': sourceName});
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is List) {
+          return d.whereType<Map<String, dynamic>>().map(ObsFilterItem.fromJson).toList();
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  Future<Map<String, dynamic>> filterAction(Map<String, dynamic> payload) async {
+    try {
+      final raw = await _channel.invokeMethod<String>(
+        'filterAction',
+        {'json': jsonEncode(payload)},
+      );
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return {'ok': false};
   }
 }

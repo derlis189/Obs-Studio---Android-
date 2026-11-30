@@ -34,6 +34,7 @@
 #include "android-bg-removal-filter.h"
 #include "android-vmix-color-filter.h"
 #include "android-session-gate.h"
+#include "obs-flutter-engine.h"
 
 extern "C" void obs_android_prepare_shutdown();
 extern "C" void obs_android_set_broadcast_keepalive(bool active);
@@ -1737,4 +1738,133 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveBrowserDocks(JNIEnv *env, jclas
     bool ok = (config_save_safe(cfg, "tmp", nullptr) == CONFIG_SUCCESS);
     config_close(cfg);
     return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+std::string obs_flutter_config_root()
+{
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    return obs_config_root();
+}
+
+std::string obs_flutter_active_scene()
+{
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    return g_active_scene_name;
+}
+
+std::string obs_flutter_target_scene()
+{
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    return (g_fe_studio_mode && !g_preview_scene_name.empty())
+        ? g_preview_scene_name : g_active_scene_name;
+}
+
+void obs_flutter_switch_scene_by_name(const std::string &name)
+{
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    obs_source_t *s = obs_get_source_by_name(name.c_str());
+    if (!s) return;
+    if (g_fe_studio_mode) {
+        g_preview_scene_name = name;
+    } else {
+        g_active_scene_name = name;
+        g_preview_scene_name = name;
+        if (g_transition) {
+            obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), s);
+        }
+    }
+    obs_source_release(s);
+}
+
+void obs_flutter_notify_scene_renamed(const std::string &oldName, const std::string &newName)
+{
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    if (g_active_scene_name == oldName) g_active_scene_name = newName;
+    if (g_preview_scene_name == oldName) g_preview_scene_name = newName;
+}
+
+void obs_flutter_stop_main_stream_if_active()
+{
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    if (g_stream_out && obs_output_active(g_stream_out)) {
+        fe_stop_stream_locked();
+    }
+}
+
+bool obs_flutter_is_main_stream_active()
+{
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    return g_stream_out && obs_output_active(g_stream_out);
+}
+
+void obs_flutter_save_collection_merged()
+{
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    if (!obs_initialized() || !g_fe_active) return;
+    ensure_dir_recursive(obs_config_root() + "/basic/scenes");
+    std::string path = scene_file_path();
+    obs_data_t *root = obs_data_create_from_json_file_safe(path.c_str(), "bak");
+    obs_data_array_t *prevSources = root ? obs_data_get_array(root, "sources") : nullptr;
+    if (!root) root = obs_data_create();
+
+    obs_data_array_t *newSources = obs_save_sources();
+    if (newSources) {
+        // Preserve any Qt-only plugin filters (e.g. composite-blur / advanced-masks / stroke-glow-shadow)
+        // that weren't loaded in Flutter's pure-libobs process.
+        if (prevSources) {
+            size_t newCnt = obs_data_array_count(newSources);
+            size_t prevCnt = obs_data_array_count(prevSources);
+            for (size_t i = 0; i < newCnt; ++i) {
+                obs_data_t *ns = obs_data_array_item(newSources, i);
+                const char *nu = obs_data_get_string(ns, "uuid");
+                const char *nn = obs_data_get_string(ns, "name");
+                for (size_t j = 0; j < prevCnt; ++j) {
+                    obs_data_t *ps = obs_data_array_item(prevSources, j);
+                    const char *pu = obs_data_get_string(ps, "uuid");
+                    const char *pn = obs_data_get_string(ps, "name");
+                    bool match = (nu && *nu && pu && strcmp(nu, pu) == 0)
+                              || (nn && *nn && pn && strcmp(nn, pn) == 0);
+                    if (match) {
+                        obs_data_array_t *pf = obs_data_get_array(ps, "filters");
+                        if (pf) {
+                            obs_data_array_t *nf = obs_data_get_array(ns, "filters");
+                            if (!nf) {
+                                nf = obs_data_array_create();
+                                obs_data_set_array(ns, "filters", nf);
+                            }
+                            size_t pfCnt = obs_data_array_count(pf);
+                            for (size_t k = 0; k < pfCnt; ++k) {
+                                obs_data_t *fItem = obs_data_array_item(pf, k);
+                                const char *fid = obs_data_get_string(fItem, "id");
+                                if (fid && *fid && !obs_get_source_output_flags(fid)) {
+                                    // Unloaded (Qt-only) filter: preserve untouched!
+                                    obs_data_array_push_back(nf, fItem);
+                                }
+                                obs_data_release(fItem);
+                            }
+                            obs_data_array_release(nf);
+                            obs_data_array_release(pf);
+                        }
+                        obs_data_release(ps);
+                        break;
+                    }
+                    obs_data_release(ps);
+                }
+                obs_data_release(ns);
+            }
+        }
+        obs_data_set_array(root, "sources", newSources);
+        obs_data_array_release(newSources);
+    }
+    if (prevSources) obs_data_array_release(prevSources);
+
+    if (!g_active_scene_name.empty()) {
+        obs_data_set_string(root, "current_program_scene", g_active_scene_name.c_str());
+        obs_data_set_string(root, "current_scene",
+            (g_fe_studio_mode && !g_preview_scene_name.empty())
+                ? g_preview_scene_name.c_str()
+                : g_active_scene_name.c_str());
+    }
+    obs_data_save_json_safe(root, path.c_str(), "tmp", "bak");
+    obs_data_release(root);
 }

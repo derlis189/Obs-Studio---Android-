@@ -403,6 +403,145 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 break;
             }
 
+            case "getMultistream":
+                mEngineExec.execute(() -> {
+                    String out = "{\"targets\":[],\"vertical\":{\"configured\":false},\"extraActiveCount\":0}";
+                    try {
+                        String r = NativeBridge.flutterGetMultistream();
+                        if (r != null && !r.isEmpty()) out = r;
+                    } catch (Throwable ignored) {}
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+
+            case "multistreamAction": {
+                final String body = call.argument("json");
+                mEngineExec.execute(() -> {
+                    String out = "{\"ok\":false}";
+                    if (body != null) {
+                        try {
+                            String r = NativeBridge.flutterMultistreamAction(body);
+                            if (r != null && !r.isEmpty()) out = r;
+                        } catch (Throwable t) {
+                            Log.w(TAG, "multistreamAction failed: " + t.getMessage());
+                        }
+                    }
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+            }
+
+            case "getCatalog":
+                mEngineExec.execute(() -> {
+                    String out = "{\"sources\":[],\"filters\":[]}";
+                    try {
+                        String r = NativeBridge.flutterGetCatalog();
+                        if (r != null && !r.isEmpty()) out = r;
+                    } catch (Throwable ignored) {}
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+
+            case "sceneSourceAction": {
+                final String body = call.argument("json");
+                mEngineExec.execute(() -> {
+                    String out = "{\"ok\":false}";
+                    if (body != null) {
+                        try {
+                            String r = NativeBridge.flutterSceneSourceAction(body);
+                            if (r != null && !r.isEmpty()) out = r;
+                        } catch (Throwable t) {
+                            Log.w(TAG, "sceneSourceAction failed: " + t.getMessage());
+                        }
+                    }
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+            }
+
+            case "getProperties": {
+                final String src = call.argument("source");
+                final String flt = call.argument("filter");
+                mEngineExec.execute(() -> {
+                    String out = "{\"properties\":[]}";
+                    try {
+                        String r = NativeBridge.flutterGetProperties(src != null ? src : "", flt != null ? flt : "");
+                        if (r != null && !r.isEmpty()) out = r;
+                    } catch (Throwable ignored) {}
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+            }
+
+            case "updateProperties": {
+                final String src = call.argument("source");
+                final String flt = call.argument("filter");
+                final String vals = call.argument("values");
+                mEngineExec.execute(() -> {
+                    String out = "{\"ok\":false}";
+                    try {
+                        String r = NativeBridge.flutterUpdateProperties(
+                            src != null ? src : "", flt != null ? flt : "", vals != null ? vals : "{}");
+                        if (r != null && !r.isEmpty()) out = r;
+                    } catch (Throwable ignored) {}
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+            }
+
+            case "clickPropertyButton": {
+                final String src = call.argument("source");
+                final String flt = call.argument("filter");
+                final String prop = call.argument("property");
+                mEngineExec.execute(() -> {
+                    String out = "{\"ok\":false}";
+                    try {
+                        String r = NativeBridge.flutterClickPropertyButton(
+                            src != null ? src : "", flt != null ? flt : "", prop != null ? prop : "");
+                        if (r != null && !r.isEmpty()) out = r;
+                    } catch (Throwable ignored) {}
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+            }
+
+            case "getFilters": {
+                final String src = call.argument("source");
+                mEngineExec.execute(() -> {
+                    String out = "[]";
+                    try {
+                        String r = NativeBridge.flutterGetFilters(src != null ? src : "");
+                        if (r != null && !r.isEmpty()) out = r;
+                    } catch (Throwable ignored) {}
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+            }
+
+            case "filterAction": {
+                final String body = call.argument("json");
+                mEngineExec.execute(() -> {
+                    String out = "{\"ok\":false}";
+                    if (body != null) {
+                        try {
+                            String r = NativeBridge.flutterFilterAction(body);
+                            if (r != null && !r.isEmpty()) out = r;
+                        } catch (Throwable ignored) {}
+                    }
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+            }
+
             case "hasQtFallback":
                 result.success(true);
                 break;
