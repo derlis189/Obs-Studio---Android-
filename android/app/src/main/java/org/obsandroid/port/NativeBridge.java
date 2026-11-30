@@ -18,6 +18,8 @@ final class NativeBridge {
     static native void pushVtuberFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
     static native void pushGraphicsFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
     static native void saveAllState();
+    static native boolean beginUiSwitch();
+    static native void prepareUiSwitch();
     static native void quiesceCallbacks();
     static native void reopenSession();
     static native void setThermalTier(int tier);

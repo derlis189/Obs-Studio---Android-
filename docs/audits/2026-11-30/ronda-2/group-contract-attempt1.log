@@ -1,0 +1,126 @@
+info: Android Linux 6.6.127-android15-8-p87b1ce1-abogkiS931BXXUDDZJB-4k / aarch64, online CPUs: 8
+info: Android hotkeys: explicit event injection available; global physical polling unavailable
+debug: canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) created
+info: ---------------------------------
+info: audio settings reset:
+	samples per sec: 48000
+	speakers:        2
+	max buffering:   960 milliseconds
+	buffering type:  dynamically increasing
+debug: source 'Program' (scene) created
+debug: source 'Child' (scene) created
+debug: source 'Group' (group) created
+info: Freeing OBS context data
+debug: canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) destroyed
+info: 	1 source(s) were remaining
+debug: source 'Program' destroyed
+debug: gs_enter_context: Null 'graphics' parameter
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_leave_context: called while not in a graphics context
+debug: source 'Group' destroyed
+debug: gs_enter_context: Null 'graphics' parameter
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_leave_context: called while not in a graphics context
+debug: source 'Child' destroyed
+debug: gs_enter_context: Null 'graphics' parameter
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_leave_context: called while not in a graphics context
+info: Android Linux 6.6.127-android15-8-p87b1ce1-abogkiS931BXXUDDZJB-4k / aarch64, online CPUs: 8
+error: Double destroy just occurred. Something called addref on a source after it was already fully released, I guess.
+info: Android hotkeys: explicit event injection available; global physical polling unavailable
+debug: canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) created
+info: ---------------------------------
+info: audio settings reset:
+	samples per sec: 48000
+	speakers:        2
+	max buffering:   960 milliseconds
+	buffering type:  dynamically increasing
+debug: source 'Program' (scene) created
+debug: source 'Child' (scene) created
+warning: [scene_load_item] Source Group not found!
+GROUP_CONTRACT_REPRO dropped_group=1 resaved_program_items=0 preserved_groups_array=1 graphics=not_started network=not_started
+info: Freeing OBS context data
+debug: canvas 'Main' (6c69626f-6273-4c00-9d88-c5136d61696e) destroyed
+debug: source 'Program' destroyed
+debug: gs_enter_context: Null 'graphics' parameter
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_leave_context: called while not in a graphics context
+debug: source 'Child' destroyed
+debug: gs_enter_context: Null 'graphics' parameter
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_texture_destroy: called while not in a graphics context
+debug: gs_leave_context: called while not in a graphics context

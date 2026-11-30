@@ -1,0 +1,65 @@
+{
+  "round": 2,
+  "completed": true,
+  "clean": false,
+  "converged": false,
+  "consecutiveCleanRounds": 0,
+  "findings": {
+    "Blocker": 1,
+    "Major": 1,
+    "Nit": 1
+  },
+  "resolution": "pending_user",
+  "productChangesDuringReview": false,
+  "sourceFilesUnchanged": 155,
+  "targetAtReview": "target-revisado.md",
+  "targetLines": 68,
+  "targetSha256": "cd21ac6bdcea27570be6b93db590e602aff2300d1fdaeec6d994e10752665020",
+  "reviewers": [
+    {
+      "name": "codebase_details",
+      "status": "completed",
+      "fork_turns": "none"
+    },
+    {
+      "name": "design_critic",
+      "status": "completed",
+      "fork_turns": "none"
+    },
+    {
+      "name": "zoom_out",
+      "status": "completed",
+      "fork_turns": "none"
+    }
+  ],
+  "checks": {
+    "patches": "15 applied",
+    "manifest": "111/111 in reconstructed and current",
+    "deviceRegression": "b043f1a61e8a4452b65bd8f46c2e1022",
+    "sessionGate": "2490 accepted + 57510 rejected",
+    "dartAnalyze": "root cwd; no issues; 34.3 s",
+    "groupContract": "missing group and zero resaved items; positive control preserves group",
+    "rtmpErrorRace": "static only",
+    "fullApkBuildRepeated": false
+  },
+  "unchangedFinalApkSha256": "BB2C9002312AA6F6CF935F174F36A69327049EB1BCF09E1FDCDE95D76A8A6408",
+  "files": {
+    "binarios-comparados.json": "6c472b6de83e3147d8d746c92ded7d1ae14eb63beeb766d383d7932a68176308",
+    "configuracion.md": "515508f9b7ada6ce9d6649646942a004e117e9e57e4373143a9709ff7a093cbf",
+    "device-regression.json": "d08600c1dc9a9afa9f8c1d68da495375396c880a85a70ae45163602b1ea67faa",
+    "flutter-analyze.log": "df78a7763bc5e6b6633b0a8b1a7c69989585b84269f8ced9ea11127327473737",
+    "fuentes-inicio.json": "0753aa50059204f3b2f4e33420b697cd6bf315fb5363ccc4e6da27c78434a217",
+    "goldfish_review_report.md": "cda4de1b8c30d80756d37dcdda16631ff3f349a996cec3065b3772a881a632c7",
+    "group-contract-attempt1.log": "70921208a13dd1083933bcfbec3817103fdeab6ade9bd1de0593954aff83dd10",
+    "group-contract.c": "a0233bc1841538066a57dd9bd880a3ef4ff44f408c4fb0526b545ce67042e900",
+    "group-contract.log": "8e74bba48557aa9d8b6d3340870cdd2d1600ba9ef47626bf5e5883aaedeb6ff1",
+    "regresion-repetida.log": "ed77a535a0f4d2982d2845d15e9017594f4a7bba4aa548227aefdf99d85a9d9a",
+    "reproducibilidad.json": "fc915dc17ce7c3b7d355e737f7b5361ef5a92f10315e8e177780fb0cc3958b5b",
+    "revisores.md": "5e5489d2c728987b0f39401f8ecf6ebd8eb18f9aba50d781b9b77e8d425f803d",
+    "session-gate-result.log": "d40c2c4d2be446057d284ec29ed37c1be08a0b432599e85e9389e3573c65472c",
+    "session-gate.log": "b8f61c94f4358b17e28563a120e93b39071b8a1488f3a9231890f5fe441f0b54",
+    "target-revisado.md": "cd21ac6bdcea27570be6b93db590e602aff2300d1fdaeec6d994e10752665020"
+  },
+  "diagnosticAppRemovedAfterEvidence": true,
+  "cleanupTransport": "same Samsung via previously observed wireless ADB after USB disconnected"
+}

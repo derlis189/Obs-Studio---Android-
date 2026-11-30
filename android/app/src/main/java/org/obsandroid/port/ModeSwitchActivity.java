@@ -19,6 +19,7 @@ import android.widget.ProgressBar;
 public final class ModeSwitchActivity extends Activity {
     static final String EXTRA_TARGET = "target_mode";
     static final String EXTRA_OLD_PID = "old_pid";
+    static final String EXTRA_READY = "shutdown_ready";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -36,20 +37,37 @@ public final class ModeSwitchActivity extends Activity {
         final String target = getIntent().getStringExtra(EXTRA_TARGET);
         final int oldPid = getIntent().getIntExtra(EXTRA_OLD_PID, -1);
 
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (oldPid > 0 && oldPid != Process.myPid()) {
-                try {
-                    Process.killProcess(oldPid);
-                } catch (Throwable ignored) {}
-            }
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                Class<?> cls = "qt".equals(target) ? QtObsActivity.class : FlutterStudioActivity.class;
-                Intent launch = new Intent(ModeSwitchActivity.this, cls);
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
-                startActivity(launch);
+        // The old process must acknowledge idle outputs, drained workers and completed cleanup.
+        if (!getIntent().getBooleanExtra(EXTRA_READY, false) || oldPid <= 0 || oldPid == Process.myPid()
+                || !("qt".equals(target) || "flutter".equals(target))) {
+            finish();
+            return;
+        }
+        Process.killProcess(oldPid);
+        awaitProcessExit(oldPid, target, android.os.SystemClock.elapsedRealtime());
+    }
+
+    private void awaitProcessExit(int oldPid, String target, long startedAt) {
+        try {
+            android.system.Os.kill(oldPid, 0);
+            if (android.os.SystemClock.elapsedRealtime() - startedAt > 10000) {
+                android.widget.Toast.makeText(this, "La sesión anterior todavía no terminó. Volvé a abrir OBS.",
+                    android.widget.Toast.LENGTH_LONG).show();
                 finish();
-                overridePendingTransition(0, 0);
-            }, 220);
-        }, 120);
+                return;
+            }
+            new Handler(Looper.getMainLooper()).postDelayed(() -> awaitProcessExit(oldPid, target, startedAt), 50);
+        } catch (android.system.ErrnoException error) {
+            if (error.errno != android.system.OsConstants.ESRCH) {
+                finish();
+                return;
+            }
+            Class<?> cls = "qt".equals(target) ? QtObsActivity.class : FlutterStudioActivity.class;
+            Intent launch = new Intent(this, cls);
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            startActivity(launch);
+            finish();
+            overridePendingTransition(0, 0);
+        }
     }
 }

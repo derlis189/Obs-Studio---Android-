@@ -32,6 +32,7 @@ target_link_libraries(obs-android-jni PRIVATE
     mediandk)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    target_sources(obs-android-jni PRIVATE ../../debug/cpp/performance-probe.cpp)
+    target_sources(obs-android-jni PRIVATE ../../debug/cpp/performance-probe.cpp ../../debug/cpp/egm-regression.cpp)
+    target_compile_definitions(obs-android-jni PRIVATE OBS_ANDROID_EGM_TEST=1)
     target_include_directories(obs-android-jni PRIVATE "${CMAKE_CURRENT_LIST_DIR}")
 endif()

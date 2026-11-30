@@ -32,6 +32,35 @@ public final class ObsHost {
     private static volatile int sPendingCamExp = 0;
     private static volatile String sPendingMicDevice = "default";
     private static volatile int sPendingScreenMaxDim = 1920;
+    private static final Object UI_SWITCH_LOCK = new Object();
+    private static boolean sUiSwitchReserved;
+    private static int sRecordingExports;
+
+    static boolean reserveUiSwitch() {
+        synchronized (UI_SWITCH_LOCK) {
+            if (sUiSwitchReserved || sRecordingExports != 0) return false;
+            sUiSwitchReserved = true;
+            return true;
+        }
+    }
+
+    static void cancelUiSwitch() {
+        synchronized (UI_SWITCH_LOCK) { sUiSwitchReserved = false; }
+    }
+
+    static void recordingExportStarted() {
+        synchronized (UI_SWITCH_LOCK) { ++sRecordingExports; }
+    }
+
+    static void recordingExportFinished() {
+        synchronized (UI_SWITCH_LOCK) { --sRecordingExports; }
+    }
+
+    static boolean canHandoffUiSwitch() {
+        synchronized (UI_SWITCH_LOCK) {
+            return sUiSwitchReserved && sRecordingExports == 0;
+        }
+    }
 
     static void setActiveActivity(Activity activity) {
         sActivity = activity;
@@ -121,9 +150,19 @@ public final class ObsHost {
     }
 
     static void switchUiProcess(Activity current, String targetMode) {
+        synchronized (UI_SWITCH_LOCK) {
+            if (!sUiSwitchReserved) throw new IllegalStateException("UI switch was not prepared");
+            if (sRecordingExports != 0) {
+                new android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(() -> switchUiProcess(current, targetMode), 100);
+                return;
+            }
+        }
         Intent sw = new Intent(current, ModeSwitchActivity.class);
         sw.putExtra(ModeSwitchActivity.EXTRA_TARGET, targetMode);
         sw.putExtra(ModeSwitchActivity.EXTRA_OLD_PID, android.os.Process.myPid());
+        // Explicit acknowledgement from the old process after native cleanup and export drain.
+        sw.putExtra(ModeSwitchActivity.EXTRA_READY, true);
         sw.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         current.startActivity(sw);
         current.overridePendingTransition(0, 0);

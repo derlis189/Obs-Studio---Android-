@@ -39,6 +39,35 @@ function Resolve-GitBash {
     throw 'Set GIT_BASH to the Git for Windows bash.exe path.'
 }
 
+function Resolve-FlutterSdk {
+    param([string]$Requested)
+    $lock = (Get-Content -LiteralPath (Join-Path $ProjectRoot 'dependencies-lock.json') -Raw | ConvertFrom-Json).flutter
+    $onPath = Get-Command flutter -ErrorAction SilentlyContinue | Select-Object -First 1
+    $fromPath = if ($onPath) { $onPath.Source } else { $null }
+    $fromEnv = if ($env:FLUTTER_ROOT) { Join-Path $env:FLUTTER_ROOT 'bin/flutter.bat' } else { $null }
+    foreach ($candidate in @($Requested, $fromEnv, $fromPath, 'C:\dev\flutter\bin\flutter.bat')) {
+        if (-not $candidate) { continue }
+        $executable = $candidate
+        if (Test-Path -LiteralPath $candidate -PathType Container) {
+            $executable = Join-Path $candidate 'bin/flutter.bat'
+        }
+        if (-not (Test-Path -LiteralPath $executable -PathType Leaf)) {
+            if ($Requested) { throw "Flutter SDK not found: $Requested" }
+            continue
+        }
+        $versionText = @(& $executable --version --machine)
+        if ($LASTEXITCODE) { throw "Could not inspect Flutter SDK: $executable" }
+        $version = ($versionText -join "`n") | ConvertFrom-Json
+        if ($version.frameworkRevision -ne $lock.revision -or $version.frameworkVersion -ne $lock.version -or
+            $version.dartSdkVersion -ne $lock.dartVersion) {
+            throw "Flutter SDK mismatch: need $($lock.version) / $($lock.revision), Dart $($lock.dartVersion). Use FLUTTER_ROOT or -FlutterPath to select the pinned SDK."
+        }
+        Write-Host "Verified Flutter $($lock.version) ($($lock.revision)), Dart $($lock.dartVersion)"
+        return (Resolve-Path -LiteralPath $executable).Path
+    }
+    throw "Flutter $($lock.version) is required, including when an AAR is cached. Set FLUTTER_ROOT or pass -FlutterPath. See docs/DEPENDENCIAS.md."
+}
+
 function Invoke-GitChecked {
     param([string[]]$GitArguments)
     $result = @(& git @GitArguments)

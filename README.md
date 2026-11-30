@@ -4,9 +4,9 @@ Base oficial fijada: [`obsproject/obs-studio`](https://github.com/obsproject/obs
 
 El proyecto compila el **libobs original completo** para Android ARM64 y adapta su backend OpenGL a EGL/GLES 3.2. La aplicación JNI utiliza escenas, fuentes, mezcla de audio y transiciones originales. El checkout oficial permanece sin modificaciones en `upstream/`; los parches se aplican en `out/src/obs-studio`.
 
-El APK experimental abre el frontend Qt 6.9.3 y admite edición de escenas, Modo Estudio (Program/Preview), grabación MP4/ISO, Repetición Instantánea, salidas RTMP/SRT/NDI/HDMI, llamadas WebRTC con invitados, Control PTZ (VISCA/ONVIF/Pelco-D + mando PlayStation), fuentes Android, gráficos animados, VTuber, quita-fondos IA GPU y control remoto web. Las compilaciones locales requieren Android ARM64 con EGL/GLES 3.2.
+El APK experimental abre **Flutter Mobile Studio por defecto** desde `LauncherActivity`; permite cambiar al frontend completo **Qt 6.9.3**. Ambos controlan el mismo motor libobs, en procesos de sesión alternativos. El modo Qt admite edición de escenas, Modo Estudio (Program/Preview), grabación MP4/ISO, Repetición Instantánea, salidas RTMP/SRT/NDI/HDMI, llamadas WebRTC con invitados, Control PTZ (VISCA/ONVIF/Pelco-D + mando PlayStation), fuentes Android, gráficos animados, VTuber, quita-fondos IA GPU y control remoto web. Las compilaciones locales requieren Android ARM64 con EGL/GLES 3.2. Flutter ofrece edición de escenas/fuentes/filtros, Program/Preview, medidores, colecciones, grabación, multistream y lienzo vertical. Los menús `Herramientas` y los plugins Qt no se presuponen disponibles en Flutter. Cambiar de interfaz reinicia el proceso de sesión; se rechaza mientras haya salidas, finalizaciones o exportaciones activas y se espera la preparación del cierre.
 
-## Módulos de producción en vivo (`Herramientas`)
+## Módulos de producción en vivo de Qt (`Herramientas`)
 
 El menú **Herramientas** está organizado en 4 categorías:
 
@@ -27,7 +27,7 @@ El menú **Herramientas** está organizado en 4 categorías:
 
 ## Compilar y probar el port actual
 
-Requiere Git, Android SDK 36, NDK `29.0.14206865`, JDK 21, Ninja y Gradle 8.13. Instala Qt 6.9.3 para Android ARM64 y su Qt anfitrión MinGW en `tools/qt6/6.9.3/android_arm64_v8a` y `tools/qt6/6.9.3/mingw_64`. En Windows puedes configurar `ANDROID_SDK_ROOT`, `JAVA_HOME` y, si es necesario, `GIT_BASH`. CMake 3.30.8 se descarga con checksum mediante bootstrap. Las versiones de fuentes están fijadas en `source-lock.json` y `dependencies-lock.json`.
+Requiere Git, Android SDK 36, NDK `29.0.14206865`, JDK 21, Ninja, Gradle 8.13 y **Flutter 3.44.4 / Dart 3.12.2**, revisión `ad70ec4617166f1c38e5d2bfd388af71fda14f06`. Instala Qt 6.9.3 para Android ARM64 y su Qt anfitrión MinGW en `tools/qt6/6.9.3/android_arm64_v8a` y `tools/qt6/6.9.3/mingw_64`. En Windows puedes configurar `ANDROID_SDK_ROOT`, `JAVA_HOME`, `FLUTTER_ROOT` y, si es necesario, `GIT_BASH`. `build-apk.ps1 -FlutterPath <raíz-o-flutter.bat>` permite seleccionar otro SDK local y verifica la revisión fijada aun si hay AAR en caché. El AAR es generado: se reconstruye si cambian los hashes de fuentes, assets, pubspec/lock o el lock de dependencias. La preparación del SDK está en [Dependencias](docs/DEPENDENCIAS.md). CMake 3.30.8 se descarga con checksum mediante bootstrap. Las versiones de fuentes están fijadas en `source-lock.json` y `dependencies-lock.json`.
 
 ```powershell
 & .\scripts\fetch-source.ps1
@@ -44,7 +44,7 @@ Requiere Git, Android SDK 36, NDK `29.0.14206865`, JDK 21, Ninja y Gradle 8.13. 
 & .\scripts\test-graphics-device.ps1 -Serial '<serial ADB>'
 ```
 
-El APK queda en `android/app/build/outputs/apk/debug/app-debug.apk`. Instalar mediante `adb -s '<serial>' install -r <apk>` y abrir `org.obsandroid.port/.QtObsActivity`. En **Fuentes** se habilitan cámara/micrófono/pantalla; MediaProjection requiere consentimiento nuevo en el teléfono. Una vez habilitada pantalla + audio interno, `scripts/test-capture-device.ps1 -Serial '<serial>'` reproduce un tono y comprueba píxeles GPU y mezcla real. No transmite a ningún servidor.
+El APK queda en `android/app/build/outputs/apk/debug/app-debug.apk`. Instalar mediante `adb -s '<serial>' install -r <apk>` y abrir `org.obsandroid.port/.LauncherActivity` para respetar la preferencia de interfaz; `.QtObsActivity` abre directamente el modo Qt. En **Fuentes** se habilitan cámara/micrófono/pantalla; MediaProjection requiere consentimiento nuevo en el teléfono. Una vez habilitada pantalla + audio interno, `scripts/test-capture-device.ps1 -Serial '<serial>'` reproduce un tono y comprueba píxeles GPU y mezcla real. No transmite a ningún servidor.
 
 Cámara, pantalla, fuentes de navegador opacas (incluidos invitados individuales WebRTC), presentación, **VTuber WebGL (captura `HardwareBuffer` side-by-side alpha-pack 60 FPS sin `glReadPixels`)** y codificación disponen de rutas GPU zero-copy con `AHardwareBuffer` y MediaCodec Surface; USB UVC NV12 se entrega directo a libobs sin conversión CPU. El motor **VTuber Pro v2** integra seguimiento facial local **MediaPipe Face Landmarker (52 ARKit Blendshapes)** y **Hand Landmarker (2 manos + dedos)**, animaciones **`.vrma` (`@pixiv/three-vrm-animation`)**, 6 gestos rápidos, marionetas abiertas **Inochi2D (`.inp`/`.inx`)**, protocolo **VMC completo** (`UDP :39539`) y **API VTube Studio WebSocket (`:8001`)**. Las fuentes de navegador con transparencia alfa (overlays y Sala Automática) y PNGTuber usan entregas acotadas por `AndroidRgbaFrame` (ver [informe de rendimiento](docs/VERIFICACION-RENDIMIENTO-2026-11-25.md) y [auditoría EGM v2](docs/AUDITORIA-EGM-2026-11-26.md)). GLES 3.2 y las extensiones sRGB requeridas se verifican al arrancar. No se presupone compatibilidad universal entre fabricantes.
 
@@ -98,6 +98,7 @@ El resultado completo queda en `out/phase1/report.json`, con comandos y errores 
 - [Navegador GPU y video real de VDO.Ninja](docs/VERIFICACION-NAVEGADOR-VDO-NINJA.md).
 - [Ahorro térmico de capturas y vistas previas](docs/VERIFICACION-AHORRO-TERMICO.md).
 - [Rendimiento, codificadores compartidos y ciclo de vida](docs/VERIFICACION-RENDIMIENTO-2026-11-25.md).
+- [Auditoría EGM del 30 de noviembre y correcciones](docs/audits/2026-11-30/goldfish_review_report.md).
 - [Auditoría técnica EGM v2 (post-remediación y hoja de ruta v3)](docs/AUDITORIA-EGM-2026-11-26.md).
 - [Director automático: plugin original y prueba Android](docs/VERIFICACION-DIRECTOR-AUTOMATICO.md).
 - [MediaCodec y RTMP comprobados](docs/VERIFICACION-FASE5.md).

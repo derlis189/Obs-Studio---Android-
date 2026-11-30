@@ -1,0 +1,29 @@
+{
+  "source": "C:\\Users\\derli\\Downloads\\obs port\\out\\egm-remediation-2026-11-30\\ronda2-repro-6399e7ed",
+  "commit": "0c790bd0151fb9f574867e025ecf57e6eedc58e2",
+  "patches": [
+    "0001-obs-android-port.patch",
+    "0002-android-performance-and-lifecycle.patch",
+    "0003-android-app-and-ui.patch",
+    "0004-android-multiview-projector.patch",
+    "0005-android-hide-empty-stream-advanced.patch",
+    "0006-android-live-tools-hdmi-zip-safelock.patch",
+    "0007-android-stinger-status.patch",
+    "0008-android-ptz-iso-replay-webrtc-titles.patch",
+    "0009-android-webrtc-auto-room-and-multiguest-render.patch",
+    "0010-android-egm-hardening-and-ux.patch",
+    "0011-android-advanced-optimizations-and-director-deck.patch",
+    "0012-android-egm-v2-remediation-and-ux-polish.patch",
+    "0013-android-community-plugins-and-vtuber-deck.patch",
+    "0014-android-flutter-mode-button.patch",
+    "0015-android-egm-ui-switch-drain.patch"
+  ],
+  "reconstruida": {
+    "entries": 111,
+    "mismatches": []
+  },
+  "actual": {
+    "entries": 111,
+    "mismatches": []
+  }
+}

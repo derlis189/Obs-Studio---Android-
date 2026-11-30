@@ -1,0 +1,39 @@
+[1/4] Automatic MOC and UIC for target obs-studio
+[2/3] Building CXX object frontend/CMakeFiles/obs-studio.dir/utility/android-tools.cpp.o
+out/src/obs-studio/frontend/utility/android-tools.cpp:775:17: warning: suggest braces around initialization of subobject [-Wmissing-braces]
+  775 |                                         vec4 color{0.26f, 0.86f, 1.0f, 0.65f};
+      |                                                    ^~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                    {                        }
+out/src/obs-studio/frontend/utility/android-tools.cpp:8022:15: warning: suggest braces around initialization of subobject [-Wmissing-braces]
+ 8022 |                                         vec2 pos{0.0f, 0.0f};
+      |                                                  ^~~~~~~~~~
+      |                                                  {         }
+out/src/obs-studio/frontend/utility/android-tools.cpp:8023:18: warning: suggest braces around initialization of subobject [-Wmissing-braces]
+ 8023 |                                         vec2 bounds{float(ovi.base_width), float(ovi.base_height)};
+      |                                                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                     {                                            }
+out/src/obs-studio/frontend/utility/android-tools.cpp:8416:15: warning: suggest braces around initialization of subobject [-Wmissing-braces]
+ 8416 |                                         vec2 pos{0.0f, 0.0f};
+      |                                                  ^~~~~~~~~~
+      |                                                  {         }
+out/src/obs-studio/frontend/utility/android-tools.cpp:8417:18: warning: suggest braces around initialization of subobject [-Wmissing-braces]
+ 8417 |                                         vec2 bounds{float(ovi.base_width), float(ovi.base_height)};
+      |                                                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                     {                                            }
+out/src/obs-studio/frontend/utility/android-tools.cpp:8495:11: warning: suggest braces around initialization of subobject [-Wmissing-braces]
+ 8495 |         vec2 pos{x, y};
+      |                  ^~~~
+
+      |                  {   }
+
+out/src/obs-studio/frontend/utility/android-tools.cpp:8496:14: warning: suggest braces around initialization of subobject [-Wmissing-braces]
+
+ 8496 |         vec2 bounds{std::max(64.0f, w), std::max(64.0f, h)};
+
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+      |                     {                                     }
+
+7 warnings generated.
+
+[3/3] Linking CXX shared library frontend\libobs-studio_arm64-v8a.so

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([string]$SdkRoot, [string]$GradlePath, [switch]$WithOmt, [switch]$WithSceneSwitcher)
+param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$RegressionApp)
 . (Join-Path $PSScriptRoot 'common.ps1')
+$flutterExecutable = Resolve-FlutterSdk $FlutterPath
 $SdkRoot = Resolve-AndroidSdk $SdkRoot
 $env:JAVA_HOME = Resolve-JavaHome
 if (-not $GradlePath) {
@@ -112,41 +113,39 @@ if (Test-Path -LiteralPath $frontendLib) {
 $flutterDir = Join-Path $ProjectRoot 'flutter_ui'
 $flutterRepo = Join-Path $flutterDir 'build/host/outputs/repo'
 if (Test-Path -LiteralPath (Join-Path $flutterDir 'pubspec.yaml')) {
-    $flutterCmd = Get-Command flutter -ErrorAction SilentlyContinue
-    if (-not $flutterCmd -and (Test-Path -LiteralPath 'C:\dev\flutter\bin\flutter.bat')) {
-        $flutterCmd = Get-Command 'C:\dev\flutter\bin\flutter.bat'
-    }
     $aarFile = Join-Path $flutterRepo 'org/obsandroid/obs_flutter_ui/flutter_release/1.0/flutter_release-1.0.aar'
-    $needsFlutterBuild = -not (Test-Path -LiteralPath $aarFile)
+    $inputStamp = Join-Path $flutterRepo '.obs-input-sha256'
+    $inputFiles = @(
+        Get-ChildItem -LiteralPath (Join-Path $flutterDir 'lib'), (Join-Path $flutterDir 'assets') -Recurse -File
+        Get-Item -LiteralPath (Join-Path $flutterDir 'pubspec.yaml'), (Join-Path $flutterDir 'pubspec.lock')
+    ) | Sort-Object FullName
+    $fingerprintParts = @((Get-FileHash -LiteralPath (Join-Path $ProjectRoot 'dependencies-lock.json') -Algorithm SHA256).Hash)
+    $fingerprintParts += $inputFiles | ForEach-Object {
+        $_.FullName.Substring($flutterDir.Length).Replace('\', '/') + ':' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    }
+    $fingerprintSha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $fingerprint = [BitConverter]::ToString($fingerprintSha.ComputeHash(
+            [Text.Encoding]::UTF8.GetBytes(($fingerprintParts -join "`n")))).Replace('-', '').ToLowerInvariant()
+    } finally { $fingerprintSha.Dispose() }
+    $needsFlutterBuild = -not (Test-Path -LiteralPath $aarFile) -or -not (Test-Path -LiteralPath $inputStamp)
     if (-not $needsFlutterBuild) {
-        $aarTime = (Get-Item -LiteralPath $aarFile).LastWriteTimeUtc
-        $watchPaths = @(
-            (Join-Path $flutterDir 'lib'),
-            (Join-Path $flutterDir 'assets'),
-            (Join-Path $flutterDir 'pubspec.yaml')
-        ) | Where-Object { Test-Path -LiteralPath $_ }
-        $newerFlutter = $watchPaths | ForEach-Object {
-            if (Test-Path -LiteralPath $_ -PathType Container) {
-                Get-ChildItem -Path $_ -Recurse -File -ErrorAction SilentlyContinue
-            } else {
-                Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue
-            }
-        } | Where-Object { $_.LastWriteTimeUtc -gt $aarTime } | Select-Object -First 1
-        if ($newerFlutter) { $needsFlutterBuild = $true }
+        $needsFlutterBuild = (Get-Content -LiteralPath $inputStamp -Raw).Trim() -ne $fingerprint
     }
     if ($needsFlutterBuild) {
-        if (-not $flutterCmd) { throw "Flutter SDK not found to build flutter_ui AAR." }
         Write-Host "Building Flutter UI AAR (arm64-v8a AOT release)..."
         Push-Location $flutterDir
         try {
-            & $flutterCmd.Source build aar --no-debug --no-profile --target-platform android-arm64
+            & $flutterExecutable build aar --no-debug --no-profile --target-platform android-arm64
             if ($LASTEXITCODE -ne 0) { throw "flutter build aar failed with exit code $LASTEXITCODE" }
+            $fingerprint | Set-Content -LiteralPath $inputStamp -Encoding ascii
         } finally {
             Pop-Location
         }
     }
 }
 $gradleArgs = @('-p', (Join-Path $ProjectRoot 'android'), ':app:assembleDebug', '--console=plain')
+if ($RegressionApp) { $gradleArgs += '-PegmRegressionApp=true' }
 if ($WithSceneSwitcher) {
     $switcherStage = Join-Path $ProjectRoot 'out/android-scene-switcher'
     foreach ($name in @('advanced-scene-switcher', 'advanced-scene-switcher-lib', 'advanced-scene-switcher-base')) {

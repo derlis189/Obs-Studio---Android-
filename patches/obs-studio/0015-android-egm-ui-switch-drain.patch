@@ -1,0 +1,123 @@
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -85,6 +85,7 @@
+ #include <fstream>
+ #include <functional>
+ #include <map>
++#include <memory>
+ #include <mutex>
+ #include <string>
+ #include <thread>
+@@ -97,6 +98,11 @@
+ 
+ namespace {
+ std::atomic<bool> androidFrontendClosing{false};
++std::atomic<unsigned> androidFrontendWorkers{0};
++struct AndroidFrontendWorker {
++    AndroidFrontendWorker() { androidFrontendWorkers.fetch_add(1); }
++    ~AndroidFrontendWorker() { androidFrontendWorkers.fetch_sub(1); }
++};
+ void *FindAndroidJni()
+ {
+ 	static std::mutex mutex;
+@@ -1186,6 +1192,28 @@
+ 	} else {
+ 		QMetaObject::invokeMethod(app, []() { SaveAllObsStateOnGuiThread(); }, Qt::QueuedConnection);
+ 	}
++}
++
++// Called off the Android UI thread; all Qt checks and the final save execute on Qt's GUI thread.
++bool PrepareUiSwitchBridge()
++{
++    auto *app = QCoreApplication::instance();
++    if (!app) return false;
++    bool ready = false;
++    auto prepare = [&ready]() {
++        auto *main = OBSBasic::Get();
++        if (!main || androidFrontendClosing.load() || androidFrontendWorkers.load() != 0 ||
++            QApplication::activeModalWidget() || obs_video_active() ||
++            obs_frontend_streaming_active() || obs_frontend_recording_active() ||
++            obs_frontend_replay_buffer_active()) return;
++        SaveAllObsStateOnGuiThread();
++        androidFrontendClosing.store(true);
++        main->setEnabled(false);
++        ready = true;
++    };
++    if (QThread::currentThread() == app->thread()) prepare();
++    else QMetaObject::invokeMethod(app, prepare, Qt::BlockingQueuedConnection);
++    return ready;
+ }
+ 
+ std::string BuildStateJsonOnGuiThread()
+@@ -5688,7 +5716,8 @@
+ 				.arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss")));
+ 		const QString dst = backupRoot + "/" + folderName;
+ 		setBusy(true, QStringLiteral("Creando respaldo en segundo plano..."));
+-		std::thread([copyConfigToDir, dst, folderName, dlgPtr, statusPtr, setBusy, refreshBackups]() {
++		auto worker = std::make_shared<AndroidFrontendWorker>();
++		std::thread([worker, copyConfigToDir, dst, folderName, dlgPtr, statusPtr, setBusy, refreshBackups]() {
+ 			const bool ok = copyConfigToDir(dst);
+ 			if (androidFrontendClosing.load() || !dlgPtr) return;
+ 			QMetaObject::invokeMethod(dlgPtr.data(), [dlgPtr, statusPtr, ok, folderName, setBusy, refreshBackups]() {
+@@ -5716,7 +5745,8 @@
+ 		const QString stageDir = obsCfgRoot + "/.zip_stage_" + baseName;
+ 		const QString zipPath = backupRoot + "/" + baseName + ".zip";
+ 		setBusy(true, QStringLiteral("Comprimiendo respaldo .zip en segundo plano..."));
+-		std::thread([copyConfigToDir, stageDir, zipPath, baseName, dlgPtr, statusPtr, setBusy, refreshBackups]() {
++		auto worker = std::make_shared<AndroidFrontendWorker>();
++		std::thread([worker, copyConfigToDir, stageDir, zipPath, baseName, dlgPtr, statusPtr, setBusy, refreshBackups]() {
+ 			QDir(stageDir).removeRecursively();
+ 			copyConfigToDir(stageDir);
+ 			bool ok = false;
+@@ -5763,7 +5793,8 @@
+ 			return;
+ 		setBusy(true, QStringLiteral("Restaurando respaldo en segundo plano..."));
+ 		const QString cfgRootCopy = obsCfgRoot;
+-		std::thread([itemName, srcPath, cfgRootCopy, dlgPtr, statusPtr, setBusy, refreshBackups]() {
++		auto worker = std::make_shared<AndroidFrontendWorker>();
++		std::thread([worker, itemName, srcPath, cfgRootCopy, dlgPtr, statusPtr, setBusy, refreshBackups]() {
+ 			QString src = srcPath;
+ 			QString tempUnzipDir;
+ 			bool unzipFailed = false;
+@@ -7913,7 +7944,8 @@
+ 		statusLbl->setText(QStringLiteral("Finalizando archivos ISO en segundo plano..."));
+ 		QPointer<QWidget> guard(rootW);
+ 		QPointer<QPushButton> pStart(btnStart), pStop(btnStop);
+-		std::thread([guard, pStart, pStop, pollStats]() {
++		auto worker = std::make_shared<AndroidFrontendWorker>();
++		std::thread([worker, guard, pStart, pStop, pollStats]() {
+ 			if (!androidFrontendClosing.load()) StopIsoRecordingNow();
+ 			if (androidFrontendClosing.load() || !guard) return;
+ 			QMetaObject::invokeMethod(guard.data(), [guard, pStart, pStop, pollStats]() {
+@@ -8185,7 +8217,8 @@
+ 		QPointer<QWidget> guard(rootW);
+ 		QPointer<QPushButton> pLaunch(btnLaunch), pSave(btnSaveOnly);
+ 		QPointer<QLabel> pStatus(bufStatus);
+-		std::thread([fn, clipSec, outFile, launchOnAir, speedPct, loop, guard, pLaunch, pSave, pStatus, refreshClips]() {
++		auto worker = std::make_shared<AndroidFrontendWorker>();
++		std::thread([worker, fn, clipSec, outFile, launchOnAir, speedPct, loop, guard, pLaunch, pSave, pStatus, refreshClips]() {
+ 			const bool ok = !androidFrontendClosing.load() && fn(clipSec, outFile.toUtf8().constData());
+ 			if (androidFrontendClosing.load() || !guard) return;
+ 			QMetaObject::invokeMethod(guard.data(), [guard, pLaunch, pSave, pStatus, ok, outFile, launchOnAir, speedPct, loop, refreshClips]() {
+@@ -9471,7 +9504,8 @@
+ 		QPointer<QWidget> guard(rootW);
+ 		QPointer<QPushButton> pBtn(btnReplay);
+ 		QPointer<QLabel> pSt(statusLbl);
+-		std::thread([fn, outFile, guard, pBtn, pSt]() {
++		auto worker = std::make_shared<AndroidFrontendWorker>();
++		std::thread([worker, fn, outFile, guard, pBtn, pSt]() {
+ 			const bool ok = !androidFrontendClosing.load() && fn(15, outFile.toUtf8().constData());
+ 			if (androidFrontendClosing.load() || !guard) return;
+ 			QMetaObject::invokeMethod(guard.data(), [guard, pBtn, pSt, ok, outFile]() {
+@@ -9818,6 +9852,10 @@
+ 		auto regSave = reinterpret_cast<RegSaveFn>(dlsym(jni, "obs_android_register_save_handler"));
+ 		if (regSave)
+ 			regSave(&SaveAllObsStateBridge);
++
++        using RegSwitchFn = void (*)(bool (*)());
++        if (auto regSwitch = reinterpret_cast<RegSwitchFn>(dlsym(jni, "obs_android_register_ui_switch_handler")))
++            regSwitch(&PrepareUiSwitchBridge);
+ 	}
+ 
+ 	obs_frontend_add_event_callback(&OnFrontendEventAndroid, nullptr);

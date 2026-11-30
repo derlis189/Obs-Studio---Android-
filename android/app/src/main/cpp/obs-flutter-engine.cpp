@@ -42,6 +42,10 @@
 #include "obs-flutter-engine.h"
 
 extern "C" void obs_android_prepare_shutdown();
+#ifdef OBS_ANDROID_EGM_TEST
+void obs_android_egm_preview_barrier();
+void obs_android_egm_before_video_reset();
+#endif
 extern "C" void obs_android_set_broadcast_keepalive(bool active);
 extern "C" void obs_android_on_recording_finished(const char *path);
 extern "C" bool obs_android_get_device_health(char *out_buf, size_t out_cap);
@@ -51,6 +55,9 @@ extern "C" void obs_android_register_remote_handlers(
 namespace {
 
 std::mutex g_fe_mutex;
+// Never acquired by render. Serializes start/stop/reconfigure while g_fe_mutex is released.
+std::mutex g_fe_lifecycle_mutex;
+bool g_fe_reconfiguring = false;
 bool g_fe_active = false;
 bool g_fe_android_registered = false;
 bool g_fe_studio_mode = false;
@@ -98,7 +105,18 @@ obs_output_t *g_stream_out = nullptr;
 obs_service_t *g_stream_svc = nullptr;
 obs_encoder_t *g_stream_venc = nullptr;
 obs_encoder_t *g_stream_aenc = nullptr;
+// Network callbacks must never acquire g_fe_mutex: stop/release can wait for them.
+std::mutex g_stream_error_mutex;
 std::string g_stream_error;
+void set_stream_error(const std::string &error) {
+    std::lock_guard<std::mutex> lock(g_stream_error_mutex);
+    g_stream_error = error;
+}
+std::string get_stream_error() {
+    std::lock_guard<std::mutex> lock(g_stream_error_mutex);
+    return g_stream_error;
+}
+void clear_stream_error() { set_stream_error({}); }
 std::atomic<bool> g_stream_stopping{false};
 
 obs_output_t *g_rec_out = nullptr;
@@ -119,6 +137,8 @@ std::mutex g_studio_disp_mutex;
 ANativeWindow *g_studio_preview_window = nullptr;
 obs_display_t *g_studio_preview_display = nullptr;
 obs_source_t *g_preview_showing_src = nullptr;
+// The render thread owns a strong reference for its whole callback, independently of the UI lock.
+std::shared_ptr<obs_source_t> g_preview_render_source;
 
 // Real-time Audio VU Meters (obs_volmeter_t per audio source)
 struct FlutterVolMeter {
@@ -176,6 +196,11 @@ static uint64_t monotonic_ms()
 
 static void sync_studio_preview_showing_locked()
 {
+    const auto &target = (g_fe_studio_mode && !g_preview_scene_name.empty())
+        ? g_preview_scene_name : g_active_scene_name;
+    std::shared_ptr<obs_source_t> renderSource(
+        target.empty() ? nullptr : obs_get_source_by_name(target.c_str()), obs_source_release);
+    std::atomic_store_explicit(&g_preview_render_source, std::move(renderSource), std::memory_order_release);
     obs_source_t *desired = nullptr;
     if (g_fe_studio_mode && !g_preview_scene_name.empty() && g_preview_scene_name != g_active_scene_name) {
         desired = obs_get_source_by_name(g_preview_scene_name.c_str());
@@ -197,11 +222,13 @@ static void sync_studio_preview_showing_locked()
 
 static void draw_flutter_studio_preview(void *, uint32_t cx, uint32_t cy)
 {
+#ifdef OBS_ANDROID_EGM_TEST
+    obs_android_egm_preview_barrier();
+#endif
     obs_video_info ovi{};
     if (!obs_get_video_info(&ovi) || !ovi.base_width || !ovi.base_height || !cx || !cy)
         return;
-    std::string sceneName = obs_flutter_target_scene();
-    obs_source_t *src = sceneName.empty() ? nullptr : obs_get_source_by_name(sceneName.c_str());
+    auto src = std::atomic_load_explicit(&g_preview_render_source, std::memory_order_acquire);
     const float srcAspect = float(ovi.base_width) / float(ovi.base_height);
     const float dstAspect = float(cx) / float(cy);
     int vx = 0, vy = 0, vw = int(cx), vh = int(cy);
@@ -217,8 +244,7 @@ static void draw_flutter_studio_preview(void *, uint32_t cx, uint32_t cy)
     gs_set_viewport(vx, vy, std::max(1, vw), std::max(1, vh));
     gs_ortho(0.0f, float(ovi.base_width), 0.0f, float(ovi.base_height), -100.0f, 100.0f);
     if (src) {
-        obs_source_video_render(src);
-        obs_source_release(src);
+        obs_source_video_render(src.get());
     } else {
         obs_render_main_texture();
     }
@@ -496,44 +522,101 @@ void save_profile_and_service_config()
         config_close(basicCfg);
     }
 
-    // Save service.json (100% compatible with OBS Qt!)
+    // Preserve the service type, authentication and settings not editable by Flutter.
+    // A theme change or an unchanged shutdown must not rewrite service.json at all.
     std::string svcPath = profile_dir_path() + "/service.json";
-    obs_data_t *svcJson = obs_data_create();
-    obs_data_set_string(svcJson, "type", "rtmp_custom");
-    obs_data_t *s = obs_data_create();
+    obs_data_t *svcJson = obs_data_create_from_json_file_safe(svcPath.c_str(), "bak");
+    const bool newService = !svcJson;
+    if (!svcJson) {
+        svcJson = obs_data_create();
+        obs_data_set_string(svcJson, "type", "rtmp_custom");
+    }
+    obs_data_t *s = obs_data_get_obj(svcJson, "settings");
+    if (!s) s = obs_data_create();
+    const bool changed = newService || g_cfg.server != obs_data_get_string(s, "server")
+        || g_cfg.key != obs_data_get_string(s, "key");
+    if (!changed) {
+        obs_data_release(s);
+        obs_data_release(svcJson);
+        return;
+    }
     obs_data_set_string(s, "server", g_cfg.server.c_str());
     obs_data_set_string(s, "key", g_cfg.key.c_str());
-    obs_data_set_bool(s, "use_auth", false);
-    obs_data_set_bool(s, "bwtest", false);
+    if (newService) {
+        obs_data_set_bool(s, "use_auth", false);
+        obs_data_set_bool(s, "bwtest", false);
+    }
     obs_data_set_obj(svcJson, "settings", s);
     obs_data_save_json_safe(svcJson, svcPath.c_str(), "tmp", "bak");
     obs_data_release(s);
     obs_data_release(svcJson);
 }
 
-void save_scene_collection_non_destructive()
+// Retain unavailable plugin filters once, including filters on global audio devices.
+void preserve_unloaded_filters(obs_data_t *current, obs_data_t *previous)
 {
-    if (!obs_initialized() || !g_fe_active) return;
+    obs_data_array_t *oldFilters = previous ? obs_data_get_array(previous, "filters") : nullptr;
+    if (!oldFilters) return;
+    obs_data_array_t *filters = obs_data_get_array(current, "filters");
+    if (!filters) filters = obs_data_array_create();
+    for (size_t i = 0; i < obs_data_array_count(oldFilters); ++i) {
+        obs_data_t *old = obs_data_array_item(oldFilters, i);
+        const char *id = obs_data_get_string(old, "id");
+        bool present = false;
+        for (size_t k = 0; k < obs_data_array_count(filters); ++k) {
+            obs_data_t *item = obs_data_array_item(filters, k);
+            present = strcmp(obs_data_get_string(item, "name"), obs_data_get_string(old, "name")) == 0;
+            obs_data_release(item);
+            if (present) break;
+        }
+        if (id && *id && !obs_get_source_output_flags(id) && !present) obs_data_array_push_back(filters, old);
+        obs_data_release(old);
+    }
+    obs_data_set_array(current, "filters", filters);
+    obs_data_array_release(filters);
+    obs_data_array_release(oldFilters);
+}
+
+void preserve_collection_filters(obs_data_array_t *current, obs_data_array_t *previous)
+{
+    for (size_t i = 0; i < obs_data_array_count(current); ++i) {
+        obs_data_t *source = obs_data_array_item(current, i);
+        const char *uuid = obs_data_get_string(source, "uuid");
+        const char *name = obs_data_get_string(source, "name");
+        for (size_t j = 0; j < obs_data_array_count(previous); ++j) {
+            obs_data_t *old = obs_data_array_item(previous, j);
+            const char *oldUuid = obs_data_get_string(old, "uuid");
+            const char *oldName = obs_data_get_string(old, "name");
+            const bool match = (uuid && *uuid && oldUuid && strcmp(uuid, oldUuid) == 0)
+                || (name && *name && oldName && strcmp(name, oldName) == 0);
+            if (match) preserve_unloaded_filters(source, old);
+            obs_data_release(old);
+            if (match) break;
+        }
+        obs_data_release(source);
+    }
+}
+
+bool save_scene_collection_merged_locked()
+{
+    if (!obs_initialized() || !g_fe_active) return false;
     ensure_dir_recursive(obs_config_root() + "/basic/scenes");
     std::string path = scene_file_path();
     obs_data_t *root = obs_data_create_from_json_file_safe(path.c_str(), "bak");
-    if (!root) {
-        // First-run collection created by Flutter: save full sources
-        root = obs_data_create();
-        obs_data_array_t *sources = obs_save_sources();
-        if (sources) {
-            obs_data_set_array(root, "sources", sources);
-            obs_data_array_release(sources);
+    obs_data_array_t *prevSources = obs_data_array_create();
+    if (root) {
+        for (const char *key : {"sources", "groups"}) {
+            obs_data_array_t *old = obs_data_get_array(root, key);
+            if (old) obs_data_array_push_back_array(prevSources, old);
+            obs_data_array_release(old);
         }
+    } else {
+        root = obs_data_create();
     }
-    if (!g_active_scene_name.empty()) {
-        obs_data_set_string(root, "current_program_scene", g_active_scene_name.c_str());
-        obs_data_set_string(root, "current_scene",
-            (g_fe_studio_mode && !g_preview_scene_name.empty())
-                ? g_preview_scene_name.c_str()
-                : g_active_scene_name.c_str());
-    }
-    // Preserve global audio device states (channels 1..6)
+
+    // Collect global output-channel audio sources (channels 1..6) so they are saved ONLY
+    // under DesktopAudioDevice1..AuxAudioDevice4 and never duplicated inside sources[].
+    std::unordered_set<obs_source_t *> globalAudioPtrs;
     const char *chNames[6] = {
         "DesktopAudioDevice1", "DesktopAudioDevice2",
         "AuxAudioDevice1", "AuxAudioDevice2", "AuxAudioDevice3", "AuxAudioDevice4"
@@ -541,16 +624,49 @@ void save_scene_collection_non_destructive()
     for (int i = 0; i < 6; ++i) {
         obs_source_t *src = obs_get_output_source(uint32_t(i + 1));
         if (src) {
+            globalAudioPtrs.insert(src);
             obs_data_t *d = obs_save_source(src);
             if (d) {
+                obs_data_t *previous = obs_data_get_obj(root, chNames[i]);
+                preserve_unloaded_filters(d, previous);
+                obs_data_release(previous);
                 obs_data_set_obj(root, chNames[i], d);
                 obs_data_release(d);
             }
             obs_source_release(src);
+        } else {
+            obs_data_erase(root, chNames[i]);
         }
     }
-    obs_data_save_json_safe(root, path.c_str(), "tmp", "bak");
+
+    obs_data_array_t *newSources = obs_save_sources_filtered(
+        [](void *param, obs_source_t *src) -> bool {
+            auto *skip = static_cast<std::unordered_set<obs_source_t *> *>(param);
+            return !obs_source_is_group(src) && skip->count(src) == 0;
+        },
+        &globalAudioPtrs);
+    obs_data_array_t *newGroups = obs_save_sources_filtered(
+        [](void *, obs_source_t *src) -> bool { return obs_source_is_group(src); }, nullptr);
+    preserve_collection_filters(newSources, prevSources);
+    preserve_collection_filters(newGroups, prevSources);
+    // Match Qt's collection contract, replacing stale groups rather than retaining them.
+    obs_data_set_array(root, "sources", newSources);
+    obs_data_set_array(root, "groups", newGroups);
+    obs_data_array_release(newSources);
+    obs_data_array_release(newGroups);
+    obs_data_array_release(prevSources);
+
+    if (!g_active_scene_name.empty()) {
+        obs_data_set_string(root, "current_program_scene", g_active_scene_name.c_str());
+        obs_data_set_string(root, "current_scene",
+            (g_fe_studio_mode && !g_preview_scene_name.empty())
+                ? g_preview_scene_name.c_str()
+                : g_active_scene_name.c_str());
+    }
+    const bool saved = obs_data_save_json_safe(root, path.c_str(), "tmp", "bak");
     obs_data_release(root);
+    if (saved) g_fe_scenes_dirty = false;
+    return saved;
 }
 
 void load_single_plugin(const char *soName, const char *dataSubdir)
@@ -595,6 +711,7 @@ void load_scene_collection_from_disk()
     std::string path = scene_file_path();
     obs_data_t *root = obs_data_create_from_json_file_safe(path.c_str(), "bak");
 
+    const bool savedCollection = root != nullptr;
     std::string loadedProg, loadedPrev;
     if (root) {
         // Load global desktop/aux audio channels (1..6) and track their UUIDs/names
@@ -630,27 +747,30 @@ void load_scene_collection_from_disk()
             }
         }
 
-        obs_data_array_t *sources = obs_data_get_array(root, "sources");
-        if (sources) {
-            obs_data_array_t *dedup = obs_data_array_create();
-            size_t cnt = obs_data_array_count(sources);
-            for (size_t i = 0; i < cnt; ++i) {
-                obs_data_t *item = obs_data_array_item(sources, i);
-                if (item) {
-                    const char *iu = obs_data_get_string(item, "uuid");
-                    const char *in = obs_data_get_string(item, "name");
-                    bool isDup = (iu && *iu && globalUuids.count(iu) > 0)
-                              || (in && *in && globalNames.count(in) > 0);
-                    if (!isDup) {
-                        obs_data_array_push_back(dedup, item);
-                    }
-                    obs_data_release(item);
-                }
-            }
-            obs_load_sources(dedup, nullptr, nullptr);
-            obs_data_array_release(dedup);
-            obs_data_array_release(sources);
+        // Qt stores groups separately. All objects must exist before any scene items load.
+        obs_data_array_t *sources = obs_data_array_create();
+        for (const char *key : {"sources", "groups"}) {
+            obs_data_array_t *part = obs_data_get_array(root, key);
+            if (part) obs_data_array_push_back_array(sources, part);
+            obs_data_array_release(part);
         }
+        obs_data_array_t *dedup = obs_data_array_create();
+        for (size_t i = 0; i < obs_data_array_count(sources); ++i) {
+            obs_data_t *item = obs_data_array_item(sources, i);
+            const char *uuid = obs_data_get_string(item, "uuid");
+            const char *name = obs_data_get_string(item, "name");
+            const bool duplicate = (uuid && *uuid && globalUuids.count(uuid))
+                || (name && *name && globalNames.count(name));
+            if (!duplicate) {
+                obs_data_array_push_back(dedup, item);
+                if (uuid && *uuid) globalUuids.insert(uuid);
+                if (name && *name) globalNames.insert(name);
+            }
+            obs_data_release(item);
+        }
+        obs_load_sources(dedup, nullptr, nullptr);
+        obs_data_array_release(dedup);
+        obs_data_array_release(sources);
 
         const char *cp = obs_data_get_string(root, "current_program_scene");
         const char *cs = obs_data_get_string(root, "current_scene");
@@ -665,6 +785,7 @@ void load_scene_collection_from_disk()
     std::vector<std::string> sceneNames;
     obs_enum_scenes(
         [](void *param, obs_source_t *src) -> bool {
+            if (!obs_source_is_scene(src)) return true;
             auto *vec = static_cast<std::vector<std::string> *>(param);
             const char *nm = obs_source_get_name(src);
             if (nm && *nm) vec->emplace_back(nm);
@@ -684,7 +805,8 @@ void load_scene_collection_from_disk()
             sceneNames.emplace_back("Escena 1");
             obs_scene_release(s1);
         }
-        obs_source_t *mic = obs_source_create("android_mic_audio", "Micrófono", nullptr, nullptr);
+        obs_source_t *mic = savedCollection ? nullptr
+            : obs_source_create("android_mic_audio", "Micrófono", nullptr, nullptr);
         if (mic) {
             obs_set_output_source(3, mic);
             obs_source_release(mic);
@@ -757,6 +879,7 @@ void load_scene_collection_from_disk()
         }
         obs_set_output_source(0, g_transition);
     }
+    sync_studio_preview_showing_locked();
 }
 
 bool apply_direct_transition_locked(const std::string &id, int durationMs,
@@ -1115,7 +1238,7 @@ void fe_stream_stop_cb(void *, calldata_t *cd)
     int64_t code = calldata_int(cd, "code");
     const char *err = calldata_string(cd, "last_error");
     if (code != 0 && err && *err) {
-        g_stream_error = err;
+        set_stream_error(err);
     }
     g_stream_stopping.store(true);
 }
@@ -1125,7 +1248,7 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
 {
     if (g_stream_out && obs_output_active(g_stream_out)) return true;
     fe_stop_stream_locked();
-    g_stream_error.clear();
+    clear_stream_error();
     g_stream_stopping.store(false);
 
     if (!overrideServer.empty()) g_cfg.server = overrideServer;
@@ -1134,14 +1257,14 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     save_profile_and_service_config();
 
     if (g_cfg.server.empty()) {
-        g_stream_error = "Configura el servidor y clave en Emisión antes de transmitir.";
+        set_stream_error("Configura el servidor y clave en Emisión antes de transmitir.");
         return false;
     }
 
     const bool isSrt = (g_cfg.server.rfind("srt://", 0) == 0);
     const bool isRtmp = (g_cfg.server.rfind("rtmp://", 0) == 0 || g_cfg.server.rfind("rtmps://", 0) == 0);
     if (!isSrt && !isRtmp) {
-        g_stream_error = "El servidor debe iniciar con rtmp://, rtmps:// o srt://";
+        set_stream_error("El servidor debe iniciar con rtmp://, rtmps:// o srt://");
         return false;
     }
 
@@ -1165,17 +1288,20 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     obs_data_release(aSet);
 
     if (!g_stream_venc || !g_stream_aenc) {
-        g_stream_error = "No se pudo crear el codificador hardware de video/audio.";
+        set_stream_error("No se pudo crear el codificador hardware de video/audio.");
         fe_stop_stream_locked();
         return false;
     }
     obs_encoder_set_video(g_stream_venc, obs_get_video());
     obs_encoder_set_audio(g_stream_aenc, obs_get_audio());
 
-    obs_data_t *svcSet = obs_data_create();
+    obs_data_t *savedService = obs_data_create_from_json_file_safe(
+        (profile_dir_path() + "/service.json").c_str(), "bak");
+    obs_data_t *svcSet = savedService ? obs_data_get_obj(savedService, "settings") : nullptr;
+    if (!svcSet) svcSet = obs_data_create();
+    obs_data_release(savedService);
     obs_data_set_string(svcSet, "server", g_cfg.server.c_str());
     obs_data_set_string(svcSet, "key", g_cfg.key.c_str());
-    obs_data_set_bool(svcSet, "use_auth", false);
     g_stream_svc = obs_service_create("rtmp_custom", "Direct Stream Service", svcSet, nullptr);
     obs_data_release(svcSet);
 
@@ -1189,7 +1315,7 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     }
 
     if (!g_stream_out || !g_stream_svc) {
-        g_stream_error = "No se pudo crear la salida de transmisión.";
+        set_stream_error("No se pudo crear la salida de transmisión.");
         fe_stop_stream_locked();
         return false;
     }
@@ -1206,7 +1332,7 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
 
     if (!obs_output_start(g_stream_out)) {
         const char *err = obs_output_get_last_error(g_stream_out);
-        g_stream_error = (err && *err) ? err : "No se pudo conectar con el servidor de transmisión.";
+        set_stream_error((err && *err) ? err : "No se pudo conectar con el servidor de transmisión.");
         fe_stop_stream_locked();
         return false;
     }
@@ -1325,6 +1451,7 @@ std::string build_direct_settings_json_locked()
 
 std::string build_direct_state_json_locked()
 {
+    if (g_fe_reconfiguring) return "{\"ready\":false,\"reconfiguring\":true}";
     if (!obs_initialized() || !g_fe_active) return "";
 
     if (g_stream_stopping.load() && g_stream_out && !obs_output_active(g_stream_out)) {
@@ -1398,7 +1525,7 @@ std::string build_direct_state_json_locked()
     obs_data_set_string(j, "platform", g_cfg.platform.c_str());
     obs_data_set_string(j, "server", g_cfg.server.c_str());
     obs_data_set_bool(j, "hasStreamConfig", !g_cfg.server.empty());
-    obs_data_set_string(j, "streamError", g_stream_error.c_str());
+    obs_data_set_string(j, "streamError", get_stream_error().c_str());
     obs_data_set_string(j, "recError", g_rec_error.c_str());
     obs_data_set_string(j, "theme", g_cfg.themeId.c_str());
     obs_data_set_string(j, "transitionId", g_transition_id.c_str());
@@ -1425,6 +1552,7 @@ std::string build_direct_state_json_locked()
     SceneCollect sc{scenesArr, {}};
     obs_enum_scenes(
         [](void *param, obs_source_t *src) -> bool {
+            if (!obs_source_is_scene(src)) return true;
             auto *c = static_cast<SceneCollect *>(param);
             const char *nm = obs_source_get_name(src);
             if (nm && *nm) {
@@ -1607,6 +1735,9 @@ std::string build_direct_state_json_locked()
 
 std::string execute_direct_action_locked(const std::string &raw)
 {
+    if (g_fe_reconfiguring) {
+        return "{\"ok\":false,\"error\":\"El video se está reconfigurando. Intentá nuevamente.\"}";
+    }
     if (!g_fe_active || !obs_initialized()) {
         return "{\"ok\":false,\"error\":\"Motor no iniciado\"}";
     }
@@ -1631,6 +1762,7 @@ std::string execute_direct_action_locked(const std::string &raw)
                 }
             }
             sync_studio_preview_showing_locked();
+            g_fe_scenes_dirty = true;
             obs_source_release(s);
             ok = true;
         }
@@ -1640,6 +1772,7 @@ std::string execute_direct_action_locked(const std::string &raw)
             g_active_scene_name = g_preview_scene_name;
             obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), s);
             sync_studio_preview_showing_locked();
+            g_fe_scenes_dirty = true;
             ok = true;
         }
         if (s) obs_source_release(s);
@@ -1686,6 +1819,7 @@ std::string execute_direct_action_locked(const std::string &raw)
         obs_source_t *s = obs_get_source_by_name(nm.c_str());
         if (s) {
             obs_source_set_volume(s, float(std::clamp(vol, 0.0, 1.0)));
+            g_fe_scenes_dirty = true;
             obs_source_release(s);
             ok = true;
         }
@@ -1695,6 +1829,7 @@ std::string execute_direct_action_locked(const std::string &raw)
         obs_source_t *s = obs_get_source_by_name(nm.c_str());
         if (s) {
             obs_source_set_muted(s, muted);
+            g_fe_scenes_dirty = true;
             obs_source_release(s);
             ok = true;
         }
@@ -1757,7 +1892,7 @@ std::string execute_direct_action_locked(const std::string &raw)
         std::string key = obs_data_get_string(req, "key");
         std::string plat = obs_data_get_string(req, "platform");
         ok = fe_start_stream_locked(srv, key, plat);
-        if (!ok) errMsg = g_stream_error;
+        if (!ok) errMsg = get_stream_error();
     } else if (act == "stop_stream") {
         fe_stop_stream_locked();
         ok = true;
@@ -1767,7 +1902,7 @@ std::string execute_direct_action_locked(const std::string &raw)
             ok = true;
         } else {
             ok = fe_start_stream_locked("", "", "");
-            if (!ok) errMsg = g_stream_error;
+            if (!ok) errMsg = get_stream_error();
         }
     } else if (act == "toggle_record") {
         if (g_rec_out && obs_output_active(g_rec_out)) {
@@ -1880,10 +2015,28 @@ bool fe_remote_action_cb(const char *body, char *out, size_t cap)
 
 } // namespace
 
+#ifdef OBS_ANDROID_EGM_TEST
+void obs_android_egm_inject_stream_error(const char *message)
+{
+    if (!message) {
+        clear_stream_error();
+        g_stream_stopping.store(false);
+        return;
+    }
+    calldata_t data;
+    calldata_init(&data);
+    calldata_set_int(&data, "code", OBS_OUTPUT_DISCONNECTED);
+    calldata_set_string(&data, "last_error", message);
+    fe_stream_stop_cb(nullptr, &data);
+    calldata_free(&data);
+}
+#endif
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_obsandroid_port_NativeBridge_flutterStartEngine(JNIEnv *env, jclass,
                                                          jstring jFiles, jstring jData, jstring jLibs)
 {
+    std::lock_guard<std::mutex> lifecycle(g_fe_lifecycle_mutex);
     std::lock_guard<std::mutex> lock(g_fe_mutex);
     if (g_fe_active && obs_initialized()) return JNI_TRUE;
 
@@ -1956,18 +2109,19 @@ Java_org_obsandroid_port_NativeBridge_flutterStartEngine(JNIEnv *env, jclass,
 extern "C" JNIEXPORT void JNICALL
 Java_org_obsandroid_port_NativeBridge_flutterStopEngine(JNIEnv *, jclass)
 {
+    std::lock_guard<std::mutex> lifecycle(g_fe_lifecycle_mutex);
     std::lock_guard<std::mutex> lock(g_fe_mutex);
     if (!g_fe_active) return;
 
     if (g_fe_scenes_dirty) {
-        save_scene_collection_non_destructive();
-        g_fe_scenes_dirty = false;
+        save_scene_collection_merged_locked();
     }
     clear_all_volmeters();
     {
         std::lock_guard<std::mutex> dl(g_studio_disp_mutex);
         detach_flutter_studio_preview_locked();
     }
+    std::atomic_store(&g_preview_render_source, std::shared_ptr<obs_source_t>{});
     if (g_preview_showing_src) {
         obs_source_dec_showing(g_preview_showing_src);
         obs_source_release(g_preview_showing_src);
@@ -2003,7 +2157,9 @@ Java_org_obsandroid_port_NativeBridge_flutterGetSettings(JNIEnv *env, jclass)
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, jstring jJson)
 {
-    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    std::lock_guard<std::mutex> lifecycle(g_fe_lifecycle_mutex);
+    std::unique_lock<std::mutex> lock(g_fe_mutex);
+    const auto previousConfig = g_cfg;
     std::string raw = j2s(env, jJson);
     obs_data_t *req = obs_data_create_from_json(raw.c_str());
     if (!req) return env->NewStringUTF("{\"ok\":false,\"error\":\"JSON inválido\"}");
@@ -2037,11 +2193,16 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, j
     }
     obs_data_release(req);
 
-    save_profile_and_service_config();
-
-    bool busy = (g_stream_out && obs_output_active(g_stream_out)) || (g_rec_out && obs_output_active(g_rec_out));
-    if (videoChanged && g_fe_active && obs_initialized() && !busy) {
+    const bool busy = obs_initialized() && obs_video_active();
+    if (videoChanged && busy) {
+        g_cfg = previousConfig;
+        return env->NewStringUTF("{\"ok\":false,\"error\":\"Detené las salidas antes de cambiar resolución o FPS.\"}");
+    }
+    if (videoChanged && g_fe_active && obs_initialized()) {
         std::string glMod = g_lib_dir + "/libobs-opengl.so";
+        obs_video_info previousVideo{};
+        const bool canRestore = obs_get_video_info(&previousVideo);
+        previousVideo.graphics_module = glMod.c_str();
         obs_video_info ovi{};
         ovi.graphics_module = glMod.c_str();
         ovi.fps_num = g_cfg.fps;
@@ -2055,9 +2216,25 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, j
         ovi.range = VIDEO_RANGE_PARTIAL;
         ovi.gpu_conversion = true;
         ovi.scale_type = OBS_SCALE_BICUBIC;
-        obs_reset_video(&ovi);
+        g_fe_reconfiguring = true;
+        // stop_video joins the render thread. Neither this wait nor render may need g_fe_mutex.
+        // The lifecycle lock and the Java engine executor serialize reconfiguration with shutdown.
+        lock.unlock();
+#ifdef OBS_ANDROID_EGM_TEST
+        obs_android_egm_before_video_reset();
+#endif
+        const int result = obs_reset_video(&ovi);
+        if (result != OBS_VIDEO_SUCCESS && canRestore) obs_reset_video(&previousVideo);
+        lock.lock();
+        g_fe_reconfiguring = false;
+        if (result != OBS_VIDEO_SUCCESS) {
+            g_cfg = previousConfig;
+            __android_log_print(ANDROID_LOG_ERROR, "ObsDirectEngine", "Video reset failed: %d", result);
+            return env->NewStringUTF("{\"ok\":false,\"error\":\"No se pudo reconfigurar el video. Los ajustes no se guardaron.\"}");
+        }
         restore_all_bug_slots_locked();
     }
+    save_profile_and_service_config();
 
     return env->NewStringUTF("{\"ok\":true}");
 }
@@ -2136,6 +2313,8 @@ void obs_flutter_switch_scene_by_name(const std::string &name)
             obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), s);
         }
     }
+    sync_studio_preview_showing_locked();
+    g_fe_scenes_dirty = true;
     obs_source_release(s);
 }
 
@@ -2144,6 +2323,7 @@ void obs_flutter_notify_scene_renamed(const std::string &oldName, const std::str
     std::lock_guard<std::mutex> lock(g_fe_mutex);
     if (g_active_scene_name == oldName) g_active_scene_name = newName;
     if (g_preview_scene_name == oldName) g_preview_scene_name = newName;
+    sync_studio_preview_showing_locked();
 }
 
 void obs_flutter_stop_main_stream_if_active()
@@ -2163,98 +2343,7 @@ bool obs_flutter_is_main_stream_active()
 void obs_flutter_save_collection_merged()
 {
     std::lock_guard<std::mutex> lock(g_fe_mutex);
-    if (!obs_initialized() || !g_fe_active) return;
-    ensure_dir_recursive(obs_config_root() + "/basic/scenes");
-    std::string path = scene_file_path();
-    obs_data_t *root = obs_data_create_from_json_file_safe(path.c_str(), "bak");
-    obs_data_array_t *prevSources = root ? obs_data_get_array(root, "sources") : nullptr;
-    if (!root) root = obs_data_create();
-
-    // Collect global output-channel audio sources (channels 1..6) so they are saved ONLY
-    // under DesktopAudioDevice1..AuxAudioDevice4 and never duplicated inside sources[].
-    std::unordered_set<obs_source_t *> globalAudioPtrs;
-    const char *chNames[6] = {
-        "DesktopAudioDevice1", "DesktopAudioDevice2",
-        "AuxAudioDevice1", "AuxAudioDevice2", "AuxAudioDevice3", "AuxAudioDevice4"
-    };
-    for (int i = 0; i < 6; ++i) {
-        obs_source_t *src = obs_get_output_source(uint32_t(i + 1));
-        if (src) {
-            globalAudioPtrs.insert(src);
-            obs_data_t *d = obs_save_source(src);
-            if (d) {
-                obs_data_set_obj(root, chNames[i], d);
-                obs_data_release(d);
-            }
-            obs_source_release(src);
-        }
-    }
-
-    obs_data_array_t *newSources = obs_save_sources_filtered(
-        [](void *param, obs_source_t *src) -> bool {
-            auto *skip = static_cast<std::unordered_set<obs_source_t *> *>(param);
-            return skip->count(src) == 0;
-        },
-        &globalAudioPtrs);
-    if (newSources) {
-        // Preserve any Qt-only plugin filters (e.g. composite-blur / advanced-masks / stroke-glow-shadow)
-        // that weren't loaded in Flutter's pure-libobs process.
-        if (prevSources) {
-            size_t newCnt = obs_data_array_count(newSources);
-            size_t prevCnt = obs_data_array_count(prevSources);
-            for (size_t i = 0; i < newCnt; ++i) {
-                obs_data_t *ns = obs_data_array_item(newSources, i);
-                const char *nu = obs_data_get_string(ns, "uuid");
-                const char *nn = obs_data_get_string(ns, "name");
-                for (size_t j = 0; j < prevCnt; ++j) {
-                    obs_data_t *ps = obs_data_array_item(prevSources, j);
-                    const char *pu = obs_data_get_string(ps, "uuid");
-                    const char *pn = obs_data_get_string(ps, "name");
-                    bool match = (nu && *nu && pu && strcmp(nu, pu) == 0)
-                              || (nn && *nn && pn && strcmp(nn, pn) == 0);
-                    if (match) {
-                        obs_data_array_t *pf = obs_data_get_array(ps, "filters");
-                        if (pf) {
-                            obs_data_array_t *nf = obs_data_get_array(ns, "filters");
-                            if (!nf) {
-                                nf = obs_data_array_create();
-                                obs_data_set_array(ns, "filters", nf);
-                            }
-                            size_t pfCnt = obs_data_array_count(pf);
-                            for (size_t k = 0; k < pfCnt; ++k) {
-                                obs_data_t *fItem = obs_data_array_item(pf, k);
-                                const char *fid = obs_data_get_string(fItem, "id");
-                                if (fid && *fid && !obs_get_source_output_flags(fid)) {
-                                    // Unloaded (Qt-only) filter: preserve untouched!
-                                    obs_data_array_push_back(nf, fItem);
-                                }
-                                obs_data_release(fItem);
-                            }
-                            obs_data_array_release(nf);
-                            obs_data_array_release(pf);
-                        }
-                        obs_data_release(ps);
-                        break;
-                    }
-                    obs_data_release(ps);
-                }
-                obs_data_release(ns);
-            }
-        }
-        obs_data_set_array(root, "sources", newSources);
-        obs_data_array_release(newSources);
-    }
-    if (prevSources) obs_data_array_release(prevSources);
-
-    if (!g_active_scene_name.empty()) {
-        obs_data_set_string(root, "current_program_scene", g_active_scene_name.c_str());
-        obs_data_set_string(root, "current_scene",
-            (g_fe_studio_mode && !g_preview_scene_name.empty())
-                ? g_preview_scene_name.c_str()
-                : g_active_scene_name.c_str());
-    }
-    obs_data_save_json_safe(root, path.c_str(), "tmp", "bak");
-    obs_data_release(root);
+    save_scene_collection_merged_locked();
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -2431,35 +2520,32 @@ static void reset_non_global_scenes_locked()
         obs_source_release(g_transition);
         g_transition = nullptr;
     }
-    std::unordered_set<obs_source_t *> globalAudio;
-    for (uint32_t ch = 1; ch <= 6; ++ch) {
-        if (obs_source_t *s = obs_get_output_source(ch)) {
-            globalAudio.insert(s);
-            obs_source_release(s);
-        }
-    }
+    std::atomic_store(&g_preview_render_source, std::shared_ptr<obs_source_t>{});
+    // Global audio is global within a collection, not across collections.
+    for (uint32_t ch = 1; ch <= 6; ++ch) obs_set_output_source(ch, nullptr);
     std::vector<obs_source_t *> toRemove;
     obs_enum_scenes(
+        [](void *p, obs_source_t *s) -> bool {
+            if (!obs_source_is_scene(s)) return true;
+            auto *v = static_cast<std::vector<obs_source_t *> *>(p);
+            if (obs_source_t *r = obs_source_get_ref(s)) v->push_back(r);
+            return true;
+        },
+        &toRemove);
+    obs_enum_sources(
         [](void *p, obs_source_t *s) -> bool {
             auto *v = static_cast<std::vector<obs_source_t *> *>(p);
             if (obs_source_t *r = obs_source_get_ref(s)) v->push_back(r);
             return true;
         },
         &toRemove);
-    auto enumCtx = std::make_pair(&toRemove, &globalAudio);
-    obs_enum_sources(
-        [](void *p, obs_source_t *s) -> bool {
-            auto *pair = static_cast<std::pair<std::vector<obs_source_t *> *, std::unordered_set<obs_source_t *> *> *>(p);
-            if (pair->second->count(s) == 0) {
-                if (obs_source_t *r = obs_source_get_ref(s)) pair->first->push_back(r);
-            }
-            return true;
-        },
-        &enumCtx);
     for (obs_source_t *s : toRemove) {
         obs_source_remove(s);
         obs_source_release(s);
     }
+    // Group destruction can release more sources asynchronously. Do not load the
+    // incoming collection while old UUIDs/names still belong to the destroy queue.
+    while (obs_wait_for_destroy_queue()) {}
 }
 
 bool obs_flutter_switch_collection(const std::string &name, std::string &errOut)

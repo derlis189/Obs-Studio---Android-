@@ -1,6 +1,6 @@
 # Base común para Android e iOS
 
-La interfaz gráfica actual se conserva. Qt sigue siendo la capa de interfaz y libobs el motor compartido; este paso prepara la frontera entre el motor y las APIs nativas de cada sistema para que un futuro cliente iOS pueda reutilizar la misma experiencia y el mismo flujo de medios.
+Android dispone de Flutter Mobile Studio (predeterminado) y del frontend completo Qt, ambos sobre libobs; se alternan reiniciando la sesión tras comprobar reposo y preparar el cierre. El estado persistido se comparte, mientras que la disponibilidad de paneles/plugins depende del modo. El contrato de medios descrito aquí prepara la frontera entre el motor y las APIs nativas de cada sistema para que un futuro cliente iOS pueda reutilizar la misma experiencia y el mismo flujo de medios.
 
 ## Contrato de medios
 
@@ -20,7 +20,7 @@ El contrato no incluye cabeceras ni tipos de Android o Apple y no posee buffers.
 | Captura de pantalla | MediaProjection y buffer GPU/RGBA | ReplayKit y `CVPixelBuffer` |
 | Codificación | MediaCodec y capacidades Android | VideoToolbox y capacidades del dispositivo |
 | Audio | Captura Android y audio de libobs | AVAudioSession/AVAudioEngine mapeados al contrato de audio |
-| Interfaz y escenas | Qt/libobs | Reutilizar Qt/libobs donde el port y las dependencias de iOS lo permitan |
+| Interfaz y escenas | Flutter o Qt sobre libobs; propietarios alternativos de la sesión Android | Evaluar cada frontend y adaptar libobs; la existencia de UI Flutter no acredita motor OBS iOS |
 
 La tabla describe el límite de integración previsto. `ios/` ahora contiene una prueba nativa separada de cámara/VideoToolbox; no es todavía un target de producto OBS/libobs ni conecta esas APIs al motor. La diferencia de APIs y formatos se resuelve dentro de cada adaptador antes de entregar los datos al motor común.
 
@@ -31,4 +31,4 @@ La tabla describe el límite de integración previsto. `ios/` ahora contiene una
 3. Conectar la captura AVFoundation/ReplayKit y VideoToolbox al source/encoder OBS, traduciendo `CVPixelBuffer`, paquetes y timestamps a las APIs compartidas.
 4. Medir CPU, GPU, memoria y temperatura en cada plataforma antes de decidir si se sustituye otra ruta compartida, como la decodificación FFmpeg.
 
-Este contrato es una base inicial: no cambia la GUI de Android y todavía no estandariza el control del ciclo de vida de los adaptadores. La prueba iOS es solo de viabilidad de captura/codificación y no sustituye la interfaz OBS.
+Este contrato es una base inicial: no estandariza el control del ciclo de vida de los adaptadores. La prueba iOS es solo de viabilidad de captura/codificación y no sustituye la interfaz OBS.

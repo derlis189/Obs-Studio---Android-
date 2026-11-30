@@ -1,0 +1,9 @@
+Performing Streamed Install
+Success
+Starting: Intent { cmp=org.obsandroid.port.egmtest/org.obsandroid.port.EgmRegressionActivity (has extras) }
+Status: ok
+LaunchState: COLD
+Activity: org.obsandroid.port.egmtest/org.obsandroid.port.EgmRegressionActivity
+TotalTime: 695
+WaitTime: 704
+Complete

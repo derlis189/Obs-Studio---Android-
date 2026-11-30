@@ -564,6 +564,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         std::vector<std::string> allScenes;
         obs_enum_scenes(
             [](void *p, obs_source_t *s) -> bool {
+                if (!obs_source_is_scene(s)) return true;
                 auto *v = static_cast<std::vector<std::string> *>(p);
                 const char *n = obs_source_get_name(s);
                 if (n && *n) v->emplace_back(n);

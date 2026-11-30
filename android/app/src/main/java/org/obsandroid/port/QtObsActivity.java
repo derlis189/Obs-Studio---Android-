@@ -672,6 +672,7 @@ public final class QtObsActivity extends QtActivity {
     public static void onRecordingFinished(String filePath) {
         final Context appCtx = sAppCtx != null ? sAppCtx : (sInstance != null ? sInstance.getApplicationContext() : null);
         if (appCtx == null || filePath == null || filePath.isEmpty()) return;
+        ObsHost.recordingExportStarted();
         new Thread(() -> {
             try {
                 File src = new File(filePath);
@@ -792,6 +793,8 @@ public final class QtObsActivity extends QtActivity {
                 Log.i("QtObsActivity", "MediaScanner indexed recording: " + absPath);
             } catch (Throwable t) {
                 Log.e("QtObsActivity", "onRecordingFinished post-process error", t);
+            } finally {
+                ObsHost.recordingExportFinished();
             }
         }, "obs-rec-post").start();
     }
@@ -1237,8 +1240,26 @@ public final class QtObsActivity extends QtActivity {
     }
 
     public void openFlutterStudioUi() {
+        if (!ObsHost.reserveUiSwitch()) {
+            Toast.makeText(this, "Esperá a que terminen las grabaciones o exportaciones antes de cambiar de interfaz.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        new Thread(() -> {
+            boolean ready = false;
+            try { ready = NativeBridge.beginUiSwitch(); }
+            catch (Throwable error) { Log.e("QtObsActivity", "UI switch preflight failed", error); }
+            if (!ready) {
+                ObsHost.cancelUiSwitch();
+                runOnUiThread(() -> Toast.makeText(this,
+                    "Detené las salidas y esperá las operaciones pendientes antes de cambiar de interfaz.", Toast.LENGTH_LONG).show());
+                return;
+            }
+            runOnUiThread(this::completeFlutterStudioSwitch);
+        }, "obs-ui-switch").start();
+    }
+
+    private void completeFlutterStudioSwitch() {
         try {
-            try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
             LiveGraphicsManager.saveState();
             NativeBridge.quiesceCallbacks();
             CaptureService.prepareForNativeShutdown();
@@ -1255,6 +1276,7 @@ public final class QtObsActivity extends QtActivity {
             ExternalDisplayManager.stop(this);
             ThermalController.stop();
             stopService(new Intent(this, CaptureService.class));
+            NativeBridge.prepareUiSwitch();
             ObsHost.switchUiProcess(this, "flutter");
         } catch (Throwable t) {
             Log.e("QtObsActivity", "Failed to switch to FlutterStudioActivity", t);

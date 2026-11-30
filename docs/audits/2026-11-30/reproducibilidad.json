@@ -1,0 +1,109 @@
+{
+  "head": "711c1456a24b8e2149ba59f6a4258bc9d97ebf22",
+  "upstreamCommit": "0c790bd0151fb9f574867e025ecf57e6eedc58e2",
+  "source": "C:\\Users\\derli\\Downloads\\obs port\\out\\egm-2026-11-30\\repro-06fd0cc4",
+  "patches": [
+    {
+      "patch": "0001-obs-android-port.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0002-android-performance-and-lifecycle.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0003-android-app-and-ui.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0004-android-multiview-projector.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0005-android-hide-empty-stream-advanced.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0006-android-live-tools-hdmi-zip-safelock.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0007-android-stinger-status.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0008-android-ptz-iso-replay-webrtc-titles.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0009-android-webrtc-auto-room-and-multiguest-render.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0010-android-egm-hardening-and-ux.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0011-android-advanced-optimizations-and-director-deck.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0012-android-egm-v2-remediation-and-ux-polish.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0013-android-community-plugins-and-vtuber-deck.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    },
+    {
+      "patch": "0014-android-flutter-mode-button.patch",
+      "checkExit": 0,
+      "diagnostic": "",
+      "applyExit": 0,
+      "applyDiagnostic": ""
+    }
+  ],
+  "manifestEntries": 111,
+  "reproManifestMismatches": [],
+  "localManifestMismatches": [],
+  "allPatchesApplied": true
+}

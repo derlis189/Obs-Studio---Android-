@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-iso-replay.h"
+#include "android-session-gate.h"
 #include <obs.h>
 #include <util/platform.h>
 #include <android/log.h>
@@ -24,8 +25,15 @@
 #include <vector>
 
 extern "C" void obs_android_on_recording_finished(const char *file_path);
+#ifdef OBS_ANDROID_EGM_TEST
+void obs_android_egm_iso_barrier();
+#endif
 
 namespace {
+
+// Includes resources moved out of the global vectors by detached stop/export jobs.
+// Separate from the producer gate: module unload must drain these jobs too.
+AndroidSessionGate g_iso_operations;
 
 std::string sanitize_filename(const std::string &in)
 {
@@ -504,6 +512,7 @@ void stop_replay_locked()
 
 void android_iso_replay_register()
 {
+    g_iso_operations.reopen();
     obs_output_info rp{};
     rp.id = "android_instant_replay_buffer";
     rp.flags = OBS_OUTPUT_AV | OBS_OUTPUT_ENCODED;
@@ -549,6 +558,7 @@ void android_iso_replay_register()
 
 void android_iso_replay_shutdown()
 {
+    g_iso_operations.close();
     std::vector<std::string> finished;
     {
         std::lock_guard<std::mutex> lock(g_iso_mutex);
@@ -563,8 +573,27 @@ void android_iso_replay_shutdown()
     }
 }
 
+bool android_iso_replay_busy()
+{
+    // A stopped output may already live only on a worker's stack.
+    std::unique_lock<std::shared_mutex> idle(g_iso_operations.mutex, std::try_to_lock);
+    return !idle.owns_lock();
+}
+
+bool android_iso_replay_quiesce()
+{
+    return g_iso_operations.try_close();
+}
+
+void android_iso_replay_resume()
+{
+    g_iso_operations.reopen();
+}
+
 extern "C" __attribute__((visibility("default"))) bool obs_android_iso_start(const char *config_json)
 {
+    AndroidCallbackScope operation(g_iso_operations);
+    if (!operation) return false;
     if (!config_json || !*config_json || !obs_initialized()) return false;
     nlohmann::json cfg;
     try {
@@ -768,6 +797,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_iso_start(con
 
 extern "C" __attribute__((visibility("default"))) void obs_android_iso_stop()
 {
+    AndroidCallbackScope operation(g_iso_operations);
+    if (!operation) return;
     std::vector<IsoTrack> local_tracks;
     obs_encoder_t *local_aenc = nullptr;
     {
@@ -780,6 +811,9 @@ extern "C" __attribute__((visibility("default"))) void obs_android_iso_stop()
             g_iso_stopping.store(true, std::memory_order_release);
         }
     }
+#ifdef OBS_ANDROID_EGM_TEST
+    obs_android_egm_iso_barrier();
+#endif
     std::vector<std::string> finished;
     if (!local_tracks.empty()) {
         release_iso_tracks_parallel(local_tracks, finished);
@@ -796,6 +830,8 @@ extern "C" __attribute__((visibility("default"))) void obs_android_iso_stop()
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_iso_get_stats(char *out_buf, size_t out_cap)
 {
+    AndroidCallbackScope operation(g_iso_operations);
+    if (!operation) return false;
     if (!out_buf || out_cap == 0) return false;
     out_buf[0] = '\0';
     if (g_iso_stopping.load(std::memory_order_acquire)) {
@@ -833,6 +869,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_iso_get_stats
 extern "C" __attribute__((visibility("default"))) bool obs_android_replay_start(
     const char *source_name, int max_seconds, int width, int height, int bitrate_kbps)
 {
+    AndroidCallbackScope operation(g_iso_operations);
+    if (!operation) return false;
     if (!obs_initialized()) return false;
     std::lock_guard<std::mutex> lock(g_replay_mutex);
     stop_replay_locked();
@@ -897,12 +935,16 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_start(
 
 extern "C" __attribute__((visibility("default"))) void obs_android_replay_stop()
 {
+    AndroidCallbackScope operation(g_iso_operations);
+    if (!operation) return;
     std::lock_guard<std::mutex> lock(g_replay_mutex);
     stop_replay_locked();
 }
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_replay_save_clip(int clip_seconds, const char *out_path)
 {
+    AndroidCallbackScope operation(g_iso_operations);
+    if (!operation) return false;
     if (!out_path || !*out_path) return false;
 
     int w = 1280, h = 720, sr = 48000;
@@ -963,6 +1005,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_replay_save_c
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_replay_get_stats(char *out_buf, size_t out_cap)
 {
+    AndroidCallbackScope operation(g_iso_operations);
+    if (!operation) return false;
     if (!out_buf || out_cap == 0) return false;
     out_buf[0] = '\0';
     bool active = false;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-multistream.h"
+#include "android-session-gate.h"
 #include <obs.h>
 #include <util/platform.h>
 #include <android/log.h>
@@ -25,6 +26,9 @@
 
 extern "C" void obs_android_on_recording_finished(const char *file_path);
 extern "C" int obs_android_get_thermal_tier();
+#ifdef OBS_ANDROID_EGM_TEST
+bool obs_android_egm_record_export_barrier();
+#endif
 
 namespace {
 constexpr const char *kTag = "ObsMultiVertical";
@@ -1026,6 +1030,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_s
     const char *id, const char *server, const char *key, int bitrate_kbps,
     bool use_vertical, int vert_w, int vert_h, const char *vert_scene, int fit_mode)
 {
+    AndroidCallbackScope operation;
+    if (!operation) return false;
     if (!id || !*id || !server || !*server || !obs_initialized()) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
 
@@ -1090,6 +1096,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_s
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_stop_target(const char *id)
 {
+    AndroidCallbackScope operation;
+    if (!operation) return false;
     if (!id || !*id) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
     auto it = g_targets.find(id);
@@ -1122,6 +1130,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
     const char *server, const char *key, int width, int height, int bitrate_kbps,
     const char *scene_name, int fit_mode)
 {
+    AndroidCallbackScope operation;
+    if (!operation) return false;
     if (!server || !*server || !obs_initialized()) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
 
@@ -1170,6 +1180,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_stop_stream()
 {
+    AndroidCallbackScope operation;
+    if (!operation) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
     if (g_vert.stream_out) {
         stop_and_wait_output(g_vert.stream_out, 800);
@@ -1199,6 +1211,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
     const char *output_file_path, int width, int height, int bitrate_kbps,
     const char *scene_name, int fit_mode)
 {
+    AndroidCallbackScope operation;
+    if (!operation) return false;
     if (!output_file_path || !*output_file_path || !obs_initialized()) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
 
@@ -1246,6 +1260,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_stop_record()
 {
+    AndroidCallbackScope operation;
+    if (!operation) return false;
     std::string finished_path;
     {
         std::lock_guard<std::mutex> lock(g_ms_mutex);
@@ -1260,6 +1276,10 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_stop
         if (g_vert.rec_aenc) { obs_encoder_release(g_vert.rec_aenc); g_vert.rec_aenc = nullptr; }
         maybe_teardown_vertical_canvas_locked();
     }
+#ifdef OBS_ANDROID_EGM_TEST
+    if (finished_path.empty() && obs_android_egm_record_export_barrier())
+        finished_path = "/egm-regression/synthetic-recording.mp4";
+#endif
     if (!finished_path.empty()) {
         obs_android_on_recording_finished(finished_path.c_str());
     }
@@ -1275,6 +1295,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_is_r
 extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_start_backtrack(
     int width, int height, int bitrate_kbps, const char *scene_name, int fit_mode, int seconds)
 {
+    AndroidCallbackScope operation;
+    if (!operation) return false;
     if (!obs_initialized()) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
 
@@ -1316,6 +1338,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_stop_backtrack()
 {
+    AndroidCallbackScope operation;
+    if (!operation) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
     if (g_vert.bt_out) {
         stop_and_wait_output(g_vert.bt_out, 600);
@@ -1336,6 +1360,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_is_b
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_save_backtrack(const char *output_file_path)
 {
+    AndroidCallbackScope operation;
+    if (!operation) return false;
     if (!output_file_path || !*output_file_path) return false;
     int width = 720, height = 1280, sample_rate = 48000;
     std::vector<uint8_t> video_csd, audio_csd;

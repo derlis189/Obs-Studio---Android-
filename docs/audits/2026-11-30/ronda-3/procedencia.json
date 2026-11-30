@@ -1,0 +1,59 @@
+{
+  "round": 3,
+  "completed": true,
+  "clean": false,
+  "converged": false,
+  "consecutiveCleanRounds": 0,
+  "findings": {
+    "Blocker": 0,
+    "Major": 1,
+    "Nit": 0
+  },
+  "resolution": "pending_user",
+  "productChangesDuringReview": false,
+  "sourceFilesAtStart": 155,
+  "sourceFilesUnchanged": true,
+  "targetSnapshot": "target-revisado.md",
+  "targetLines": 84,
+  "targetSha256": "4fc85fb82b1a770ca0c6493cd18555cf01b1c113dd2b089ea8692b9001058b19",
+  "head": "711c1456a24b8e2149ba59f6a4258bc9d97ebf22",
+  "apkSha256": "feb1f03ca7caada1d2f8cd93d8e1f31f6c6e2888e373ea699beb5f0437d8ea70",
+  "reviewers": [
+    {
+      "name": "codebase_details",
+      "status": "completed",
+      "fork_turns": "none"
+    },
+    {
+      "name": "design_critic",
+      "status": "completed",
+      "fork_turns": "none"
+    },
+    {
+      "name": "zoom_out",
+      "status": "completed",
+      "fork_turns": "none"
+    }
+  ],
+  "retryCount": 0,
+  "checks": {
+    "groups": "not reopened; all three reviewers saw no actionable recurrence",
+    "rtmpError": "not reopened; all three reviewers saw no actionable recurrence",
+    "sessionGateEvidence": "effective original and round 2 logs verified",
+    "javaExportSwitchRace": "new static Major finding from design_critic",
+    "deviceRegressionRunThisRound": false,
+    "apkBuildThisRound": false
+  },
+  "parentOnlyMarkerFound": false,
+  "sourceFingerprintUnchanged": true,
+  "targetStillMatchesSnapshot": true,
+  "files": {
+    "configuracion.md": "39c4ee05e70b943aca553c67bdc2cd0412216736fb2fed2808a8adbd71c61fc2",
+    "goldfish-context.md": "61a07964383d35dec3acab9eb12b17788983fa5631671c8f0893ab593fb83b48",
+    "target-revisado.md": "4fc85fb82b1a770ca0c6493cd18555cf01b1c113dd2b089ea8692b9001058b19",
+    "fuentes-inicio.json": "4ddbc8e219190a1d984a32eb269e2f8060aa1bae6dcdf86a2e3b5e9a79137b0f",
+    "fuentes-fin.json": "45f42818484b666a44e2aa95139346f8ff4a42aa0cad088e659ef652b1323e9c",
+    "revisores.md": "e962fc868c8bf0da5e0b68501d8120e563b2b49385f747dfcdf7055d67e1bab6",
+    "goldfish_review_report.md": "b4b9ae673bfaf382ae1ece3304ba15b62f95007ae80041177fcfb4c4c233790a"
+  }
+}

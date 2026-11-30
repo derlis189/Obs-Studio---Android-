@@ -1,8 +1,17 @@
 # Arquitectura de OBS para Android
 
-## Arquitectura actual implementada (Qt 6.9.3 + libobs + JNI)
+## Arquitectura actual implementada (Flutter o Qt + libobs + JNI)
 
-El frontend principal es `QtObsActivity` (`org.obsandroid.port`), una `QtActivity` que aloja el frontend completo de OBS compilado con **Qt 6.9.3** para Android ARM64. Qt posee el ciclo de vida de `libobs`, mientras que `CaptureService` mantiene los controladores de captura y el servicio en primer plano (`ForegroundService`) cuando hay captura, emisión, grabación, ISO, Repetición Instantánea, SRT o NDI activos.
+`LauncherActivity` selecciona la preferencia guardada, **Flutter por defecto**. `FlutterStudioActivity` inicia libobs directamente mediante `obs-flutter-engine.cpp`, sin cargar el frontend Qt. `QtObsActivity` aloja el frontend completo OBS con Qt 6.9.3 y este posee la sesión de libobs en ese modo. `CaptureService` mantiene productores y servicio foreground cuando corresponde; no es un segundo compositor ni el propietario del frontend.
+
+Los modos comparten perfiles y colecciones en disco. Flutter persiste escenas y audio con el guardado merged, conserva filtros de plugins no cargados y actualiza solo servidor/clave editados del servicio. Los canales de audio 1–6 pertenecen a la colección que se carga. El callback de Preview usa una referencia fuerte publicada sin tomar el mutex del controlador; la reconfiguración espera render fuera de ese mutex.
+
+```text
+LauncherActivity → FlutterStudioActivity (por defecto) → JNI / libobs
+                 ↘ QtObsActivity → frontend Qt / libobs
+```
+
+La lista siguiente corresponde a las capacidades integradas del modo Qt y de los adaptadores compartidos; no certifica que cada panel/plugin tenga un control equivalente en Flutter.
 
 ```text
 QtObsActivity (Qt 6.9.3 Frontend + Paneles táctiles)
@@ -27,7 +36,9 @@ QtObsActivity (Qt 6.9.3 Frontend + Paneles táctiles)
               └── ExternalDisplayManager / PluginInstaller (ELF ARM64 + límites anti Zip-Slip/Zip-Bomb)
 ```
 
-El servidor local `WebRemoteServer` permanece ligado a `127.0.0.1` hasta habilitar el control remoto en LAN mediante QR; Web Remote y los assets locales VTuber usan tokens separados y validación de cabecera `Host`. El cierre ordenado (`obs_android_prepare_shutdown` / `android_session_close`) y la reapertura en caliente (`NativeBridge.reopenSession`) evitan bloqueos o carreras JNI entre sesiones.
+El servidor local `WebRemoteServer` permanece ligado a `127.0.0.1` hasta habilitar el control remoto en LAN mediante QR; Web Remote y los assets locales VTuber usan tokens separados y validación de cabecera `Host`. `obs_android_prepare_shutdown` / `android_session_close` drenan entregas JNI; ISO/replay usa además una barrera de operaciones que incluye recursos retirados de globals por workers. `NativeBridge.reopenSession` reabre la admisión de callbacks; no es el mecanismo de alternancia de interfaces.
+
+Para cambiar de modo, se verifican salidas y trabajos pendientes; Qt guarda y bloquea su UI en su propio hilo, y se detienen productores y recursos nativos. Solo después se envía una confirmación explícita al proceso `:switch`, que termina el proceso anterior y comprueba su salida antes de lanzar el nuevo. El cambio se rechaza durante emisión, grabación o exportación. Estas son propiedades implementadas; la evidencia de pruebas y sus límites se registra por separado en la [remediación EGM](audits/2026-11-30/remediacion.md), sin prometer ausencia universal de carreras.
 
 ---
 

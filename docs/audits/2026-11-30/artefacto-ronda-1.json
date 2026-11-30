@@ -1,0 +1,9 @@
+{
+  "path": "C:\\Users\\derli\\Downloads\\obs port\\artifacts\\egm-2026-11-30\\obs-android-egm-arm64-debug.apk",
+  "sha256": "BB2C9002312AA6F6CF935F174F36A69327049EB1BCF09E1FDCDE95D76A8A6408",
+  "applicationId": "org.obsandroid.port",
+  "build": "debug",
+  "withOmt": true,
+  "withSceneSwitcher": true,
+  "installedOverProduction": false
+}

@@ -1,0 +1,101 @@
+{
+  "projectHead": "711c1456a24b8e2149ba59f6a4258bc9d97ebf22",
+  "egmCommit": "46933754e63c0424daa9c270d7e0734245d79560",
+  "round": 1,
+  "converged": false,
+  "resolution": "round1_applied_round2_findings_pending",
+  "reviewers": [
+    {
+      "name": "codebase_details",
+      "status": "completed",
+      "fork_turns": "none",
+      "persona_and_target_and_standards_read": "self_reported"
+    },
+    {
+      "name": "design_critic",
+      "status": "completed",
+      "fork_turns": "none",
+      "persona_and_target_and_standards_read": "self_reported"
+    },
+    {
+      "name": "zoom_out",
+      "status": "completed",
+      "fork_turns": "none",
+      "persona_and_target_and_standards_read": "self_reported"
+    }
+  ],
+  "rawFindings": 9,
+  "uniqueFindings": 8,
+  "blocker": 2,
+  "major": 6,
+  "codeChangesApplied": true,
+  "auditSnapshotHashes": {
+    "contexto.md": "a33be6d66a6d042d89448d9362e04ee2a2e63e3c2fd075d90bb491b251ce971f",
+    "criterios.md": "e8fd5b7997e00fc377d78ba401584fef471db7f312d131432ae72733a490e32b",
+    "flutter-analyze.log": "b365879f2cc63978fa3f5b48cb969a88303ef310608ca66fafdaff1efeeee934",
+    "goldfish_review_report.md": "0ab1a7b33ca811c6e6eb229e98fe7f74f3bb047f4f60dac871e8a697ddfe8525",
+    "reproducibilidad.json": "e93e83b6f451a1eb6da834ea0e221b9203c1079a49a11c75d73bf8c3c274e8ff",
+    "revisores.md": "ade7f3c6f9819dc62b5c95fcd3036959f28d259f021bcf1d1e5a77c7cd4ba9e3"
+  },
+  "remediationArtifacts": "remediacion.md",
+  "apk": {
+    "path": "C:\\Users\\derli\\Downloads\\obs port\\artifacts\\egm-2026-11-30\\obs-android-egm-arm64-debug.apk",
+    "sha256": "BB2C9002312AA6F6CF935F174F36A69327049EB1BCF09E1FDCDE95D76A8A6408",
+    "applicationId": "org.obsandroid.port",
+    "build": "debug",
+    "withOmt": true,
+    "withSceneSwitcher": true,
+    "installedOverProduction": false
+  },
+  "remediationChecks": {
+    "patches": 15,
+    "manifestReconstructed": 111,
+    "manifestCurrent": 111,
+    "qtBuild": "passed",
+    "apkBuild": "passed",
+    "flutterAnalyzeNoPub": "passed",
+    "sdkPreflight": "passed",
+    "sessionGateDevice": "passed",
+    "isolatedDeviceRegression": "passed",
+    "deviceModel": "SM-S931B",
+    "deviceApi": 37,
+    "publicNetworkStream": "not_run",
+    "fullQtFlutterUiSwitch": "not_run"
+  },
+  "files": {
+    "artefacto.json": "8861437cf7700cbd5b6a57378e8aa28daf56294183400410bd29c935c3e4b248",
+    "contexto.md": "9e57dd3cbd0c7559e05c59379d821e5fc60230d59f8555281d9461512969750d",
+    "criterios.md": "e8fd5b7997e00fc377d78ba401584fef471db7f312d131432ae72733a490e32b",
+    "device-regression.json": "4a60fb267f840551b20236d8ef776e307f27d7d985791e96c89c77d0028bff71",
+    "final-gradle-build.log": "4a08c5dc5ebb42d874f611ff2ae05f2265d9b386c92d9e9ff7e1540be14328b6",
+    "flutter-analyze-remediacion.log": "a9fc8c135d0491e71da7409ae409e709d1e258bd38521d34136d9620b250f9a0",
+    "flutter-analyze.log": "b365879f2cc63978fa3f5b48cb969a88303ef310608ca66fafdaff1efeeee934",
+    "flutter-preflight.log": "b8debe0452ae7979625469828f0c631421927b3a8423c28386dd84843569f32c",
+    "goldfish_review_report-ronda1.md": "0ab1a7b33ca811c6e6eb229e98fe7f74f3bb047f4f60dac871e8a697ddfe8525",
+    "goldfish_review_report.md": "d42df84b3bf490ca1e25b5ccd449c81d77ec0b9f8d3fe8fbdd6f22b2ad617016",
+    "qt-build.log": "90014035ef8f7dd0aff99b1381bfdebe5a6861bf0f211006784e4830e479a157",
+    "remediacion.md": "49fab7422d7f14b5a85de7979f902602f6a413d279c440da72082e61743719eb",
+    "reproducibilidad-15.json": "ab6bc87e822d613b1a27d36c200d969edcb2ec4cd8369cdc49c5338a5f851ae0",
+    "reproducibilidad.json": "e93e83b6f451a1eb6da834ea0e221b9203c1079a49a11c75d73bf8c3c274e8ff",
+    "revisores.md": "ade7f3c6f9819dc62b5c95fcd3036959f28d259f021bcf1d1e5a77c7cd4ba9e3",
+    "session-gate.log": "d5e5f12c163c601aeb80d29fb8418447d64b9b4ad02e44db9cb9558b6d536eab"
+  },
+  "initialAuditChecks": {
+    "patchApply": "passed_14",
+    "manifestReproAndCurrent": "passed_111_each",
+    "flutterAnalyzeNoPub": "exit_0",
+    "apkBuild": "not_run",
+    "device": "not_run",
+    "networkStream": "not_run"
+  },
+  "diagnosticAppRemovedAfterEvidence": true,
+  "latestReview": {
+    "round": 2,
+    "report": "ronda-2/goldfish_review_report.md",
+    "clean": false,
+    "Blocker": 1,
+    "Major": 1,
+    "Nit": 1,
+    "converged": false
+  }
+}

@@ -1,6 +1,6 @@
 # Dependencias y comandos de compilación
 
-## Entorno actual de compilación (ARM64 Android + Qt 6.9.3)
+## Entorno actual de compilación (ARM64 Android + Flutter + Qt 6.9.3)
 
 | Herramienta | Versión fijada / requerida | Uso |
 | --- | --- | --- |
@@ -12,6 +12,7 @@
 | CMake portable | `3.30.8` (descargado en `tools/` con SHA256 verificado) | Cumple el mínimo 3.28 de `obs-studio` |
 | Ninja | `1.10.2+` (incluido en SDK `cmake/3.22.1/bin/ninja.exe`) | Generador rápido de compilación |
 | Qt 6 Android + Host | `6.9.3` (`android_arm64_v8a` + `mingw_64` en `tools/qt6/6.9.3/`) | Frontend completo de OBS en `QtObsActivity` |
+| Flutter / Dart | `3.44.4` / `3.12.2`, revisión Flutter `ad70ec4617166f1c38e5d2bfd388af71fda14f06` | AAR ARM64 AOT de Mobile Studio; obligatorio para empaquetar el APK, incluso con AAR previo |
 | .NET 8 SDK *(opcional)* | 8.0+ | Solo necesario si se compila con soporte opcional `-WithOmt` |
 
 Todas las versiones y revisiones exactas de las bibliotecas de terceros compiladas para ARM64 están fijadas en `source-lock.json` y `dependencies-lock.json`.
@@ -28,12 +29,28 @@ Todas las versiones y revisiones exactas de las bibliotecas de terceros compilad
 | Haivision SRT | `1.5.4` | Fuente y salida SRT Caller/Listener |
 | curl | `8.11.1` | Cliente HTTP/HTTPS y actualizaciones de servicios |
 | nlohmann/json | `3.11.3` | Mensajería JNI y configuración de módulos Android |
-| Qt | `6.9.3` | Interfaz principal OBS (`QtObsActivity`) y paneles táctiles |
+| Qt | `6.9.3` | Frontend completo OBS (`QtObsActivity`) y paneles táctiles; Flutter es el arranque predeterminado |
 | LibVLC Android *(opcional)* | `3.7.8` | Reproducción multimedia adicional (`vlc-video`) |
 | MediaPipe Tasks Vision | `0.10.35` (`Delegate.GPU` + fallback CPU) | Segmentación IA para Quitar Fondo / Bokeh |
 | AndroidX WebKit | `1.14.0` | `WebMessageCompat` binario (`ArrayBuffer`) para WebView |
 | `obs-advanced-masks` / `obs-stroke-glow-shadow` | `v1.6.1` | Filtros GPU de máscaras, bordes y sombras |
 | OMT (`omtplugin`, `libomtnet`, `libvmx`) *(opcional)* | Fijadas en `dependencies-lock.json` | Fuente y salida Open Media Transport |
+
+## Preparación de Flutter fijado
+
+Instala un checkout de la revisión declarada en `dependencies-lock.json` y configura `FLUTTER_ROOT`. Por ejemplo, desde la raíz y usando una carpeta nueva:
+
+```powershell
+git clone --branch 3.44.4 --depth 1 https://github.com/flutter/flutter.git tools/flutter
+$env:FLUTTER_ROOT = (Resolve-Path tools/flutter).Path
+& "$env:FLUTTER_ROOT/bin/flutter.bat" --version --machine
+. ./scripts/common.ps1
+Resolve-FlutterSdk $env:FLUTTER_ROOT
+```
+
+El preflight compara versión `3.44.4`, revisión `ad70ec4617166f1c38e5d2bfd388af71fda14f06` y Dart `3.12.2`; una discrepancia interrumpe el empaquetado antes de copiar binarios. Se resuelve por `-FlutterPath`, `FLUTTER_ROOT`, PATH o la instalación local histórica `C:/dev/flutter`. No reemplaces un checkout existente para preparar el SDK.
+
+El AAR `flutter_ui/build/host/outputs/repo/.../flutter_release-1.0.aar` es un artefacto generado, no se versiona. `build-apk.ps1` lo crea sin debug/profile y compara un fingerprint de `lib/`, `assets/`, `pubspec.yaml`, `pubspec.lock` y `dependencies-lock.json`; un caché sin fingerprint se reconstruye. Requiere acceso a los repositorios de paquetes y al SDK Android configurado al reconstruir.
 
 ## Variables de entorno y compilación completa (PowerShell)
 

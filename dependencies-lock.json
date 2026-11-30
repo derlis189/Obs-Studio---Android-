@@ -3,6 +3,12 @@
   "androidApi": 29,
   "ndk": "29.0.14206865",
   "qtVersion": "6.9.3",
+  "flutter": {
+    "version": "3.44.4",
+    "revision": "ad70ec4617166f1c38e5d2bfd388af71fda14f06",
+    "dartVersion": "3.12.2",
+    "repository": "https://github.com/flutter/flutter.git"
+  },
   "libvlc": {
     "runtimeUrl": "https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/3.7.8/libvlc-all-3.7.8.aar",
     "runtimeSha256": "ee3392ee90b8dc36bee683191aed1c77a250e8329b8688630d05f8f9486ed726",

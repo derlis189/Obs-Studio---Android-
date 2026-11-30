@@ -142,6 +142,10 @@ public final class FlutterStudioActivity extends FlutterActivity {
     }
 
     private void handleMethodCall(FlutterEngine engine, MethodCall call, MethodChannel.Result result) {
+        if (mSwitchingMode) {
+            result.error("switching", "La interfaz se está cerrando.", null);
+            return;
+        }
         switch (call.method) {
             case "getState":
                 mEngineExec.execute(() -> {
@@ -343,9 +347,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
             }
 
             case "switchToQt":
+                if (!ObsHost.reserveUiSwitch()) {
+                    android.widget.Toast.makeText(this, "Esperá a que terminen las exportaciones antes de cambiar de interfaz.", android.widget.Toast.LENGTH_LONG).show();
+                    result.error("busy", "Esperá a que terminen las exportaciones antes de cambiar de interfaz.", null);
+                    break;
+                }
                 mSwitchingMode = true;
-                result.success(null);
-                shutdownAndSwitchToDesktop();
+                shutdownAndSwitchToDesktop(result);
                 break;
 
             case "getDefaultUiMode": {
@@ -619,11 +627,27 @@ public final class FlutterStudioActivity extends FlutterActivity {
         }
     }
 
-    private void shutdownAndSwitchToDesktop() {
-        releasePreviewLocked();
+    private void shutdownAndSwitchToDesktop(MethodChannel.Result result) {
         mEngineExec.execute(() -> {
+            boolean ready = false;
+            try { ready = NativeBridge.beginUiSwitch(); }
+            catch (Throwable error) { Log.e(TAG, "UI switch preflight failed", error); }
+            if (!ready) {
+                ObsHost.cancelUiSwitch();
+                mMainHandler.post(() -> {
+                    mSwitchingMode = false;
+                    android.widget.Toast.makeText(this, "Detené las salidas y esperá las operaciones pendientes antes de cambiar de interfaz.", android.widget.Toast.LENGTH_LONG).show();
+                    result.error("busy", "Detené las salidas y esperá las operaciones pendientes antes de cambiar de interfaz.", null);
+                });
+                return;
+            }
             shutdownDirectRuntimeLocked();
-            mMainHandler.post(() -> ObsHost.switchUiProcess(FlutterStudioActivity.this, "qt"));
+            NativeBridge.prepareUiSwitch();
+            mMainHandler.post(() -> {
+                releasePreviewLocked();
+                result.success(null);
+                ObsHost.switchUiProcess(FlutterStudioActivity.this, "qt");
+            });
         });
     }
 

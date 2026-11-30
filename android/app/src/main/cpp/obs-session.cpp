@@ -85,6 +85,7 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_obsandroid_port_NativeBridge_reopenSession(JNIEnv *, jclass)
 {
     android_session_reopen();
+    android_iso_replay_resume();
     g_shutdown_prepared.store(false, std::memory_order_release);
 }
 
@@ -141,6 +142,7 @@ static void (*g_dir_result_cb)(int64_t, const char *) = nullptr;
 static bool (*g_remote_state_cb)(char *, size_t) = nullptr;
 static bool (*g_remote_action_cb)(const char *, char *, size_t) = nullptr;
 static void (*g_save_state_cb)(void) = nullptr;
+static bool (*g_ui_switch_cb)(void) = nullptr;
 
 // Lazy Program snapshot capture (480x270 RGBA via libobs raw video callback)
 namespace {
@@ -1049,6 +1051,52 @@ extern "C" __attribute__((visibility("default"))) void obs_android_register_save
 {
     std::lock_guard<std::mutex> lock(g_text_host_mutex);
     g_save_state_cb = save_cb;
+}
+
+extern "C" __attribute__((visibility("default"))) void obs_android_register_ui_switch_handler(bool (*cb)(void))
+{
+    std::lock_guard<std::mutex> lock(g_text_host_mutex);
+    g_ui_switch_cb = cb;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_beginUiSwitch(JNIEnv *, jclass)
+{
+    if (!obs_initialized()) return JNI_FALSE;
+
+    // Freeze new Android output/replay operations and drain the callbacks that
+    // may start a recording export before checking for active outputs.
+    if (!android_session_close()) return JNI_FALSE;
+    if (!android_iso_replay_quiesce()) {
+        android_session_reopen();
+        return JNI_FALSE;
+    }
+    auto resume_operations = [] {
+        android_iso_replay_resume();
+        android_session_reopen();
+    };
+
+    bool busy = false;
+    obs_enum_outputs([](void *param, obs_output_t *output) {
+        if (obs_output_active(output)) *static_cast<bool *>(param) = true;
+        return true;
+    }, &busy);
+    if (busy || obs_video_active() || android_iso_replay_busy()) {
+        resume_operations();
+        return JNI_FALSE;
+    }
+    bool (*cb)(void) = nullptr;
+    { std::lock_guard<std::mutex> lock(g_text_host_mutex); cb = g_ui_switch_cb; }
+    // Qt checks/fences its GUI work on its own thread. Flutter is serialized by its engine executor.
+    if (!cb || cb()) return JNI_TRUE;
+    resume_operations();
+    return JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_prepareUiSwitch(JNIEnv *, jclass)
+{
+    obs_android_prepare_shutdown();
 }
 
 extern "C" __attribute__((visibility("default"))) void obs_android_register_remote_handlers(

@@ -22,7 +22,8 @@ android {
     compileSdk = 36
     ndkVersion = "29.0.14206865"
     defaultConfig {
-        applicationId = "org.obsandroid.port"
+        applicationId = if (providers.gradleProperty("egmRegressionApp").orNull == "true")
+            "org.obsandroid.port.egmtest" else "org.obsandroid.port"
         minSdk = 29
         targetSdk = 36
         versionCode = 1
