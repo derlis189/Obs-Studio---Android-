@@ -13,10 +13,10 @@ final class ThermalBudget {
         return effective;
     }
     static int previewFps(int status) {
-        if (status >= 4) return 5;
-        if (status >= 3) return 10;
-        if (status >= 2) return 12;
-        return 15;
+        if (status >= 4) return 10;
+        if (status >= 3) return 15;
+        if (status >= 2) return 24;
+        return 30;
     }
 
     static int browserFpsCap(int status) {

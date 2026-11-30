@@ -116,7 +116,7 @@ if (Test-Path -LiteralPath (Join-Path $flutterDir 'pubspec.yaml')) {
     if (-not $flutterCmd -and (Test-Path -LiteralPath 'C:\dev\flutter\bin\flutter.bat')) {
         $flutterCmd = Get-Command 'C:\dev\flutter\bin\flutter.bat'
     }
-    $aarFile = Join-Path $flutterRepo 'org/obsandroid/obs_flutter_ui/flutter_debug/1.0/flutter_debug-1.0.aar'
+    $aarFile = Join-Path $flutterRepo 'org/obsandroid/obs_flutter_ui/flutter_release/1.0/flutter_release-1.0.aar'
     $needsFlutterBuild = -not (Test-Path -LiteralPath $aarFile)
     if (-not $needsFlutterBuild) {
         $aarTime = (Get-Item -LiteralPath $aarFile).LastWriteTimeUtc
@@ -136,10 +136,10 @@ if (Test-Path -LiteralPath (Join-Path $flutterDir 'pubspec.yaml')) {
     }
     if ($needsFlutterBuild) {
         if (-not $flutterCmd) { throw "Flutter SDK not found to build flutter_ui AAR." }
-        Write-Host "Building Flutter UI AAR (arm64-v8a debug)..."
+        Write-Host "Building Flutter UI AAR (arm64-v8a AOT release)..."
         Push-Location $flutterDir
         try {
-            & $flutterCmd.Source build aar --no-profile --no-release --target-platform android-arm64
+            & $flutterCmd.Source build aar --no-debug --no-profile --target-platform android-arm64
             if ($LASTEXITCODE -ne 0) { throw "flutter build aar failed with exit code $LASTEXITCODE" }
         } finally {
             Pop-Location

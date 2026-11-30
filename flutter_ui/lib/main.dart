@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'services/obs_bridge.dart';
 import 'theme/obs_theme.dart';
+import 'widgets/studio_pro_widgets.dart';
 import 'widgets/studio_sheets.dart';
 
 void main() {
@@ -158,6 +159,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   ObsStudioState _state = const ObsStudioState();
   int? _previewTextureId;
   bool _attachingPreview = false;
+  int? _studioPreviewTextureId;
+  bool _attachingStudioPreview = false;
+  int? _selectedSourceId;
+  Map<String, ObsAudioLevel> _audioLevels = const {};
+  Timer? _vuTimer;
+  bool _vuBusy = false;
   bool _hasDesktopFallback = true;
   String _defaultUiMode = 'flutter';
   String _activeVtuberGesture = '';
@@ -195,7 +202,31 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     if (_tabController.index != 4 && _dockExpanded) {
       setState(() => _dockExpanded = false);
     }
+    _syncVuMeterTimer();
     _scheduleBrowserDockSync();
+  }
+
+  void _syncVuMeterTimer() {
+    final wantVu = _tabController.index == 2 && _state.connected;
+    if (wantVu && _vuTimer == null) {
+      _vuTimer = Timer.periodic(const Duration(milliseconds: 65), (_) => _pollAudioLevels());
+    } else if (!wantVu && _vuTimer != null) {
+      _vuTimer?.cancel();
+      _vuTimer = null;
+    }
+  }
+
+  Future<void> _pollAudioLevels() async {
+    if (_vuBusy || !mounted || _tabController.index != 2) return;
+    _vuBusy = true;
+    try {
+      final levels = await _bridge.getAudioLevels();
+      if (mounted && levels.isNotEmpty) {
+        setState(() => _audioLevels = levels);
+      }
+    } finally {
+      _vuBusy = false;
+    }
   }
 
   Future<void> _initSession() async {
@@ -262,13 +293,27 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final box = ctx.findRenderObject() as RenderBox?;
     if (box == null || !box.hasSize || !box.attached) return;
     final topLeft = box.localToGlobal(Offset.zero);
-    final dpr = MediaQuery.of(context).devicePixelRatio;
+    final mq = MediaQuery.of(context);
+    final dpr = mq.devicePixelRatio;
+    final visibleBottomLogical = mq.size.height - mq.viewInsets.bottom;
+    final rawBottomLogical = topLeft.dy + box.size.height;
+    final clampedHLogical = (rawBottomLogical > visibleBottomLogical
+            ? visibleBottomLogical - topLeft.dy
+            : box.size.height)
+        .clamp(0.0, box.size.height);
     final x = (topLeft.dx * dpr).round();
     final y = (topLeft.dy * dpr).round();
     final w = (box.size.width * dpr).round();
-    final h = (box.size.height * dpr).round();
+    final h = (clampedHLogical * dpr).round();
     if (w >= 32 && h >= 32) {
       await _bridge.browserDockBounds(activeId, x, y, w, h, true);
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (_tabController.index == 4 || _dockExpanded) {
+      _scheduleBrowserDockSync();
     }
   }
 
@@ -299,7 +344,32 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     }
   }
 
+  Future<void> _ensureStudioPreviewAttached() async {
+    if (_studioPreviewTextureId != null || _attachingStudioPreview || !_state.connected || !_state.studioMode) {
+      return;
+    }
+    _attachingStudioPreview = true;
+    try {
+      final id = await _bridge.attachStudioPreview(width: 960, height: 540);
+      if (mounted && id != null && id >= 0) {
+        setState(() => _studioPreviewTextureId = id);
+      }
+    } finally {
+      _attachingStudioPreview = false;
+    }
+  }
+
+  Future<void> _detachStudioPreview() async {
+    if (_studioPreviewTextureId == null) return;
+    setState(() => _studioPreviewTextureId = null);
+    await _bridge.detachStudioPreview();
+  }
+
   Future<void> _detachPreview() async {
+    if (_studioPreviewTextureId != null) {
+      setState(() => _studioPreviewTextureId = null);
+      await _bridge.detachStudioPreview();
+    }
     if (_previewTextureId == null) return;
     setState(() => _previewTextureId = null);
     await _bridge.detachPreview();
@@ -312,9 +382,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final next = await _bridge.getState();
       final ms = next.connected ? await _bridge.getMultistream() : const ObsMultistreamState();
       if (!mounted) return;
+      final bool keepSel = _selectedSourceId != null &&
+          next.sources.any((s) => s.id == _selectedSourceId);
       setState(() {
         _state = next;
         _extraActiveStreams = ms.extraActiveCount;
+        if (!keepSel) _selectedSourceId = null;
       });
       if (next.connected && next.theme.isNotEmpty) {
         widget.onThemeChanged(next.theme);
@@ -322,6 +395,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (next.connected && _previewTextureId == null) {
         unawaited(_ensurePreviewAttached());
       }
+      if (next.connected && next.studioMode && _studioPreviewTextureId == null) {
+        unawaited(_ensureStudioPreviewAttached());
+      } else if (!next.studioMode && _studioPreviewTextureId != null) {
+        unawaited(_detachStudioPreview());
+      }
+      _syncVuMeterTimer();
     } finally {
       _pollBusy = false;
     }
@@ -331,7 +410,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
+    _vuTimer?.cancel();
     _tabController.dispose();
+    _bridge.detachStudioPreview();
     _bridge.detachPreview();
     super.dispose();
   }
@@ -354,6 +435,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final go = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           backgroundColor: const Color(0xFF111827),
           title: const Text('Transmisión o grabación activa'),
           content: const Text(
@@ -390,28 +473,31 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     });
   }
 
+  Future<String?> _showTextPromptDialog({
+    required String title,
+    required String labelText,
+    required String initialValue,
+    required String confirmLabel,
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _ObsTextPromptDialog(
+        title: title,
+        labelText: labelText,
+        initialValue: initialValue,
+        confirmLabel: confirmLabel,
+      ),
+    );
+  }
+
   Future<void> _promptCreateScene() async {
     await _withDockSuspended(() async {
-      final ctrl = TextEditingController(text: 'Escena ${_state.scenes.length + 1}');
-      final name = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Nueva escena', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-          content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            decoration: const InputDecoration(labelText: 'Nombre de la escena'),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-              child: const Text('Crear'),
-            ),
-          ],
-        ),
+      final name = await _showTextPromptDialog(
+        title: 'Nueva escena',
+        labelText: 'Nombre de la escena',
+        initialValue: 'Escena ${_state.scenes.length + 1}',
+        confirmLabel: 'Crear',
       );
-      ctrl.dispose();
       if (name != null && name.isNotEmpty) {
         final res = await _bridge.sceneSourceAction({'action': 'create_scene', 'name': name});
         await _refreshState();
@@ -427,26 +513,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Future<void> _promptRenameScene(String currentName) async {
     if (currentName.isEmpty) return;
     await _withDockSuspended(() async {
-      final ctrl = TextEditingController(text: currentName);
-      final next = await showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Renombrar escena', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-          content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            decoration: const InputDecoration(labelText: 'Nuevo nombre'),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-              child: const Text('Renombrar'),
-            ),
-          ],
-        ),
+      final next = await _showTextPromptDialog(
+        title: 'Renombrar escena',
+        labelText: 'Nuevo nombre',
+        initialValue: currentName,
+        confirmLabel: 'Renombrar',
       );
-      ctrl.dispose();
       if (next != null && next.isNotEmpty && next != currentName) {
         final res = await _bridge.sceneSourceAction({
           'action': 'rename_scene',
@@ -469,6 +541,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           title: const Text('Eliminar escena', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
           content: Text('¿Seguro que querés eliminar la escena "$sceneName"?'),
           actions: [
@@ -538,15 +612,60 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     });
   }
 
+  ObsSourceItem? get _selectedSource {
+    if (_selectedSourceId == null) return null;
+    for (final s in _state.sources) {
+      if (s.id == _selectedSourceId) return s;
+    }
+    return null;
+  }
+
+  Widget _buildSelectedTransformBar() {
+    final sel = _selectedSource;
+    if (sel == null) return const SizedBox.shrink();
+    return CanvasTransformToolbar(
+      source: sel,
+      palette: _p,
+      onToggleLock: () async {
+        await _bridge.sceneSourceAction({
+          'action': 'set_source_locked',
+          'id': sel.id,
+          'locked': !sel.locked,
+        });
+        await _refreshState();
+      },
+      onPreset: (preset) async {
+        await _bridge.sceneSourceAction({
+          'action': 'transform_preset',
+          'id': sel.id,
+          'preset': preset,
+        });
+        await _refreshState();
+      },
+      onFineTune: () => _withDockSuspended(() async {
+        await showTransformEditorSheet(
+          context: context,
+          bridge: _bridge,
+          palette: _p,
+          source: sel,
+          onUpdated: _refreshState,
+        );
+      }),
+      onClose: () => setState(() => _selectedSourceId = null),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
     final isLandscape = size.width > size.height * 1.15;
+    final hasSel = _selectedSource != null;
     if (_tabController.index == 4 || _dockExpanded) {
       _scheduleBrowserDockSync();
     }
 
     return Scaffold(
+      resizeToAvoidBottomInset: false,
       body: SafeArea(
         child: _dockExpanded
             ? Column(
@@ -574,6 +693,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   child: Column(
                                     children: [
                                       Expanded(child: _buildPreviewCard()),
+                                      if (hasSel) ...[
+                                        const SizedBox(height: 5),
+                                        _buildSelectedTransformBar(),
+                                      ],
                                       const SizedBox(height: 6),
                                       _buildMoscasBar(),
                                       const SizedBox(height: 6),
@@ -600,6 +723,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   child: _buildPreviewCard(),
                                 ),
                               ),
+                              if (hasSel)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                                  child: _buildSelectedTransformBar(),
+                                ),
                               Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 10),
                                 child: _buildMoscasBar(),
@@ -652,30 +780,75 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           ),
           const SizedBox(width: 8),
           if (_state.streaming)
-            _statusPill(_state.reconnecting ? 'RECONECTANDO' : 'EN VIVO', _p.liveRed),
+            _statusPill(
+              _state.reconnecting
+                  ? 'RECON.'
+                  : 'EN VIVO ${_state.streamSec > 0 ? formatDurationHms(_state.streamSec) : ""}'.trim(),
+              _p.liveRed,
+            ),
           if (_state.recording) ...[
             const SizedBox(width: 5),
-            _statusPill('REC', _p.recAmber),
+            _statusPill(
+              'REC ${_state.recSec > 0 ? formatDurationHms(_state.recSec) : ""}'.trim(),
+              _p.recAmber,
+            ),
           ],
           const SizedBox(width: 8),
           if (_state.connected)
-            Flexible(
-              child: Text(
-                '${_state.fps.toStringAsFixed(0)} FPS'
-                '${_state.tempC > 0 ? " · ${_state.tempC.toStringAsFixed(0)}°C" : ""}',
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: _p.textMuted, fontSize: 11.5),
+            Expanded(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: () => _withDockSuspended(() async {
+                  await showStatsSheet(
+                    context: context,
+                    palette: _p,
+                    stateProvider: () => _state,
+                  );
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (_state.streaming) ...[
+                        Container(
+                          width: 7,
+                          height: 7,
+                          margin: const EdgeInsets.only(right: 5),
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: _state.totalStreamFrames > 0 &&
+                                    (_state.droppedFrames / _state.totalStreamFrames) >= 0.05
+                                ? _p.liveRed
+                                : (_state.totalStreamFrames > 0 &&
+                                        (_state.droppedFrames / _state.totalStreamFrames) >= 0.01
+                                    ? _p.recAmber
+                                    : const Color(0xFF22C55E)),
+                          ),
+                        ),
+                      ],
+                      Flexible(
+                        child: Text(
+                          '${_state.fps.toStringAsFixed(0)} FPS'
+                          '${_state.streaming && _state.streamBitrateKbps > 0 ? " · ${_state.streamBitrateKbps.toStringAsFixed(0)}k" : ""}'
+                          '${_state.tempC > 0 ? " · ${_state.tempC.toStringAsFixed(0)}°C" : ""}',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: _p.textMuted, fontSize: 11.5),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             )
           else
-            const Flexible(
+            const Expanded(
               child: Text(
                 'Iniciando libobs...',
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: Color(0xFFE5AF24), fontSize: 11.5),
               ),
             ),
-          const Spacer(),
           if (_hasDesktopFallback)
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
@@ -722,27 +895,58 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     );
   }
 
-  Widget _buildPreviewCard() {
+  Widget _buildSingleCanvasBox({
+    required int? textureId,
+    required String label,
+    required Color badgeColor,
+    required Color borderColor,
+    required double borderWidth,
+    required bool editable,
+  }) {
+    final double aspect = (_state.baseW > 0 && _state.baseH > 0)
+        ? (_state.baseW / _state.baseH)
+        : (16 / 9);
     return Container(
       decoration: BoxDecoration(
         color: _p.bgPreview,
         borderRadius: BorderRadius.circular(5),
-        border: Border.all(
-          color: _state.streaming ? _p.liveRed : _p.borderStrong,
-          width: _state.streaming ? 2 : 1,
-        ),
+        border: Border.all(color: borderColor, width: borderWidth),
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (_previewTextureId != null)
+          if (textureId != null)
             Center(
               child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Texture(
-                  textureId: _previewTextureId!,
-                  filterQuality: FilterQuality.medium,
+                aspectRatio: aspect,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Texture(
+                      textureId: textureId,
+                      filterQuality: FilterQuality.medium,
+                    ),
+                    if (editable)
+                      CanvasTransformOverlay(
+                        sources: _state.sources,
+                        baseW: _state.baseW,
+                        baseH: _state.baseH,
+                        selectedId: _selectedSourceId,
+                        onSelect: (id) => setState(() => _selectedSourceId = id),
+                        onTransformDelta: (id, dx, dy, sf, save) async {
+                          await _bridge.sceneSourceAction({
+                            'action': 'transform_delta',
+                            'id': id,
+                            'dx': dx,
+                            'dy': dy,
+                            'scaleFactor': sf,
+                            'save': save,
+                          });
+                          if (save) await _refreshState();
+                        },
+                      ),
+                  ],
                 ),
               ),
             )
@@ -752,66 +956,114 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const SizedBox(
-                    width: 26,
-                    height: 26,
+                    width: 24,
+                    height: 24,
                     child: CircularProgressIndicator(strokeWidth: 2.2),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   Text(
                     _state.connected
                         ? 'Conectando vista previa GPU...'
                         : 'Cargando motor libobs directo...',
-                    style: TextStyle(color: _p.textMuted, fontSize: 12.5),
+                    style: TextStyle(color: _p.textMuted, fontSize: 11.5),
                   ),
                 ],
               ),
             ),
           Positioned(
-            left: 8,
-            top: 6,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.72),
-                borderRadius: BorderRadius.circular(3),
-                border: Border.all(color: _p.border),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.videocam_rounded, size: 13, color: _p.primaryLight),
-                  const SizedBox(width: 5),
-                  Text(
-                    _state.activeScene.isNotEmpty ? _state.activeScene : 'Programa',
-                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.white),
-                  ),
-                ],
+            left: 6,
+            top: 5,
+            child: IgnorePointer(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(3),
+                  border: Border.all(color: _p.border),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.videocam_rounded, size: 12, color: badgeColor),
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Colors.white),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
-          if (_state.studioMode)
-            Positioned(
-              right: 8,
-              bottom: 8,
-              child: FilledButton.icon(
-                style: FilledButton.styleFrom(
-                  backgroundColor: _p.primary,
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                ),
-                onPressed: () async {
-                  await _bridge.executeAction({'action': 'transition'});
-                  await _refreshState();
-                },
-                icon: const Icon(Icons.compare_arrows_rounded, size: 16),
-                label: Text(
-                  'Transición (${_state.transitionName})',
-                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
         ],
       ),
+    );
+  }
+
+  Widget _buildPreviewCard() {
+    if (_state.studioMode) {
+      return Row(
+        children: [
+          Expanded(
+            child: _buildSingleCanvasBox(
+              textureId: _studioPreviewTextureId ?? _previewTextureId,
+              label: 'PREVIA · ${_state.previewScene.isNotEmpty ? _state.previewScene : _state.activeScene}',
+              badgeColor: _p.primaryLight,
+              borderColor: _p.primaryLight,
+              borderWidth: 1.5,
+              editable: true,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: _p.primary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                    minimumSize: const Size(0, 38),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                  ),
+                  onPressed: () async {
+                    await _bridge.executeAction({'action': 'transition'});
+                    await _refreshState();
+                  },
+                  child: const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.compare_arrows_rounded, size: 17),
+                      SizedBox(height: 2),
+                      Text('CUT/TR', style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _buildSingleCanvasBox(
+              textureId: _previewTextureId,
+              label: 'PROGRAMA · ${_state.activeScene.isNotEmpty ? _state.activeScene : "Live"}',
+              badgeColor: _p.liveRed,
+              borderColor: _state.streaming ? _p.liveRed : _p.borderStrong,
+              borderWidth: _state.streaming ? 2 : 1,
+              editable: false,
+            ),
+          ),
+        ],
+      );
+    }
+
+    return _buildSingleCanvasBox(
+      textureId: _previewTextureId,
+      label: _state.activeScene.isNotEmpty ? _state.activeScene : 'Programa',
+      badgeColor: _p.primaryLight,
+      borderColor: _state.streaming ? _p.liveRed : _p.borderStrong,
+      borderWidth: _state.streaming ? 2 : 1,
+      editable: true,
     );
   }
 
@@ -963,15 +1215,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               final stingerName = stingerPath.isNotEmpty
                   ? stingerPath.split('/').last
                   : 'Sin video Stinger seleccionado';
+              final mq = MediaQuery.of(ctx);
+              final kb = mq.viewInsets.bottom;
+              final maxH = (mq.size.height - kb - mq.viewPadding.top - 16)
+                  .clamp(120.0, mq.size.height * 0.88);
               return Padding(
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  14,
-                  16,
-                  MediaQuery.of(ctx).viewInsets.bottom + 16,
-                ),
-                child: SingleChildScrollView(
-                  child: Column(
+                padding: EdgeInsets.only(bottom: kb),
+                child: SafeArea(
+                  top: false,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: maxH),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                      child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -1147,7 +1403,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     ],
                   ),
                 ),
-              );
+              ),
+            ),
+          );
             },
           );
         },
@@ -1187,15 +1445,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             final fileLabel = selectedFilePath.isNotEmpty
                 ? selectedFilePath.split('/').last
                 : 'Ningún archivo seleccionado';
+            final mq = MediaQuery.of(ctx);
+            final kb = mq.viewInsets.bottom;
+            final maxH = (mq.size.height - kb - mq.viewPadding.top - 16)
+                .clamp(120.0, mq.size.height * 0.9);
             return Padding(
-              padding: EdgeInsets.fromLTRB(
-                18,
-                14,
-                18,
-                MediaQuery.of(ctx).viewInsets.bottom + 18,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
+              padding: EdgeInsets.only(bottom: kb),
+              child: SafeArea(
+                top: false,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxH),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+                    child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1323,7 +1585,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   ],
                 ),
               ),
-            );
+            ),
+          ),
+        );
           },
         );
       },
@@ -1412,13 +1676,60 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         const SizedBox(width: 6),
         IconButton.filledTonal(
           style: IconButton.styleFrom(
+            backgroundColor: _state.replayActive ? _p.activeGreen : _p.bgButton,
+            foregroundColor: _state.replayActive ? Colors.white : _p.text,
+            side: BorderSide(
+              color: _state.replayActive ? const Color(0xFF37D247) : _p.borderStrong,
+            ),
+            minimumSize: const Size(40, 40),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+          ),
+          tooltip: _state.replayActive ? 'Detener Búfer Repetición' : 'Iniciar Búfer Repetición (30s)',
+          onPressed: _state.connected
+              ? () async {
+                  final res = await _bridge.executeAction({'action': 'toggle_replay'});
+                  await _refreshState();
+                  if (!res.ok && res.error.isNotEmpty) {
+                    _showSnack(res.error, isError: true);
+                  } else {
+                    _showSnack(_state.replayActive ? 'Búfer de repetición (30s) activo' : 'Búfer detenido');
+                  }
+                }
+              : null,
+          icon: const Icon(Icons.replay_30_rounded, size: 19),
+        ),
+        if (_state.replayActive) ...[
+          const SizedBox(width: 4),
+          IconButton.filledTonal(
+            style: IconButton.styleFrom(
+              backgroundColor: _p.primary,
+              foregroundColor: Colors.white,
+              side: BorderSide(color: _p.primaryLight),
+              minimumSize: const Size(40, 40),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
+            ),
+            tooltip: 'Guardar clip instantáneo (30s)',
+            onPressed: () async {
+              final res = await _bridge.executeAction({'action': 'save_replay'});
+              if (res.ok) {
+                _showSnack('Clip de repetición guardado en MP4');
+              } else {
+                _showSnack(res.error.isNotEmpty ? res.error : 'No se pudo guardar clip', isError: true);
+              }
+            },
+            icon: const Icon(Icons.save_alt_rounded, size: 19),
+          ),
+        ],
+        const SizedBox(width: 6),
+        IconButton.filledTonal(
+          style: IconButton.styleFrom(
             backgroundColor: _state.studioMode ? _p.primary : _p.bgButton,
             foregroundColor: _state.studioMode ? Colors.white : _p.text,
             side: BorderSide(color: _state.studioMode ? _p.primaryLight : _p.borderStrong),
-            minimumSize: const Size(42, 40),
+            minimumSize: const Size(40, 40),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
           ),
-          tooltip: 'Modo Estudio',
+          tooltip: 'Modo Estudio (Doble vista)',
           onPressed: _state.connected
               ? () async {
                   await _bridge.executeAction({'action': 'toggle_studio'});
@@ -1586,6 +1897,34 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     : null,
                 icon: Icon(Icons.delete_outline_rounded, size: 18, color: _p.liveRed),
               ),
+              const Spacer(),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  minimumSize: const Size(0, 30),
+                ),
+                onPressed: _state.connected
+                    ? () => _withDockSuspended(() async {
+                          await showCollectionsSheet(
+                            context: context,
+                            bridge: _bridge,
+                            palette: _p,
+                            onSwitched: _refreshState,
+                            onSnack: _showSnack,
+                          );
+                        })
+                    : null,
+                icon: Icon(Icons.folder_special_rounded, size: 15, color: _p.primaryLight),
+                label: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 110),
+                  child: Text(
+                    _state.sceneCollection.isNotEmpty ? _state.sceneCollection : 'Colección',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+              ),
             ],
           ),
         ),
@@ -1608,13 +1947,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   separatorBuilder: (_, _) => const SizedBox(height: 4),
                   itemBuilder: (ctx, i) {
                     final src = _state.sources[i];
+                    final isSelected = src.id == _selectedSourceId;
                     return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                       decoration: BoxDecoration(
-                        color: _p.bgButton,
+                        color: isSelected ? _p.primary.withValues(alpha: 0.22) : _p.bgButton,
                         borderRadius: BorderRadius.circular(4),
                         border: Border.all(
-                          color: src.visible ? _p.borderStrong : _p.border,
+                          color: isSelected
+                              ? _p.liveRed
+                              : (src.visible ? _p.borderStrong : _p.border),
+                          width: isSelected ? 1.5 : 1,
                         ),
                       ),
                       child: Row(
@@ -1638,7 +1981,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           ),
                           Expanded(
                             child: InkWell(
-                              onTap: () => _withDockSuspended(() async {
+                              onTap: () {
+                                setState(() {
+                                  _selectedSourceId = isSelected ? null : src.id;
+                                });
+                              },
+                              onDoubleTap: () => _withDockSuspended(() async {
                                 await showDynamicPropertiesSheet(
                                   context: context,
                                   bridge: _bridge,
@@ -1647,16 +1995,36 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 );
                                 await _refreshState();
                               }),
-                              child: Text(
-                                src.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: src.visible ? _p.text : _p.textMuted,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                child: Text(
+                                  src.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
+                                    color: src.visible ? _p.text : _p.textMuted,
+                                  ),
                                 ),
                               ),
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            tooltip: src.locked ? 'Desbloquear posición' : 'Bloquear posición',
+                            onPressed: () async {
+                              await _bridge.sceneSourceAction({
+                                'action': 'set_source_locked',
+                                'id': src.id,
+                                'locked': !src.locked,
+                              });
+                              await _refreshState();
+                            },
+                            icon: Icon(
+                              src.locked ? Icons.lock_rounded : Icons.lock_open_rounded,
+                              size: 16,
+                              color: src.locked ? const Color(0xFFF59E0B) : _p.textMuted,
                             ),
                           ),
                           IconButton(
@@ -1762,8 +2130,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       itemBuilder: (ctx, i) {
         final ch = _state.audio[i];
         final vol = _draggingVolumes[ch.name] ?? ch.volume;
+        final lvl = _audioLevels[ch.name] ?? const ObsAudioLevel();
         return Container(
-          padding: const EdgeInsets.fromLTRB(10, 6, 10, 3),
+          padding: const EdgeInsets.fromLTRB(10, 6, 8, 4),
           decoration: BoxDecoration(
             color: _p.bgButton,
             borderRadius: BorderRadius.circular(4),
@@ -1781,20 +2150,55 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       ch.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: _p.text),
                     ),
                   ),
+                  if (ch.syncOffsetMs != 0)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Text(
+                        '${ch.syncOffsetMs}ms',
+                        style: TextStyle(fontSize: 10.5, color: _p.textMuted),
+                      ),
+                    ),
                   Text(
                     ch.muted ? 'MUTE' : '${(vol * 100).round()}%',
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: ch.muted ? const Color(0xFFEF4444) : const Color(0xFF38BDF8),
+                      color: ch.muted ? _p.liveRed : _p.primaryLight,
                     ),
                   ),
-                  const SizedBox(width: 6),
                   IconButton(
                     visualDensity: VisualDensity.compact,
+                    tooltip: 'Audio avanzado (Monitor / Sync / Balance)',
+                    onPressed: () => _withDockSuspended(() async {
+                      await showAdvancedAudioSheet(
+                        context: context,
+                        bridge: _bridge,
+                        palette: _p,
+                        channel: ch,
+                        onUpdated: _refreshState,
+                      );
+                    }),
+                    icon: Icon(Icons.tune_rounded, size: 17, color: _p.textMuted),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Filtros de audio',
+                    onPressed: () => _withDockSuspended(() async {
+                      await showSourceFiltersSheet(
+                        context: context,
+                        bridge: _bridge,
+                        palette: _p,
+                        sourceName: ch.name,
+                      );
+                    }),
+                    icon: Icon(Icons.auto_fix_high_rounded, size: 17, color: _p.primaryLight),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: ch.muted ? 'Activar audio' : 'Silenciar',
                     onPressed: () async {
                       await _bridge.executeAction({
                         'action': 'set_mute',
@@ -1805,21 +2209,24 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     },
                     icon: Icon(
                       ch.muted ? Icons.volume_off_rounded : Icons.volume_up_rounded,
-                      color: ch.muted ? const Color(0xFFEF4444) : const Color(0xFF10B981),
-                      size: 20,
+                      color: ch.muted ? _p.liveRed : const Color(0xFF22C55E),
+                      size: 19,
                     ),
                   ),
                 ],
               ),
+              const SizedBox(height: 3),
+              ObsVuMeterBar(level: lvl, muted: ch.muted, height: 10),
               SliderTheme(
                 data: SliderTheme.of(context).copyWith(
-                  trackHeight: 4,
-                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                  trackHeight: 3.5,
+                  thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6.5),
+                  overlayShape: const RoundSliderOverlayShape(overlayRadius: 13),
                 ),
                 child: Slider(
                   value: vol.clamp(0.0, 1.0),
-                  activeColor: ch.muted ? const Color(0xFF64748B) : const Color(0xFF38BDF8),
-                  inactiveColor: const Color(0xFF0F172A),
+                  activeColor: ch.muted ? _p.textMuted : _p.primaryLight,
+                  inactiveColor: _p.bgWindow,
                   onChanged: (v) {
                     setState(() => _draggingVolumes[ch.name] = v);
                     unawaited(_bridge.executeAction({
@@ -2179,17 +2586,22 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         builder: (ctx) {
           return StatefulBuilder(
             builder: (ctx, setSheet) {
+              final mq = MediaQuery.of(ctx);
+              final kb = mq.viewInsets.bottom;
+              final maxH = (mq.size.height - kb - mq.viewPadding.top - 16)
+                  .clamp(110.0, mq.size.height * 0.9);
               return Padding(
-                padding: EdgeInsets.fromLTRB(
-                  18,
-                  14,
-                  18,
-                  MediaQuery.of(ctx).viewInsets.bottom + 18,
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+                padding: EdgeInsets.only(bottom: kb),
+                child: SafeArea(
+                  top: false,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxHeight: maxH),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(18, 14, 18, 18),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
                     Row(
                       children: [
                         const Icon(Icons.language_rounded, color: Color(0xFF38BDF8)),
@@ -2299,14 +2711,76 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     ),
                   ],
                 ),
-              );
+              ),
+            ),
+          ),
+        );
             },
           );
         },
       );
-      titleCtrl.dispose();
-      urlCtrl.dispose();
+      Future<void>.delayed(const Duration(milliseconds: 600), () {
+        titleCtrl.dispose();
+        urlCtrl.dispose();
+      });
     });
+  }
+}
+
+class _ObsTextPromptDialog extends StatefulWidget {
+  final String title;
+  final String labelText;
+  final String initialValue;
+  final String confirmLabel;
+
+  const _ObsTextPromptDialog({
+    required this.title,
+    required this.labelText,
+    required this.initialValue,
+    required this.confirmLabel,
+  });
+
+  @override
+  State<_ObsTextPromptDialog> createState() => _ObsTextPromptDialogState();
+}
+
+class _ObsTextPromptDialogState extends State<_ObsTextPromptDialog> {
+  late final TextEditingController _ctrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialValue);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    Navigator.pop(context, _ctrl.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      title: Text(widget.title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(labelText: widget.labelText),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+        FilledButton(onPressed: _submit, child: Text(widget.confirmLabel)),
+      ],
+    );
   }
 }
 

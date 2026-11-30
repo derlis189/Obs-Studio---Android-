@@ -6,6 +6,8 @@
 #include <util/platform.h>
 #include <util/platform-android.h>
 #include <android/log.h>
+#include <android/native_window_jni.h>
+#include <dirent.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -15,8 +17,11 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "android-sources.h"
@@ -101,6 +106,174 @@ obs_encoder_t *g_rec_venc = nullptr;
 obs_encoder_t *g_rec_aenc = nullptr;
 std::string g_rec_current_file;
 std::string g_rec_error;
+
+// Live stats tracking (duration + bitrate delta)
+uint64_t g_stream_start_ms = 0;
+uint64_t g_rec_start_ms = 0;
+uint64_t g_last_stream_bytes = 0;
+uint64_t g_last_stream_bytes_ms = 0;
+double g_stream_bitrate_kbps = 0.0;
+
+// Dual-View Studio Mode Preview Display + showing ref
+std::mutex g_studio_disp_mutex;
+ANativeWindow *g_studio_preview_window = nullptr;
+obs_display_t *g_studio_preview_display = nullptr;
+obs_source_t *g_preview_showing_src = nullptr;
+
+// Real-time Audio VU Meters (obs_volmeter_t per audio source)
+struct FlutterVolMeter {
+    obs_volmeter_t *vm = nullptr;
+    std::atomic<float> magL{-60.0f};
+    std::atomic<float> magR{-60.0f};
+    std::atomic<float> peakL{-60.0f};
+    std::atomic<float> peakR{-60.0f};
+};
+std::mutex g_vm_mutex;
+std::unordered_map<std::string, std::unique_ptr<FlutterVolMeter>> g_volmeters;
+
+static float clamp_db(float v)
+{
+    if (!std::isfinite(v) || v < -60.0f) return -60.0f;
+    if (v > 0.0f) return 0.0f;
+    return v;
+}
+
+static void fe_volmeter_cb(void *param, const float magnitude[MAX_AUDIO_CHANNELS],
+                           const float peak[MAX_AUDIO_CHANNELS],
+                           const float /*input_peak*/[MAX_AUDIO_CHANNELS])
+{
+    auto *m = static_cast<FlutterVolMeter *>(param);
+    if (!m) return;
+    float mL = clamp_db(magnitude[0]);
+    float pL = clamp_db(peak[0]);
+    int ch = m->vm ? obs_volmeter_get_nr_channels(m->vm) : 1;
+    float mR = ch >= 2 ? clamp_db(magnitude[1]) : mL;
+    float pR = ch >= 2 ? clamp_db(peak[1]) : pL;
+    m->magL.store(mL, std::memory_order_relaxed);
+    m->magR.store(mR, std::memory_order_relaxed);
+    m->peakL.store(pL, std::memory_order_relaxed);
+    m->peakR.store(pR, std::memory_order_relaxed);
+}
+
+static void clear_all_volmeters()
+{
+    std::lock_guard<std::mutex> lock(g_vm_mutex);
+    for (auto &kv : g_volmeters) {
+        if (kv.second && kv.second->vm) {
+            obs_volmeter_remove_callback(kv.second->vm, fe_volmeter_cb, kv.second.get());
+            obs_volmeter_detach_source(kv.second->vm);
+            obs_volmeter_destroy(kv.second->vm);
+            kv.second->vm = nullptr;
+        }
+    }
+    g_volmeters.clear();
+}
+
+static uint64_t monotonic_ms()
+{
+    return os_gettime_ns() / 1000000ULL;
+}
+
+static void sync_studio_preview_showing_locked()
+{
+    obs_source_t *desired = nullptr;
+    if (g_fe_studio_mode && !g_preview_scene_name.empty() && g_preview_scene_name != g_active_scene_name) {
+        desired = obs_get_source_by_name(g_preview_scene_name.c_str());
+    }
+    if (desired == g_preview_showing_src) {
+        if (desired) obs_source_release(desired);
+        return;
+    }
+    if (g_preview_showing_src) {
+        obs_source_dec_showing(g_preview_showing_src);
+        obs_source_release(g_preview_showing_src);
+        g_preview_showing_src = nullptr;
+    }
+    if (desired) {
+        obs_source_inc_showing(desired);
+        g_preview_showing_src = desired;
+    }
+}
+
+static void draw_flutter_studio_preview(void *, uint32_t cx, uint32_t cy)
+{
+    obs_video_info ovi{};
+    if (!obs_get_video_info(&ovi) || !ovi.base_width || !ovi.base_height || !cx || !cy)
+        return;
+    std::string sceneName = obs_flutter_target_scene();
+    obs_source_t *src = sceneName.empty() ? nullptr : obs_get_source_by_name(sceneName.c_str());
+    const float srcAspect = float(ovi.base_width) / float(ovi.base_height);
+    const float dstAspect = float(cx) / float(cy);
+    int vx = 0, vy = 0, vw = int(cx), vh = int(cy);
+    if (srcAspect > dstAspect) {
+        vh = int(float(cx) / srcAspect);
+        vy = (int(cy) - vh) / 2;
+    } else {
+        vw = int(float(cy) * srcAspect);
+        vx = (int(cx) - vw) / 2;
+    }
+    gs_viewport_push();
+    gs_projection_push();
+    gs_set_viewport(vx, vy, std::max(1, vw), std::max(1, vh));
+    gs_ortho(0.0f, float(ovi.base_width), 0.0f, float(ovi.base_height), -100.0f, 100.0f);
+    if (src) {
+        obs_source_video_render(src);
+        obs_source_release(src);
+    } else {
+        obs_render_main_texture();
+    }
+    gs_projection_pop();
+    gs_viewport_pop();
+}
+
+static void detach_flutter_studio_preview_locked()
+{
+    if (g_studio_preview_display) {
+        obs_display_remove_draw_callback(g_studio_preview_display, draw_flutter_studio_preview, nullptr);
+        obs_display_destroy(g_studio_preview_display);
+        g_studio_preview_display = nullptr;
+    }
+    if (g_studio_preview_window) {
+        ANativeWindow_release(g_studio_preview_window);
+        g_studio_preview_window = nullptr;
+    }
+}
+
+// Compute visual bounding box (top-left x, y, width, height) in canvas coords for a scene item
+static void compute_sceneitem_visual_rect(obs_sceneitem_t *item, float &outX, float &outY,
+                                          float &outW, float &outH,
+                                          obs_transform_info &tf, obs_sceneitem_crop &crop,
+                                          uint32_t &srcW, uint32_t &srcH)
+{
+    obs_sceneitem_get_info2(item, &tf);
+    obs_sceneitem_get_crop(item, &crop);
+    obs_source_t *s = obs_sceneitem_get_source(item);
+    srcW = s ? obs_source_get_width(s) : 0;
+    srcH = s ? obs_source_get_height(s) : 0;
+    float effW = float(srcW > uint32_t(crop.left + crop.right) ? (srcW - crop.left - crop.right) : srcW);
+    float effH = float(srcH > uint32_t(crop.top + crop.bottom) ? (srcH - crop.top - crop.bottom) : srcH);
+
+    if (tf.bounds_type != OBS_BOUNDS_NONE && tf.bounds.x > 0.0f && tf.bounds.y > 0.0f) {
+        outW = tf.bounds.x;
+        outH = tf.bounds.y;
+    } else {
+        outW = std::fabs(tf.scale.x) * (effW > 0.0f ? effW : 320.0f);
+        outH = std::fabs(tf.scale.y) * (effH > 0.0f ? effH : 180.0f);
+    }
+
+    outX = tf.pos.x;
+    outY = tf.pos.y;
+    if (tf.alignment & OBS_ALIGN_RIGHT) {
+        outX -= outW;
+    } else if (!(tf.alignment & OBS_ALIGN_LEFT)) {
+        outX -= outW * 0.5f;
+    }
+    if (tf.alignment & OBS_ALIGN_BOTTOM) {
+        outY -= outH;
+    } else if (!(tf.alignment & OBS_ALIGN_TOP)) {
+        outY -= outH * 0.5f;
+    }
+}
 
 // Profile settings mirror (kept synced with basic.ini + service.json)
 struct DirectSettings {
@@ -424,14 +597,30 @@ void load_scene_collection_from_disk()
 
     std::string loadedProg, loadedPrev;
     if (root) {
-        // Load global desktop/aux audio channels (1..6)
+        // Load global desktop/aux audio channels (1..6) and track their UUIDs/names
+        // so we never create duplicate "Mic/Aux 3" / "Audio del escritorio 3" entries.
+        std::unordered_set<std::string> globalUuids;
+        std::unordered_set<std::string> globalNames;
         const char *chNames[6] = {
             "DesktopAudioDevice1", "DesktopAudioDevice2",
             "AuxAudioDevice1", "AuxAudioDevice2", "AuxAudioDevice3", "AuxAudioDevice4"
         };
         for (int i = 0; i < 6; ++i) {
+            obs_source_t *existingCh = obs_get_output_source(uint32_t(i + 1));
+            if (existingCh) {
+                const char *eu = obs_source_get_uuid(existingCh);
+                const char *en = obs_source_get_name(existingCh);
+                if (eu && *eu) globalUuids.insert(eu);
+                if (en && *en) globalNames.insert(en);
+                obs_source_release(existingCh);
+                continue;
+            }
             obs_data_t *chObj = obs_data_get_obj(root, chNames[i]);
             if (chObj) {
+                const char *cu = obs_data_get_string(chObj, "uuid");
+                const char *cn = obs_data_get_string(chObj, "name");
+                if (cu && *cu) globalUuids.insert(cu);
+                if (cn && *cn) globalNames.insert(cn);
                 obs_source_t *src = obs_load_source(chObj);
                 if (src) {
                     obs_set_output_source(uint32_t(i + 1), src);
@@ -443,7 +632,23 @@ void load_scene_collection_from_disk()
 
         obs_data_array_t *sources = obs_data_get_array(root, "sources");
         if (sources) {
-            obs_load_sources(sources, nullptr, nullptr);
+            obs_data_array_t *dedup = obs_data_array_create();
+            size_t cnt = obs_data_array_count(sources);
+            for (size_t i = 0; i < cnt; ++i) {
+                obs_data_t *item = obs_data_array_item(sources, i);
+                if (item) {
+                    const char *iu = obs_data_get_string(item, "uuid");
+                    const char *in = obs_data_get_string(item, "name");
+                    bool isDup = (iu && *iu && globalUuids.count(iu) > 0)
+                              || (in && *in && globalNames.count(in) > 0);
+                    if (!isDup) {
+                        obs_data_array_push_back(dedup, item);
+                    }
+                    obs_data_release(item);
+                }
+            }
+            obs_load_sources(dedup, nullptr, nullptr);
+            obs_data_array_release(dedup);
             obs_data_array_release(sources);
         }
 
@@ -856,6 +1061,10 @@ void restore_all_bug_slots_locked()
 
 void fe_stop_stream_locked()
 {
+    g_stream_start_ms = 0;
+    g_last_stream_bytes = 0;
+    g_last_stream_bytes_ms = 0;
+    g_stream_bitrate_kbps = 0.0;
     if (g_stream_out) {
         obs_output_stop(g_stream_out);
         obs_output_force_stop(g_stream_out);
@@ -879,6 +1088,7 @@ void fe_stop_stream_locked()
 
 void fe_stop_record_locked()
 {
+    g_rec_start_ms = 0;
     std::string finishedFile = g_rec_current_file;
     g_rec_current_file.clear();
     if (g_rec_out) {
@@ -1000,6 +1210,10 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
         fe_stop_stream_locked();
         return false;
     }
+    g_stream_start_ms = monotonic_ms();
+    g_last_stream_bytes = 0;
+    g_last_stream_bytes_ms = g_stream_start_ms;
+    g_stream_bitrate_kbps = 0.0;
     obs_android_set_broadcast_keepalive(true);
     return true;
 }
@@ -1079,6 +1293,7 @@ bool fe_start_record_locked()
     }
 
     g_rec_current_file = outPath;
+    g_rec_start_ms = monotonic_ms();
     obs_android_set_broadcast_keepalive(true);
     return true;
 }
@@ -1118,14 +1333,65 @@ std::string build_direct_state_json_locked()
     }
 
     obs_data_t *j = obs_data_create();
+    const bool isStreaming = (g_stream_out && obs_output_active(g_stream_out));
+    const bool isRecording = (g_rec_out && obs_output_active(g_rec_out));
+    const uint64_t nowMs = monotonic_ms();
+    int64_t streamSec = (isStreaming && g_stream_start_ms > 0 && nowMs >= g_stream_start_ms)
+        ? int64_t((nowMs - g_stream_start_ms) / 1000ULL) : 0;
+    int64_t recSec = (isRecording && g_rec_start_ms > 0 && nowMs >= g_rec_start_ms)
+        ? int64_t((nowMs - g_rec_start_ms) / 1000ULL) : 0;
+    int droppedFrames = 0;
+    int totalStreamFrames = 0;
+    if (isStreaming && g_stream_out) {
+        uint64_t curBytes = obs_output_get_total_bytes(g_stream_out);
+        if (g_last_stream_bytes_ms > 0 && nowMs > g_last_stream_bytes_ms + 300 && curBytes >= g_last_stream_bytes) {
+            double dt = double(nowMs - g_last_stream_bytes_ms) / 1000.0;
+            g_stream_bitrate_kbps = (double(curBytes - g_last_stream_bytes) * 8.0) / (dt * 1000.0);
+            g_last_stream_bytes = curBytes;
+            g_last_stream_bytes_ms = nowMs;
+        }
+        droppedFrames = obs_output_get_frames_dropped(g_stream_out);
+        totalStreamFrames = obs_output_get_total_frames(g_stream_out);
+    } else {
+        g_stream_bitrate_kbps = 0.0;
+    }
+
+    obs_video_info curOvi{};
+    uint32_t curBaseW = g_cfg.baseW;
+    uint32_t curBaseH = g_cfg.baseH;
+    if (obs_get_video_info(&curOvi) && curOvi.base_width > 0 && curOvi.base_height > 0) {
+        curBaseW = curOvi.base_width;
+        curBaseH = curOvi.base_height;
+    }
+    video_t *vidOut = obs_get_video();
+    uint32_t skippedFrames = vidOut ? video_output_get_skipped_frames(vidOut) : 0;
+    uint32_t totalEncodedFrames = vidOut ? video_output_get_total_frames(vidOut) : 0;
+    std::string colName = g_scene_file_name;
+    if (colName.size() > 5 && colName.compare(colName.size() - 5, 5, ".json") == 0) {
+        colName.erase(colName.size() - 5);
+    }
+
     obs_data_set_string(j, "engineMode", "direct");
-    obs_data_set_bool(j, "streaming", g_stream_out && obs_output_active(g_stream_out));
+    obs_data_set_bool(j, "streaming", isStreaming);
     obs_data_set_bool(j, "reconnecting", g_stream_out && obs_output_reconnecting(g_stream_out));
-    obs_data_set_bool(j, "recording", g_rec_out && obs_output_active(g_rec_out));
+    obs_data_set_bool(j, "recording", isRecording);
+    obs_data_set_bool(j, "replayActive", obs_android_vertical_is_backtrack_active());
     obs_data_set_bool(j, "studioMode", g_fe_studio_mode);
     obs_data_set_double(j, "fps", obs_get_active_fps());
     obs_data_set_double(j, "cpu", 0.0);
     obs_data_set_double(j, "render_ms", double(obs_get_average_frame_time_ns()) / 1e6);
+    obs_data_set_int(j, "streamSec", streamSec);
+    obs_data_set_int(j, "recSec", recSec);
+    obs_data_set_double(j, "streamBitrateKbps", g_stream_bitrate_kbps);
+    obs_data_set_int(j, "droppedFrames", droppedFrames);
+    obs_data_set_int(j, "totalStreamFrames", totalStreamFrames);
+    obs_data_set_int(j, "laggedFrames", int64_t(obs_get_lagged_frames()));
+    obs_data_set_int(j, "totalRenderedFrames", int64_t(obs_get_total_frames()));
+    obs_data_set_int(j, "skippedFrames", int64_t(skippedFrames));
+    obs_data_set_int(j, "totalEncodedFrames", int64_t(totalEncodedFrames));
+    obs_data_set_int(j, "baseW", int64_t(curBaseW));
+    obs_data_set_int(j, "baseH", int64_t(curBaseH));
+    obs_data_set_string(j, "sceneCollection", colName.c_str());
     obs_data_set_string(j, "activeScene", g_active_scene_name.c_str());
     obs_data_set_string(j, "programScene", g_active_scene_name.c_str());
     obs_data_set_string(j, "previewScene", g_preview_scene_name.c_str());
@@ -1193,6 +1459,30 @@ std::string build_direct_state_json_locked()
                         const char *nm = obs_source_get_name(s);
                         obs_data_set_string(e, "name", nm ? nm : "");
                         obs_data_set_bool(e, "visible", obs_sceneitem_visible(item));
+                        obs_data_set_bool(e, "locked", obs_sceneitem_locked(item));
+                        float vx = 0, vy = 0, vw = 0, vh = 0;
+                        obs_transform_info tf{};
+                        obs_sceneitem_crop crop{};
+                        uint32_t sw = 0, sh = 0;
+                        compute_sceneitem_visual_rect(item, vx, vy, vw, vh, tf, crop, sw, sh);
+                        obs_data_set_double(e, "x", vx);
+                        obs_data_set_double(e, "y", vy);
+                        obs_data_set_double(e, "w", vw);
+                        obs_data_set_double(e, "h", vh);
+                        obs_data_set_double(e, "posX", tf.pos.x);
+                        obs_data_set_double(e, "posY", tf.pos.y);
+                        obs_data_set_double(e, "scaleX", tf.scale.x);
+                        obs_data_set_double(e, "scaleY", tf.scale.y);
+                        obs_data_set_double(e, "rot", tf.rot);
+                        obs_data_set_int(e, "boundsType", int64_t(tf.bounds_type));
+                        obs_data_set_double(e, "boundsW", tf.bounds.x);
+                        obs_data_set_double(e, "boundsH", tf.bounds.y);
+                        obs_data_set_int(e, "cropLeft", crop.left);
+                        obs_data_set_int(e, "cropTop", crop.top);
+                        obs_data_set_int(e, "cropRight", crop.right);
+                        obs_data_set_int(e, "cropBottom", crop.bottom);
+                        obs_data_set_int(e, "srcW", int64_t(sw));
+                        obs_data_set_int(e, "srcH", int64_t(sh));
                         obs_data_array_push_back(arr, e);
                         obs_data_release(e);
                     }
@@ -1217,6 +1507,9 @@ std::string build_direct_state_json_locked()
                     obs_data_set_string(e, "name", nm);
                     obs_data_set_double(e, "volume", obs_source_get_volume(src));
                     obs_data_set_bool(e, "muted", obs_source_muted(src));
+                    obs_data_set_double(e, "balance", obs_source_get_balance_value(src));
+                    obs_data_set_int(e, "syncOffsetMs", obs_source_get_sync_offset(src) / 1000000LL);
+                    obs_data_set_int(e, "monitoring", obs_source_get_monitoring_enabled(src) ? 2 : 0);
                     obs_data_array_push_back(arr, e);
                     obs_data_release(e);
                 }
@@ -1337,6 +1630,7 @@ std::string execute_direct_action_locked(const std::string &raw)
                     obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), s);
                 }
             }
+            sync_studio_preview_showing_locked();
             obs_source_release(s);
             ok = true;
         }
@@ -1345,6 +1639,7 @@ std::string execute_direct_action_locked(const std::string &raw)
         if (s && g_transition) {
             g_active_scene_name = g_preview_scene_name;
             obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), s);
+            sync_studio_preview_showing_locked();
             ok = true;
         }
         if (s) obs_source_release(s);
@@ -1365,6 +1660,7 @@ std::string execute_direct_action_locked(const std::string &raw)
     } else if (act == "toggle_studio") {
         g_fe_studio_mode = !g_fe_studio_mode;
         if (!g_fe_studio_mode) g_preview_scene_name = g_active_scene_name;
+        sync_studio_preview_showing_locked();
         ok = true;
     } else if (act == "set_source_visible") {
         int64_t id = obs_data_get_int(req, "id");
@@ -1401,6 +1697,60 @@ std::string execute_direct_action_locked(const std::string &raw)
             obs_source_set_muted(s, muted);
             obs_source_release(s);
             ok = true;
+        }
+    } else if (act == "set_audio_advanced") {
+        std::string nm = obs_data_get_string(req, "source");
+        obs_source_t *s = obs_get_source_by_name(nm.c_str());
+        if (s) {
+            if (obs_data_has_user_value(req, "balance")) {
+                float bal = float(std::clamp(obs_data_get_double(req, "balance"), 0.0, 1.0));
+                obs_source_set_balance_value(s, bal);
+            }
+            if (obs_data_has_user_value(req, "syncOffsetMs")) {
+                int64_t ms = std::clamp<int64_t>(obs_data_get_int(req, "syncOffsetMs"), -950, 5000);
+                obs_source_set_sync_offset(s, ms * 1000000LL);
+            }
+            if (obs_data_has_user_value(req, "monitoring")) {
+                int m = int(std::clamp<int64_t>(obs_data_get_int(req, "monitoring"), 0, 2));
+                obs_source_set_monitoring_type(s, static_cast<obs_monitoring_type>(m));
+            }
+            obs_source_release(s);
+            g_fe_scenes_dirty = true;
+            ok = true;
+        }
+    } else if (act == "toggle_replay") {
+        if (obs_android_vertical_is_backtrack_active()) {
+            obs_android_vertical_stop_backtrack();
+            ok = true;
+        } else {
+            int secs = obs_data_has_user_value(req, "seconds")
+                ? int(std::clamp<int64_t>(obs_data_get_int(req, "seconds"), 10, 120)) : 30;
+            ok = obs_android_vertical_start_backtrack(
+                int(g_cfg.outW), int(g_cfg.outH), std::clamp(g_cfg.vBitrate, 1500, 12000), "", 1, secs);
+            if (!ok) errMsg = "No se pudo iniciar el búfer de repetición.";
+        }
+    } else if (act == "save_replay") {
+        if (!obs_android_vertical_is_backtrack_active()) {
+            errMsg = "Activa primero el búfer de repetición.";
+        } else {
+            std::string dir = g_cfg.recPath.empty() ? (g_files_dir + "/recordings") : g_cfg.recPath;
+            ensure_dir_recursive(dir);
+            std::string probe = dir + "/.obs_bt_probe";
+            FILE *pf = fopen(probe.c_str(), "wb");
+            if (pf) { fclose(pf); remove(probe.c_str()); }
+            else { dir = g_files_dir + "/recordings"; ensure_dir_recursive(dir); }
+            time_t now = time(nullptr);
+            struct tm tmv{};
+            localtime_r(&now, &tmv);
+            char stamp[64];
+            strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &tmv);
+            std::string outPath = dir + "/Replay_" + stamp + ".mp4";
+            ok = obs_android_vertical_save_backtrack(outPath.c_str());
+            if (ok) {
+                obs_android_on_recording_finished(outPath.c_str());
+            } else {
+                errMsg = "Aún no hay suficientes fotogramas en el búfer.";
+            }
         }
     } else if (act == "start_stream") {
         std::string srv = obs_data_get_string(req, "server");
@@ -1613,6 +1963,19 @@ Java_org_obsandroid_port_NativeBridge_flutterStopEngine(JNIEnv *, jclass)
         save_scene_collection_non_destructive();
         g_fe_scenes_dirty = false;
     }
+    clear_all_volmeters();
+    {
+        std::lock_guard<std::mutex> dl(g_studio_disp_mutex);
+        detach_flutter_studio_preview_locked();
+    }
+    if (g_preview_showing_src) {
+        obs_source_dec_showing(g_preview_showing_src);
+        obs_source_release(g_preview_showing_src);
+        g_preview_showing_src = nullptr;
+    }
+    if (obs_android_vertical_is_backtrack_active()) {
+        obs_android_vertical_stop_backtrack();
+    }
     save_profile_and_service_config();
     save_bug_slots_to_disk_locked();
     fe_stop_stream_locked();
@@ -1807,7 +2170,32 @@ void obs_flutter_save_collection_merged()
     obs_data_array_t *prevSources = root ? obs_data_get_array(root, "sources") : nullptr;
     if (!root) root = obs_data_create();
 
-    obs_data_array_t *newSources = obs_save_sources();
+    // Collect global output-channel audio sources (channels 1..6) so they are saved ONLY
+    // under DesktopAudioDevice1..AuxAudioDevice4 and never duplicated inside sources[].
+    std::unordered_set<obs_source_t *> globalAudioPtrs;
+    const char *chNames[6] = {
+        "DesktopAudioDevice1", "DesktopAudioDevice2",
+        "AuxAudioDevice1", "AuxAudioDevice2", "AuxAudioDevice3", "AuxAudioDevice4"
+    };
+    for (int i = 0; i < 6; ++i) {
+        obs_source_t *src = obs_get_output_source(uint32_t(i + 1));
+        if (src) {
+            globalAudioPtrs.insert(src);
+            obs_data_t *d = obs_save_source(src);
+            if (d) {
+                obs_data_set_obj(root, chNames[i], d);
+                obs_data_release(d);
+            }
+            obs_source_release(src);
+        }
+    }
+
+    obs_data_array_t *newSources = obs_save_sources_filtered(
+        [](void *param, obs_source_t *src) -> bool {
+            auto *skip = static_cast<std::unordered_set<obs_source_t *> *>(param);
+            return skip->count(src) == 0;
+        },
+        &globalAudioPtrs);
     if (newSources) {
         // Preserve any Qt-only plugin filters (e.g. composite-blur / advanced-masks / stroke-glow-shadow)
         // that weren't loaded in Flutter's pure-libobs process.
@@ -1867,4 +2255,299 @@ void obs_flutter_save_collection_merged()
     }
     obs_data_save_json_safe(root, path.c_str(), "tmp", "bak");
     obs_data_release(root);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_flutterGetAudioLevels(JNIEnv *env, jclass)
+{
+    if (!obs_initialized()) return env->NewStringUTF("{}");
+    std::vector<std::pair<std::string, obs_source_t *>> audioSrcs;
+    obs_enum_sources(
+        [](void *param, obs_source_t *src) -> bool {
+            if ((obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO) != 0) {
+                const char *nm = obs_source_get_name(src);
+                if (nm && *nm) {
+                    auto *vec = static_cast<std::vector<std::pair<std::string, obs_source_t *>> *>(param);
+                    obs_source_t *ref = obs_source_get_ref(src);
+                    if (ref) vec->emplace_back(nm, ref);
+                }
+            }
+            return true;
+        },
+        &audioSrcs);
+
+    std::unordered_set<std::string> liveNames;
+    std::string out = "{";
+    {
+        std::lock_guard<std::mutex> lock(g_vm_mutex);
+        bool first = true;
+        for (const auto &pr : audioSrcs) {
+            liveNames.insert(pr.first);
+            auto it = g_volmeters.find(pr.first);
+            if (it == g_volmeters.end()) {
+                auto entry = std::make_unique<FlutterVolMeter>();
+                entry->vm = obs_volmeter_create(OBS_FADER_LOG);
+                if (entry->vm) {
+                    obs_volmeter_add_callback(entry->vm, fe_volmeter_cb, entry.get());
+                    obs_volmeter_attach_source(entry->vm, pr.second);
+                }
+                it = g_volmeters.emplace(pr.first, std::move(entry)).first;
+            }
+            float mL = it->second->magL.load(std::memory_order_relaxed);
+            float mR = it->second->magR.load(std::memory_order_relaxed);
+            float pL = it->second->peakL.load(std::memory_order_relaxed);
+            float pR = it->second->peakR.load(std::memory_order_relaxed);
+            if (!first) out.push_back(',');
+            first = false;
+            out.push_back('"');
+            for (unsigned char c : pr.first) {
+                if (c == '"') out += "\\\"";
+                else if (c == '\\') out += "\\\\";
+                else if (c >= 0x20) out.push_back(char(c));
+            }
+            char nums[96];
+            snprintf(nums, sizeof(nums), "\":[%.1f,%.1f,%.1f,%.1f]", mL, mR, pL, pR);
+            out += nums;
+        }
+        // Prune volmeters whose audio source no longer exists
+        for (auto it = g_volmeters.begin(); it != g_volmeters.end(); ) {
+            if (liveNames.count(it->first) == 0) {
+                if (it->second && it->second->vm) {
+                    obs_volmeter_remove_callback(it->second->vm, fe_volmeter_cb, it->second.get());
+                    obs_volmeter_detach_source(it->second->vm);
+                    obs_volmeter_destroy(it->second->vm);
+                }
+                it = g_volmeters.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto &pr : audioSrcs) obs_source_release(pr.second);
+    out.push_back('}');
+    return env->NewStringUTF(out.c_str());
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_attachFlutterStudioPreview(JNIEnv *env, jclass,
+                                                               jobject surface, jint width, jint height)
+{
+    std::lock_guard<std::mutex> lock(g_studio_disp_mutex);
+    if (!obs_initialized() || !surface || width <= 0 || height <= 0)
+        return JNI_FALSE;
+    detach_flutter_studio_preview_locked();
+    ANativeWindow *win = ANativeWindow_fromSurface(env, surface);
+    if (!win) return JNI_FALSE;
+    gs_init_data info{};
+    info.window.android_window = win;
+    info.cx = uint32_t(width);
+    info.cy = uint32_t(height);
+    info.format = GS_BGRA;
+    info.zsformat = GS_ZS_NONE;
+    obs_display_t *disp = obs_display_create(&info, 0x000000);
+    if (!disp) {
+        ANativeWindow_release(win);
+        return JNI_FALSE;
+    }
+    obs_display_add_draw_callback(disp, draw_flutter_studio_preview, nullptr);
+    g_studio_preview_window = win;
+    g_studio_preview_display = disp;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_detachFlutterStudioPreview(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_studio_disp_mutex);
+    detach_flutter_studio_preview_locked();
+}
+
+std::string obs_flutter_list_collections_json()
+{
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    std::string dirPath = obs_config_root() + "/basic/scenes";
+    ensure_dir_recursive(dirPath);
+    std::vector<std::string> names;
+    if (DIR *d = opendir(dirPath.c_str())) {
+        while (struct dirent *ent = readdir(d)) {
+            std::string fn = ent->d_name ? ent->d_name : "";
+            if (fn.size() > 5 && fn.compare(fn.size() - 5, 5, ".json") == 0) {
+                names.push_back(fn.substr(0, fn.size() - 5));
+            }
+        }
+        closedir(d);
+    }
+    std::sort(names.begin(), names.end());
+    std::string cur = g_scene_file_name;
+    if (cur.size() > 5 && cur.compare(cur.size() - 5, 5, ".json") == 0) {
+        cur.erase(cur.size() - 5);
+    }
+    if (std::find(names.begin(), names.end(), cur) == names.end() && !cur.empty()) {
+        names.insert(names.begin(), cur);
+    }
+    obs_data_t *out = obs_data_create();
+    obs_data_set_string(out, "current", cur.c_str());
+    obs_data_array_t *arr = obs_data_array_create();
+    for (const auto &n : names) {
+        obs_data_t *e = obs_data_create();
+        obs_data_set_string(e, "name", n.c_str());
+        obs_data_array_push_back(arr, e);
+        obs_data_release(e);
+    }
+    obs_data_set_array(out, "collections", arr);
+    obs_data_array_release(arr);
+    std::string json = obs_data_get_json(out);
+    obs_data_release(out);
+    return json;
+}
+
+static std::string sanitize_collection_filename(const std::string &name)
+{
+    std::string out;
+    for (unsigned char c : name) {
+        if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+            out.push_back('_');
+        } else if (c == ' ') {
+            out.push_back('_');
+        } else if (c >= 0x20) {
+            out.push_back(char(c));
+        }
+    }
+    if (out.empty()) out = "Coleccion";
+    return out;
+}
+
+static void reset_non_global_scenes_locked()
+{
+    clear_all_volmeters();
+    if (g_preview_showing_src) {
+        obs_source_dec_showing(g_preview_showing_src);
+        obs_source_release(g_preview_showing_src);
+        g_preview_showing_src = nullptr;
+    }
+    clear_bug_layer_locked();
+    obs_set_output_source(0, nullptr);
+    if (g_transition) {
+        obs_source_release(g_transition);
+        g_transition = nullptr;
+    }
+    std::unordered_set<obs_source_t *> globalAudio;
+    for (uint32_t ch = 1; ch <= 6; ++ch) {
+        if (obs_source_t *s = obs_get_output_source(ch)) {
+            globalAudio.insert(s);
+            obs_source_release(s);
+        }
+    }
+    std::vector<obs_source_t *> toRemove;
+    obs_enum_scenes(
+        [](void *p, obs_source_t *s) -> bool {
+            auto *v = static_cast<std::vector<obs_source_t *> *>(p);
+            if (obs_source_t *r = obs_source_get_ref(s)) v->push_back(r);
+            return true;
+        },
+        &toRemove);
+    auto enumCtx = std::make_pair(&toRemove, &globalAudio);
+    obs_enum_sources(
+        [](void *p, obs_source_t *s) -> bool {
+            auto *pair = static_cast<std::pair<std::vector<obs_source_t *> *, std::unordered_set<obs_source_t *> *> *>(p);
+            if (pair->second->count(s) == 0) {
+                if (obs_source_t *r = obs_source_get_ref(s)) pair->first->push_back(r);
+            }
+            return true;
+        },
+        &enumCtx);
+    for (obs_source_t *s : toRemove) {
+        obs_source_remove(s);
+        obs_source_release(s);
+    }
+}
+
+bool obs_flutter_switch_collection(const std::string &name, std::string &errOut)
+{
+    if (name.empty()) { errOut = "Nombre vacío."; return false; }
+    {
+        std::lock_guard<std::mutex> lock(g_fe_mutex);
+        if ((g_stream_out && obs_output_active(g_stream_out)) || (g_rec_out && obs_output_active(g_rec_out))) {
+            errOut = "Detené la emisión o grabación antes de cambiar de colección.";
+            return false;
+        }
+    }
+    obs_flutter_save_collection_merged();
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    std::string targetFile = name;
+    if (targetFile.size() <= 5 || targetFile.compare(targetFile.size() - 5, 5, ".json") != 0) {
+        targetFile += ".json";
+    }
+    std::string fullPath = obs_config_root() + "/basic/scenes/" + targetFile;
+    struct stat st{};
+    if (stat(fullPath.c_str(), &st) != 0) {
+        errOut = "La colección seleccionada no existe.";
+        return false;
+    }
+    reset_non_global_scenes_locked();
+    g_scene_file_name = targetFile;
+    {
+        config_t *userCfg = nullptr;
+        std::string userIni = obs_config_root() + "/user.ini";
+        if (config_open(&userCfg, userIni.c_str(), CONFIG_OPEN_ALWAYS) == CONFIG_SUCCESS && userCfg) {
+            std::string display = targetFile.substr(0, targetFile.size() - 5);
+            config_set_string(userCfg, "Basic", "SceneCollection", display.c_str());
+            config_set_string(userCfg, "Basic", "SceneCollectionFile", targetFile.c_str());
+            config_save_safe(userCfg, "tmp", nullptr);
+            config_close(userCfg);
+        }
+    }
+    load_scene_collection_from_disk();
+    restore_all_bug_slots_locked();
+    sync_studio_preview_showing_locked();
+    return true;
+}
+
+bool obs_flutter_create_collection(const std::string &name, std::string &errOut)
+{
+    if (name.empty()) { errOut = "Ingresá un nombre para la colección."; return false; }
+    {
+        std::lock_guard<std::mutex> lock(g_fe_mutex);
+        if ((g_stream_out && obs_output_active(g_stream_out)) || (g_rec_out && obs_output_active(g_rec_out))) {
+            errOut = "Detené la emisión o grabación antes de crear una colección.";
+            return false;
+        }
+    }
+    obs_flutter_save_collection_merged();
+    std::string fileBase = sanitize_collection_filename(name);
+    std::string targetFile = fileBase + ".json";
+    std::string dirPath = obs_config_root() + "/basic/scenes";
+    ensure_dir_recursive(dirPath);
+    std::string fullPath = dirPath + "/" + targetFile;
+    struct stat st{};
+    if (stat(fullPath.c_str(), &st) == 0) {
+        errOut = "Ya existe una colección con ese nombre.";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_fe_mutex);
+        reset_non_global_scenes_locked();
+        g_scene_file_name = targetFile;
+        {
+            config_t *userCfg = nullptr;
+            std::string userIni = obs_config_root() + "/user.ini";
+            if (config_open(&userCfg, userIni.c_str(), CONFIG_OPEN_ALWAYS) == CONFIG_SUCCESS && userCfg) {
+                config_set_string(userCfg, "Basic", "SceneCollection", name.c_str());
+                config_set_string(userCfg, "Basic", "SceneCollectionFile", targetFile.c_str());
+                config_save_safe(userCfg, "tmp", nullptr);
+                config_close(userCfg);
+            }
+        }
+        load_scene_collection_from_disk();
+        restore_all_bug_slots_locked();
+        sync_studio_preview_showing_locked();
+    }
+    obs_flutter_save_collection_merged();
+    return true;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_flutterGetCollections(JNIEnv *env, jclass)
+{
+    return env->NewStringUTF(obs_flutter_list_collections_json().c_str());
 }

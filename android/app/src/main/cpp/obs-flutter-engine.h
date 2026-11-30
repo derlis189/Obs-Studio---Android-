@@ -11,3 +11,6 @@ void obs_flutter_save_collection_merged();
 void obs_flutter_notify_scene_renamed(const std::string &oldName, const std::string &newName);
 void obs_flutter_stop_main_stream_if_active();
 bool obs_flutter_is_main_stream_active();
+std::string obs_flutter_list_collections_json();
+bool obs_flutter_switch_collection(const std::string &name, std::string &errOut);
+bool obs_flutter_create_collection(const std::string &name, std::string &errOut);

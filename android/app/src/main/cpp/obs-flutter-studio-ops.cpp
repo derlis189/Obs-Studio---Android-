@@ -684,6 +684,199 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
             }
             obs_source_release(scSrc);
         }
+    } else if (act == "set_source_locked") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        bool locked = req.value("locked", false);
+        std::string targetScene = obs_flutter_target_scene();
+        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            if (it) {
+                obs_sceneitem_set_locked(it, locked);
+                obs_flutter_save_collection_merged();
+                ok = true;
+            }
+            obs_source_release(scSrc);
+        }
+    } else if (act == "transform_delta") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        float dx = float(req.value("dx", 0.0));
+        float dy = float(req.value("dy", 0.0));
+        float scaleFactor = float(req.value("scaleFactor", 1.0));
+        bool shouldSave = req.value("save", false);
+        std::string targetScene = obs_flutter_target_scene();
+        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            if (it && !obs_sceneitem_locked(it)) {
+                obs_transform_info tf{};
+                obs_sceneitem_get_info2(it, &tf);
+                tf.pos.x += dx;
+                tf.pos.y += dy;
+                if (std::fabs(scaleFactor - 1.0f) > 0.0005f) {
+                    float sf = std::clamp(scaleFactor, 0.25f, 4.0f);
+                    if (tf.bounds_type != OBS_BOUNDS_NONE && tf.bounds.x > 0.0f && tf.bounds.y > 0.0f) {
+                        float oldW = tf.bounds.x;
+                        float oldH = tf.bounds.y;
+                        float newW = std::clamp(oldW * sf, 24.0f, 7680.0f);
+                        float newH = std::clamp(oldH * sf, 24.0f, 4320.0f);
+                        if (tf.alignment & OBS_ALIGN_LEFT) tf.pos.x -= (newW - oldW) * 0.5f;
+                        else if (tf.alignment & OBS_ALIGN_RIGHT) tf.pos.x += (newW - oldW) * 0.5f;
+                        if (tf.alignment & OBS_ALIGN_TOP) tf.pos.y -= (newH - oldH) * 0.5f;
+                        else if (tf.alignment & OBS_ALIGN_BOTTOM) tf.pos.y += (newH - oldH) * 0.5f;
+                        tf.bounds.x = newW;
+                        tf.bounds.y = newH;
+                    } else {
+                        obs_source_t *src = obs_sceneitem_get_source(it);
+                        obs_sceneitem_crop crop{};
+                        obs_sceneitem_get_crop(it, &crop);
+                        uint32_t sw = src ? obs_source_get_width(src) : 0;
+                        uint32_t sh = src ? obs_source_get_height(src) : 0;
+                        float effW = float(sw > uint32_t(crop.left + crop.right) ? (sw - crop.left - crop.right) : sw);
+                        float effH = float(sh > uint32_t(crop.top + crop.bottom) ? (sh - crop.top - crop.bottom) : sh);
+                        float oldW = std::fabs(tf.scale.x) * (effW > 0.0f ? effW : 320.0f);
+                        float oldH = std::fabs(tf.scale.y) * (effH > 0.0f ? effH : 180.0f);
+                        float sxSign = tf.scale.x < 0.0f ? -1.0f : 1.0f;
+                        float sySign = tf.scale.y < 0.0f ? -1.0f : 1.0f;
+                        tf.scale.x = sxSign * std::clamp(std::fabs(tf.scale.x) * sf, 0.05f, 20.0f);
+                        tf.scale.y = sySign * std::clamp(std::fabs(tf.scale.y) * sf, 0.05f, 20.0f);
+                        float newW = std::fabs(tf.scale.x) * (effW > 0.0f ? effW : 320.0f);
+                        float newH = std::fabs(tf.scale.y) * (effH > 0.0f ? effH : 180.0f);
+                        if (tf.alignment & OBS_ALIGN_LEFT) tf.pos.x -= (newW - oldW) * 0.5f;
+                        else if (tf.alignment & OBS_ALIGN_RIGHT) tf.pos.x += (newW - oldW) * 0.5f;
+                        if (tf.alignment & OBS_ALIGN_TOP) tf.pos.y -= (newH - oldH) * 0.5f;
+                        else if (tf.alignment & OBS_ALIGN_BOTTOM) tf.pos.y += (newH - oldH) * 0.5f;
+                    }
+                }
+                obs_sceneitem_set_info2(it, &tf);
+                if (shouldSave) obs_flutter_save_collection_merged();
+                ok = true;
+            }
+            obs_source_release(scSrc);
+        }
+    } else if (act == "transform_set") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        bool shouldSave = req.value("save", true);
+        std::string targetScene = obs_flutter_target_scene();
+        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            if (it && !obs_sceneitem_locked(it)) {
+                obs_transform_info tf{};
+                obs_sceneitem_get_info2(it, &tf);
+                if (req.contains("posX")) tf.pos.x = float(req.value("posX", double(tf.pos.x)));
+                if (req.contains("posY")) tf.pos.y = float(req.value("posY", double(tf.pos.y)));
+                if (req.contains("scaleX")) tf.scale.x = float(req.value("scaleX", double(tf.scale.x)));
+                if (req.contains("scaleY")) tf.scale.y = float(req.value("scaleY", double(tf.scale.y)));
+                if (req.contains("rot")) tf.rot = float(req.value("rot", double(tf.rot)));
+                if (req.contains("boundsW") && req.contains("boundsH") && tf.bounds_type != OBS_BOUNDS_NONE) {
+                    tf.bounds.x = std::clamp(float(req.value("boundsW", double(tf.bounds.x))), 16.0f, 7680.0f);
+                    tf.bounds.y = std::clamp(float(req.value("boundsH", double(tf.bounds.y))), 16.0f, 4320.0f);
+                }
+                obs_sceneitem_set_info2(it, &tf);
+                if (req.contains("cropLeft") || req.contains("cropTop") ||
+                    req.contains("cropRight") || req.contains("cropBottom")) {
+                    obs_sceneitem_crop crop{};
+                    obs_sceneitem_get_crop(it, &crop);
+                    if (req.contains("cropLeft")) crop.left = std::max(0, req.value("cropLeft", crop.left));
+                    if (req.contains("cropTop")) crop.top = std::max(0, req.value("cropTop", crop.top));
+                    if (req.contains("cropRight")) crop.right = std::max(0, req.value("cropRight", crop.right));
+                    if (req.contains("cropBottom")) crop.bottom = std::max(0, req.value("cropBottom", crop.bottom));
+                    obs_sceneitem_set_crop(it, &crop);
+                }
+                if (shouldSave) obs_flutter_save_collection_merged();
+                ok = true;
+            }
+            obs_source_release(scSrc);
+        }
+    } else if (act == "transform_preset") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        std::string preset = req.value("preset", "");
+        std::string targetScene = obs_flutter_target_scene();
+        obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_video_info ovi{};
+            if (it && !obs_sceneitem_locked(it) && obs_get_video_info(&ovi)) {
+                obs_transform_info tf{};
+                obs_sceneitem_get_info2(it, &tf);
+                obs_source_t *src = obs_sceneitem_get_source(it);
+                obs_sceneitem_crop crop{};
+                obs_sceneitem_get_crop(it, &crop);
+                uint32_t sw = src ? obs_source_get_width(src) : 0;
+                uint32_t sh = src ? obs_source_get_height(src) : 0;
+                float effW = float(sw > uint32_t(crop.left + crop.right) ? (sw - crop.left - crop.right) : sw);
+                float effH = float(sh > uint32_t(crop.top + crop.bottom) ? (sh - crop.top - crop.bottom) : sh);
+                if (preset == "fit" || preset == "stretch") {
+                    vec2_set(&tf.pos, 0.0f, 0.0f);
+                    vec2_set(&tf.scale, 1.0f, 1.0f);
+                    vec2_set(&tf.bounds, float(ovi.base_width), float(ovi.base_height));
+                    tf.rot = 0.0f;
+                    tf.alignment = OBS_ALIGN_TOP | OBS_ALIGN_LEFT;
+                    tf.bounds_alignment = OBS_ALIGN_CENTER;
+                    tf.bounds_type = (preset == "stretch") ? OBS_BOUNDS_STRETCH : OBS_BOUNDS_SCALE_INNER;
+                } else if (preset == "center") {
+                    float curW = (tf.bounds_type != OBS_BOUNDS_NONE && tf.bounds.x > 0.0f)
+                        ? tf.bounds.x : std::fabs(tf.scale.x) * (effW > 0.0f ? effW : 320.0f);
+                    float curH = (tf.bounds_type != OBS_BOUNDS_NONE && tf.bounds.y > 0.0f)
+                        ? tf.bounds.y : std::fabs(tf.scale.y) * (effH > 0.0f ? effH : 180.0f);
+                    float left = (float(ovi.base_width) - curW) * 0.5f;
+                    float top = (float(ovi.base_height) - curH) * 0.5f;
+                    tf.pos.x = (tf.alignment & OBS_ALIGN_RIGHT) ? (left + curW)
+                             : (tf.alignment & OBS_ALIGN_LEFT) ? left : (left + curW * 0.5f);
+                    tf.pos.y = (tf.alignment & OBS_ALIGN_BOTTOM) ? (top + curH)
+                             : (tf.alignment & OBS_ALIGN_TOP) ? top : (top + curH * 0.5f);
+                } else if (preset == "flip_h" || preset == "flip_v") {
+                    // Bounds modes ignore negative scale; convert cleanly to scale mode first if needed
+                    if (tf.bounds_type != OBS_BOUNDS_NONE && effW > 0.0f && effH > 0.0f) {
+                        float sx = tf.bounds.x / effW;
+                        float sy = tf.bounds.y / effH;
+                        if (tf.bounds_type == OBS_BOUNDS_SCALE_INNER) {
+                            float u = std::min(sx, sy);
+                            sx = u; sy = u;
+                        }
+                        float visW = sx * effW;
+                        float visH = sy * effH;
+                        float cx = tf.pos.x + ((tf.alignment & OBS_ALIGN_LEFT) ? tf.bounds.x * 0.5f : ((tf.alignment & OBS_ALIGN_RIGHT) ? -tf.bounds.x * 0.5f : 0.0f));
+                        float cy = tf.pos.y + ((tf.alignment & OBS_ALIGN_TOP) ? tf.bounds.y * 0.5f : ((tf.alignment & OBS_ALIGN_BOTTOM) ? -tf.bounds.y * 0.5f : 0.0f));
+                        tf.bounds_type = OBS_BOUNDS_NONE;
+                        tf.alignment = OBS_ALIGN_CENTER;
+                        tf.pos.x = cx;
+                        tf.pos.y = cy;
+                        tf.scale.x = sx;
+                        tf.scale.y = sy;
+                        (void)visW; (void)visH;
+                    }
+                    if (preset == "flip_h") tf.scale.x = -tf.scale.x;
+                    else tf.scale.y = -tf.scale.y;
+                } else if (preset == "rot90") {
+                    tf.rot = std::fmod(tf.rot + 90.0f, 360.0f);
+                } else if (preset == "reset") {
+                    vec2_set(&tf.pos, 0.0f, 0.0f);
+                    vec2_set(&tf.scale, 1.0f, 1.0f);
+                    vec2_set(&tf.bounds, 0.0f, 0.0f);
+                    tf.rot = 0.0f;
+                    tf.alignment = OBS_ALIGN_TOP | OBS_ALIGN_LEFT;
+                    tf.bounds_type = OBS_BOUNDS_NONE;
+                    obs_sceneitem_crop zeroCrop{};
+                    obs_sceneitem_set_crop(it, &zeroCrop);
+                }
+                obs_sceneitem_set_info2(it, &tf);
+                obs_flutter_save_collection_merged();
+                ok = true;
+            }
+            obs_source_release(scSrc);
+        }
+    } else if (act == "switch_collection") {
+        std::string nm = req.value("name", "");
+        ok = obs_flutter_switch_collection(nm, err);
+    } else if (act == "create_collection") {
+        std::string nm = req.value("name", "");
+        ok = obs_flutter_create_collection(nm, err);
     }
 
     json resp = {{"ok", ok}};

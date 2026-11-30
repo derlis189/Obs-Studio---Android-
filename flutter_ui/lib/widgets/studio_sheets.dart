@@ -5,6 +5,36 @@ import '../theme/obs_theme.dart';
 
 typedef SnackCallback = void Function(String msg, {bool isError});
 
+Widget _keyboardSafeSheetFrame(
+  BuildContext ctx, {
+  required double maxFraction,
+  required Widget child,
+}) {
+  final mq = MediaQuery.of(ctx);
+  final kb = mq.viewInsets.bottom;
+  final double maxH = (mq.size.height - kb - mq.viewPadding.top - 12)
+      .clamp(80.0, mq.size.height * maxFraction);
+  return Padding(
+    padding: EdgeInsets.only(bottom: kb),
+    child: SafeArea(
+      top: false,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxH),
+        child: child,
+      ),
+    ),
+  );
+}
+
+void _disposeAfterRoute(Iterable<ChangeNotifier> list) {
+  final copy = list.toList(growable: false);
+  Future<void>.delayed(const Duration(milliseconds: 600), () {
+    for (final c in copy) {
+      c.dispose();
+    }
+  });
+}
+
 class _PlatformQuickPreset {
   final String id;
   final String label;
@@ -69,16 +99,12 @@ Future<void> showMultistreamGoLiveSheet({
               ms.targets.any((t) => t.active) ||
               ms.vertical.active;
 
-          return SafeArea(
-            child: Padding(
-              padding: EdgeInsets.fromLTRB(
-                14,
-                12,
-                14,
-                MediaQuery.of(ctx).viewInsets.bottom + 14,
-              ),
-              child: SingleChildScrollView(
-                child: Column(
+          return _keyboardSafeSheetFrame(
+            ctx,
+            maxFraction: 0.88,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+              child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -345,7 +371,6 @@ Future<void> showMultistreamGoLiveSheet({
                   ],
                 ),
               ),
-            ),
           );
         },
       );
@@ -476,12 +501,13 @@ Future<void> _showEditMainStreamDialog({
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setD) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         title: const Text('Emisión principal', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
               Wrap(
                 spacing: 5,
                 runSpacing: 5,
@@ -516,7 +542,6 @@ Future<void> _showEditMainStreamDialog({
                 ),
               ),
             ],
-          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
@@ -534,8 +559,7 @@ Future<void> _showEditMainStreamDialog({
       ),
     ),
   );
-  srvCtrl.dispose();
-  keyCtrl.dispose();
+  _disposeAfterRoute([srvCtrl, keyCtrl]);
 }
 
 Future<void> _showEditTargetDialog({
@@ -555,15 +579,16 @@ Future<void> _showEditTargetDialog({
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setD) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         title: Text(
           existing == null ? 'Agregar destino Multistream' : 'Editar destino',
           style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
         ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
               Wrap(
                 spacing: 5,
                 runSpacing: 5,
@@ -612,7 +637,6 @@ Future<void> _showEditTargetDialog({
                 onChanged: (v) => setD(() => vertical = v),
               ),
             ],
-          ),
         ),
         actions: [
           if (existing != null)
@@ -643,9 +667,7 @@ Future<void> _showEditTargetDialog({
       ),
     ),
   );
-  nameCtrl.dispose();
-  srvCtrl.dispose();
-  keyCtrl.dispose();
+  _disposeAfterRoute([nameCtrl, srvCtrl, keyCtrl]);
 }
 
 Future<void> _showEditVerticalDialog({
@@ -664,12 +686,13 @@ Future<void> _showEditVerticalDialog({
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setD) => AlertDialog(
+        scrollable: true,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         title: const Text('Salida Vertical 9:16', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
               TextField(controller: srvCtrl, decoration: const InputDecoration(labelText: 'Servidor RTMP / RTMPS')),
               const SizedBox(height: 8),
               TextField(
@@ -702,7 +725,6 @@ Future<void> _showEditVerticalDialog({
                 onChanged: (v) => setD(() => bitrate = v),
               ),
             ],
-          ),
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
@@ -723,8 +745,7 @@ Future<void> _showEditVerticalDialog({
       ),
     ),
   );
-  srvCtrl.dispose();
-  keyCtrl.dispose();
+  _disposeAfterRoute([srvCtrl, keyCtrl]);
 }
 
 // ============================================================================
@@ -758,95 +779,128 @@ Future<String?> showAddSourceSheet({
             return s.name.toLowerCase().contains(q) || s.id.toLowerCase().contains(q);
           }).toList();
 
-          return SafeArea(
-            child: SizedBox(
-              height: MediaQuery.of(ctx).size.height * 0.72,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          Widget buildSourceTile(ObsTypeEntry item) {
+            return InkWell(
+              borderRadius: BorderRadius.circular(4),
+              onTap: () async {
+                final res = await bridge.sceneSourceAction({
+                  'action': 'add_source',
+                  'typeId': item.id,
+                  'name': item.name,
+                });
+                if (res['ok'] == true && res['name'] is String) {
+                  createdName = res['name'] as String;
+                  if (ctx.mounted) Navigator.pop(ctx);
+                }
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                decoration: BoxDecoration(
+                  color: palette.bgButton,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: palette.borderStrong),
+                ),
+                child: Row(
                   children: [
-                    Row(
-                      children: [
-                        Icon(Icons.add_box_rounded, color: palette.primaryLight, size: 20),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Agregar fuente a la escena',
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: palette.text),
-                        ),
-                        const Spacer(),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => Navigator.pop(ctx),
-                          icon: Icon(Icons.close_rounded, color: palette.textMuted),
-                        ),
-                      ],
+                    Icon(
+                      item.video
+                          ? (item.audio ? Icons.videocam_rounded : Icons.image_rounded)
+                          : Icons.mic_rounded,
+                      size: 18,
+                      color: palette.primaryLight,
                     ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      decoration: const InputDecoration(
-                        hintText: 'Buscar fuente (Cámara, Imagen, Video, Navegador...)',
-                        prefixIcon: Icon(Icons.search_rounded, size: 18),
-                      ),
-                      onChanged: (v) => setSheet(() => filterText = v),
-                    ),
-                    const SizedBox(height: 8),
+                    const SizedBox(width: 10),
                     Expanded(
-                      child: ListView.separated(
-                        itemCount: filtered.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 4),
-                        itemBuilder: (_, i) {
-                          final item = filtered[i];
-                          return InkWell(
-                            borderRadius: BorderRadius.circular(4),
-                            onTap: () async {
-                              final res = await bridge.sceneSourceAction({
-                                'action': 'add_source',
-                                'typeId': item.id,
-                                'name': item.name,
-                              });
-                              if (res['ok'] == true && res['name'] is String) {
-                                createdName = res['name'] as String;
-                                if (ctx.mounted) Navigator.pop(ctx);
-                              }
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                              decoration: BoxDecoration(
-                                color: palette.bgButton,
-                                borderRadius: BorderRadius.circular(4),
-                                border: Border.all(color: palette.borderStrong),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    item.video
-                                        ? (item.audio ? Icons.videocam_rounded : Icons.image_rounded)
-                                        : Icons.mic_rounded,
-                                    size: 18,
-                                    color: palette.primaryLight,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      item.name,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w600,
-                                        color: palette.text,
-                                      ),
-                                    ),
-                                  ),
-                                  Icon(Icons.add_rounded, size: 18, color: palette.textMuted),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
+                      child: Text(
+                        item.name,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: palette.text,
+                        ),
                       ),
                     ),
+                    Icon(Icons.add_rounded, size: 18, color: palette.textMuted),
                   ],
                 ),
+              ),
+            );
+          }
+
+          final header = Row(
+            children: [
+              Icon(Icons.add_box_rounded, color: palette.primaryLight, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Agregar fuente a la escena',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: palette.text),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: () => Navigator.pop(ctx),
+                icon: Icon(Icons.close_rounded, color: palette.textMuted),
+              ),
+            ],
+          );
+
+          final searchField = TextField(
+            decoration: const InputDecoration(
+              hintText: 'Buscar fuente (Cámara, Imagen, Video, Navegador...)',
+              prefixIcon: Icon(Icons.search_rounded, size: 18),
+            ),
+            onChanged: (v) => setSheet(() => filterText = v),
+          );
+
+          return _keyboardSafeSheetFrame(
+            ctx,
+            maxFraction: 0.78,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+              child: LayoutBuilder(
+                builder: (_, box) {
+                  if (box.maxHeight < 210) {
+                    return CustomScrollView(
+                      slivers: [
+                        SliverToBoxAdapter(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              header,
+                              const SizedBox(height: 6),
+                              searchField,
+                              const SizedBox(height: 8),
+                            ],
+                          ),
+                        ),
+                        SliverList.separated(
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 4),
+                          itemBuilder: (_, i) => buildSourceTile(filtered[i]),
+                        ),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      header,
+                      const SizedBox(height: 8),
+                      searchField,
+                      const SizedBox(height: 8),
+                      Expanded(
+                        child: ListView.separated(
+                          itemCount: filtered.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 4),
+                          itemBuilder: (_, i) => buildSourceTile(filtered[i]),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           );
@@ -915,292 +969,335 @@ Future<void> showDynamicPropertiesSheet({
             }
           }
 
-          return SafeArea(
-            child: SizedBox(
-              height: MediaQuery.of(ctx).size.height * 0.78,
-              child: Padding(
-                padding: EdgeInsets.fromLTRB(
-                  14,
-                  12,
-                  14,
-                  MediaQuery.of(ctx).viewInsets.bottom + 12,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.tune_rounded, color: palette.primaryLight, size: 19),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            filterName.isEmpty
-                                ? 'Propiedades · $sourceName'
-                                : 'Filtro · $filterName',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: palette.text),
+          Widget buildPropRow(int i) {
+            final p = props[i];
+            final name = p['name'] as String? ?? '';
+            final label = p['label'] as String? ?? name;
+            final type = p['type'] as String? ?? '';
+            final enabled = (p['enabled'] as bool?) ?? true;
+
+            if (type == 'bool') {
+              final v = (localVals[name] as bool?) ?? false;
+              return SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(label, style: TextStyle(fontSize: 13, color: palette.text)),
+                value: v,
+                onChanged: enabled
+                    ? (nv) {
+                        setSheet(() => localVals[name] = nv);
+                        pushPatch({name: nv});
+                      }
+                    : null,
+              );
+            }
+
+            if (type == 'int' || type == 'float') {
+              final isInt = type == 'int';
+              final min = (p['min'] as num?)?.toDouble() ?? 0.0;
+              final max = (p['max'] as num?)?.toDouble() ?? 100.0;
+              final suffix = (p['suffix'] as String?) ?? '';
+              final cur = ((localVals[name] as num?)?.toDouble() ?? min).clamp(min, max);
+              final displayVal = isInt ? '${cur.round()}$suffix' : '${cur.toStringAsFixed(2)}$suffix';
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(label, style: TextStyle(fontSize: 12.5, color: palette.text)),
+                      ),
+                      Text(
+                        displayVal,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: palette.primaryLight,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (max > min)
+                    Slider(
+                      value: cur,
+                      min: min,
+                      max: max,
+                      onChanged: enabled
+                          ? (nv) => setSheet(() => localVals[name] = isInt ? nv.round() : nv)
+                          : null,
+                      onChangeEnd: enabled
+                          ? (nv) => pushPatch({name: isInt ? nv.round() : nv})
+                          : null,
+                    ),
+                ],
+              );
+            }
+
+            if (type == 'text') {
+              final ctrl = textCtrls[name] ?? TextEditingController();
+              final isPass = (p['password'] as bool?) ?? false;
+              final isMulti = (p['multiline'] as bool?) ?? false;
+              return TextField(
+                controller: ctrl,
+                enabled: enabled,
+                obscureText: isPass,
+                maxLines: isMulti ? 3 : 1,
+                decoration: InputDecoration(labelText: label),
+                onSubmitted: (v) => pushPatch({name: v}),
+                onTapOutside: (_) => pushPatch({name: ctrl.text}),
+              );
+            }
+
+            if (type == 'path') {
+              final ctrl = textCtrls[name] ?? TextEditingController();
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: TextStyle(fontSize: 12, color: palette.textMuted)),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: ctrl,
+                          enabled: enabled,
+                          style: const TextStyle(fontSize: 12),
+                          onSubmitted: (v) => pushPatch({name: v}),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      OutlinedButton.icon(
+                        onPressed: enabled
+                            ? () async {
+                                final picked = await bridge.pickBugMedia();
+                                if (picked != null) {
+                                  ctrl.text = picked.path;
+                                  await pushPatch({name: picked.path});
+                                }
+                              }
+                            : null,
+                        icon: const Icon(Icons.folder_open_rounded, size: 16),
+                        label: const Text('Elegir', style: TextStyle(fontSize: 11.5)),
+                      ),
+                    ],
+                  ),
+                ],
+              );
+            }
+
+            if (type == 'list') {
+              final opts = ((p['options'] as List?) ?? const [])
+                  .whereType<Map<String, dynamic>>()
+                  .toList();
+              final curVal = localVals[name];
+              final hasMatch = opts.any((o) => o['value'] == curVal);
+              return DropdownButtonFormField<dynamic>(
+                initialValue: hasMatch ? curVal : (opts.isNotEmpty ? opts.first['value'] : null),
+                isExpanded: true,
+                decoration: InputDecoration(labelText: label),
+                dropdownColor: palette.bgBase,
+                items: opts
+                    .map(
+                      (o) => DropdownMenuItem<dynamic>(
+                        value: o['value'],
+                        child: Text(
+                          '${o['label'] ?? o['value']}',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12.5, color: palette.text),
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: enabled
+                    ? (nv) {
+                        if (nv == null) return;
+                        setSheet(() => localVals[name] = nv);
+                        pushPatch({name: nv});
+                      }
+                    : null,
+              );
+            }
+
+            if (type == 'color') {
+              final int curAbgr = (localVals[name] as num?)?.toInt() ?? 0xFFFFFFFF;
+              const swatches = <int>[
+                0xFFFFFFFF, 0xFF000000, 0xFF00FF00, 0xFFFF0000,
+                0xFF0000FF, 0xFF00FFFF, 0xFFFF00FF, 0xFFFFFF00,
+              ];
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: TextStyle(fontSize: 12.5, color: palette.text)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: swatches.map((abgr) {
+                      final r = abgr & 0xFF;
+                      final g = (abgr >> 8) & 0xFF;
+                      final b = (abgr >> 16) & 0xFF;
+                      final selected = (curAbgr & 0x00FFFFFF) == (abgr & 0x00FFFFFF);
+                      return InkWell(
+                        onTap: enabled
+                            ? () {
+                                setSheet(() => localVals[name] = abgr);
+                                pushPatch({name: abgr});
+                              }
+                            : null,
+                        child: Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: Color.fromARGB(255, r, g, b),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: selected ? palette.primaryLight : palette.borderStrong,
+                              width: selected ? 2.5 : 1,
+                            ),
                           ),
                         ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => Navigator.pop(ctx),
-                          icon: Icon(Icons.close_rounded, color: palette.textMuted),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              );
+            }
+
+            if (type == 'button') {
+              return SizedBox(
+                width: double.infinity,
+                child: OutlinedButton(
+                  onPressed: enabled
+                      ? () async {
+                          final refreshed = await bridge.clickPropertyButton(
+                            sourceName,
+                            name,
+                            filterName: filterName,
+                          );
+                          if (refreshed != null && ctx.mounted) {
+                            props = refreshed;
+                            syncControllers(props);
+                            setSheet(() {});
+                          }
+                        }
+                      : null,
+                  child: Text(label, style: const TextStyle(fontSize: 12.5)),
+                ),
+              );
+            }
+
+            return Text(label, style: TextStyle(fontSize: 11.5, color: palette.textMuted));
+          }
+
+          final header = Row(
+            children: [
+              Icon(Icons.tune_rounded, color: palette.primaryLight, size: 19),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  filterName.isEmpty
+                      ? 'Propiedades · $sourceName'
+                      : 'Filtro · $filterName',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: palette.text),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: () => Navigator.pop(ctx),
+                icon: Icon(Icons.close_rounded, color: palette.textMuted),
+              ),
+            ],
+          );
+
+          final doneBtn = SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: () async {
+                final patch = <String, dynamic>{};
+                for (final e in textCtrls.entries) {
+                  patch[e.key] = e.value.text;
+                }
+                if (patch.isNotEmpty) {
+                  await bridge.updateProperties(sourceName, patch, filterName: filterName);
+                }
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Listo'),
+            ),
+          );
+
+          return _keyboardSafeSheetFrame(
+            ctx,
+            maxFraction: 0.82,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+              child: LayoutBuilder(
+                builder: (_, box) {
+                  if (box.maxHeight < 220) {
+                    return CustomScrollView(
+                      slivers: [
+                        SliverToBoxAdapter(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              header,
+                              const Divider(height: 12),
+                            ],
+                          ),
+                        ),
+                        if (props.isEmpty)
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              child: Center(
+                                child: Text(
+                                  'Esta fuente/filtro no tiene propiedades editables.',
+                                  style: TextStyle(color: palette.textMuted, fontSize: 12.5),
+                                ),
+                              ),
+                            ),
+                          )
+                        else
+                          SliverList.separated(
+                            itemCount: props.length,
+                            separatorBuilder: (_, _) => const SizedBox(height: 10),
+                            itemBuilder: (_, i) => buildPropRow(i),
+                          ),
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: doneBtn,
+                          ),
                         ),
                       ],
-                    ),
-                    const Divider(height: 14),
-                    Expanded(
-                      child: props.isEmpty
-                          ? Center(
-                              child: Text(
-                                'Esta fuente/filtro no tiene propiedades editables.',
-                                style: TextStyle(color: palette.textMuted, fontSize: 12.5),
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      header,
+                      const Divider(height: 14),
+                      Expanded(
+                        child: props.isEmpty
+                            ? Center(
+                                child: Text(
+                                  'Esta fuente/filtro no tiene propiedades editables.',
+                                  style: TextStyle(color: palette.textMuted, fontSize: 12.5),
+                                ),
+                              )
+                            : ListView.separated(
+                                itemCount: props.length,
+                                separatorBuilder: (_, _) => const SizedBox(height: 10),
+                                itemBuilder: (_, i) => buildPropRow(i),
                               ),
-                            )
-                          : ListView.separated(
-                              itemCount: props.length,
-                              separatorBuilder: (_, _) => const SizedBox(height: 10),
-                              itemBuilder: (_, i) {
-                                final p = props[i];
-                                final name = p['name'] as String? ?? '';
-                                final label = p['label'] as String? ?? name;
-                                final type = p['type'] as String? ?? '';
-                                final enabled = (p['enabled'] as bool?) ?? true;
-
-                                if (type == 'bool') {
-                                  final v = (localVals[name] as bool?) ?? false;
-                                  return SwitchListTile(
-                                    dense: true,
-                                    contentPadding: EdgeInsets.zero,
-                                    title: Text(label, style: TextStyle(fontSize: 13, color: palette.text)),
-                                    value: v,
-                                    onChanged: enabled
-                                        ? (nv) {
-                                            setSheet(() => localVals[name] = nv);
-                                            pushPatch({name: nv});
-                                          }
-                                        : null,
-                                  );
-                                }
-
-                                if (type == 'int' || type == 'float') {
-                                  final isInt = type == 'int';
-                                  final min = (p['min'] as num?)?.toDouble() ?? 0.0;
-                                  final max = (p['max'] as num?)?.toDouble() ?? 100.0;
-                                  final suffix = (p['suffix'] as String?) ?? '';
-                                  final cur = ((localVals[name] as num?)?.toDouble() ?? min).clamp(min, max);
-                                  final displayVal = isInt ? '${cur.round()}$suffix' : '${cur.toStringAsFixed(2)}$suffix';
-                                  return Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(label, style: TextStyle(fontSize: 12.5, color: palette.text)),
-                                          ),
-                                          Text(
-                                            displayVal,
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w700,
-                                              color: palette.primaryLight,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      if (max > min)
-                                        Slider(
-                                          value: cur,
-                                          min: min,
-                                          max: max,
-                                          onChanged: enabled
-                                              ? (nv) => setSheet(() => localVals[name] = isInt ? nv.round() : nv)
-                                              : null,
-                                          onChangeEnd: enabled
-                                              ? (nv) => pushPatch({name: isInt ? nv.round() : nv})
-                                              : null,
-                                        ),
-                                    ],
-                                  );
-                                }
-
-                                if (type == 'text') {
-                                  final ctrl = textCtrls[name] ?? TextEditingController();
-                                  final isPass = (p['password'] as bool?) ?? false;
-                                  final isMulti = (p['multiline'] as bool?) ?? false;
-                                  return TextField(
-                                    controller: ctrl,
-                                    enabled: enabled,
-                                    obscureText: isPass,
-                                    maxLines: isMulti ? 3 : 1,
-                                    decoration: InputDecoration(labelText: label),
-                                    onSubmitted: (v) => pushPatch({name: v}),
-                                    onTapOutside: (_) => pushPatch({name: ctrl.text}),
-                                  );
-                                }
-
-                                if (type == 'path') {
-                                  final ctrl = textCtrls[name] ?? TextEditingController();
-                                  return Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(label, style: TextStyle(fontSize: 12, color: palette.textMuted)),
-                                      const SizedBox(height: 4),
-                                      Row(
-                                        children: [
-                                          Expanded(
-                                            child: TextField(
-                                              controller: ctrl,
-                                              enabled: enabled,
-                                              style: const TextStyle(fontSize: 12),
-                                              onSubmitted: (v) => pushPatch({name: v}),
-                                            ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          OutlinedButton.icon(
-                                            onPressed: enabled
-                                                ? () async {
-                                                    final picked = await bridge.pickBugMedia();
-                                                    if (picked != null) {
-                                                      ctrl.text = picked.path;
-                                                      await pushPatch({name: picked.path});
-                                                    }
-                                                  }
-                                                : null,
-                                            icon: const Icon(Icons.folder_open_rounded, size: 16),
-                                            label: const Text('Elegir', style: TextStyle(fontSize: 11.5)),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  );
-                                }
-
-                                if (type == 'list') {
-                                  final opts = ((p['options'] as List?) ?? const [])
-                                      .whereType<Map<String, dynamic>>()
-                                      .toList();
-                                  final curVal = localVals[name];
-                                  final hasMatch = opts.any((o) => o['value'] == curVal);
-                                  return DropdownButtonFormField<dynamic>(
-                                    initialValue: hasMatch ? curVal : (opts.isNotEmpty ? opts.first['value'] : null),
-                                    isExpanded: true,
-                                    decoration: InputDecoration(labelText: label),
-                                    dropdownColor: palette.bgBase,
-                                    items: opts
-                                        .map(
-                                          (o) => DropdownMenuItem<dynamic>(
-                                            value: o['value'],
-                                            child: Text(
-                                              '${o['label'] ?? o['value']}',
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(fontSize: 12.5, color: palette.text),
-                                            ),
-                                          ),
-                                        )
-                                        .toList(),
-                                    onChanged: enabled
-                                        ? (nv) {
-                                            if (nv == null) return;
-                                            setSheet(() => localVals[name] = nv);
-                                            pushPatch({name: nv});
-                                          }
-                                        : null,
-                                  );
-                                }
-
-                                if (type == 'color') {
-                                  final int curAbgr = (localVals[name] as num?)?.toInt() ?? 0xFFFFFFFF;
-                                  const swatches = <int>[
-                                    0xFFFFFFFF, 0xFF000000, 0xFF00FF00, 0xFFFF0000,
-                                    0xFF0000FF, 0xFF00FFFF, 0xFFFF00FF, 0xFFFFFF00,
-                                  ];
-                                  return Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(label, style: TextStyle(fontSize: 12.5, color: palette.text)),
-                                      const SizedBox(height: 6),
-                                      Wrap(
-                                        spacing: 8,
-                                        runSpacing: 8,
-                                        children: swatches.map((abgr) {
-                                          final r = abgr & 0xFF;
-                                          final g = (abgr >> 8) & 0xFF;
-                                          final b = (abgr >> 16) & 0xFF;
-                                          final selected = (curAbgr & 0x00FFFFFF) == (abgr & 0x00FFFFFF);
-                                          return InkWell(
-                                            onTap: enabled
-                                                ? () {
-                                                    setSheet(() => localVals[name] = abgr);
-                                                    pushPatch({name: abgr});
-                                                  }
-                                                : null,
-                                            child: Container(
-                                              width: 28,
-                                              height: 28,
-                                              decoration: BoxDecoration(
-                                                color: Color.fromARGB(255, r, g, b),
-                                                borderRadius: BorderRadius.circular(4),
-                                                border: Border.all(
-                                                  color: selected ? palette.primaryLight : palette.borderStrong,
-                                                  width: selected ? 2.5 : 1,
-                                                ),
-                                              ),
-                                            ),
-                                          );
-                                        }).toList(),
-                                      ),
-                                    ],
-                                  );
-                                }
-
-                                if (type == 'button') {
-                                  return SizedBox(
-                                    width: double.infinity,
-                                    child: OutlinedButton(
-                                      onPressed: enabled
-                                          ? () async {
-                                              final refreshed = await bridge.clickPropertyButton(
-                                                sourceName,
-                                                name,
-                                                filterName: filterName,
-                                              );
-                                              if (refreshed != null && ctx.mounted) {
-                                                props = refreshed;
-                                                syncControllers(props);
-                                                setSheet(() {});
-                                              }
-                                            }
-                                          : null,
-                                      child: Text(label, style: const TextStyle(fontSize: 12.5)),
-                                    ),
-                                  );
-                                }
-
-                                return Text(label, style: TextStyle(fontSize: 11.5, color: palette.textMuted));
-                              },
-                            ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: () async {
-                          final patch = <String, dynamic>{};
-                          for (final e in textCtrls.entries) {
-                            patch[e.key] = e.value.text;
-                          }
-                          if (patch.isNotEmpty) {
-                            await bridge.updateProperties(sourceName, patch, filterName: filterName);
-                          }
-                          if (ctx.mounted) Navigator.pop(ctx);
-                        },
-                        child: const Text('Listo'),
                       ),
-                    ),
-                  ],
-                ),
+                      const SizedBox(height: 8),
+                      doneBtn,
+                    ],
+                  );
+                },
               ),
             ),
           );
@@ -1209,9 +1306,7 @@ Future<void> showDynamicPropertiesSheet({
     },
   );
 
-  for (final c in textCtrls.values) {
-    c.dispose();
-  }
+  _disposeAfterRoute(textCtrls.values);
 }
 
 // ============================================================================
@@ -1243,39 +1338,42 @@ Future<void> showSourceFiltersSheet({
             if (ctx.mounted) setSheet(() {});
           }
 
-          return SafeArea(
-            child: SizedBox(
-              height: MediaQuery.of(ctx).size.height * 0.68,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.auto_fix_high_rounded, color: palette.primaryLight, size: 19),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Filtros · $sourceName',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: palette.text),
-                          ),
+          return _keyboardSafeSheetFrame(
+            ctx,
+            maxFraction: 0.72,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.auto_fix_high_rounded, color: palette.primaryLight, size: 19),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Filtros · $sourceName',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: palette.text),
                         ),
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            minimumSize: const Size(0, 30),
-                          ),
-                          onPressed: () async {
-                            final picked = await showDialog<ObsTypeEntry>(
-                              context: ctx,
-                              builder: (dCtx) => AlertDialog(
+                      ),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          minimumSize: const Size(0, 30),
+                        ),
+                        onPressed: () async {
+                          final picked = await showDialog<ObsTypeEntry>(
+                            context: ctx,
+                            builder: (dCtx) {
+                              final dH = (MediaQuery.sizeOf(dCtx).height * 0.52).clamp(140.0, 320.0);
+                              return AlertDialog(
+                                insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                                 title: const Text('Agregar filtro', style: TextStyle(fontSize: 15)),
                                 content: SizedBox(
                                   width: 340,
-                                  height: 320,
+                                  height: dH,
                                   child: ListView.separated(
                                     itemCount: catalog.filters.length,
                                     separatorBuilder: (_, _) => const SizedBox(height: 4),
@@ -1289,109 +1387,109 @@ Future<void> showSourceFiltersSheet({
                                     },
                                   ),
                                 ),
-                              ),
-                            );
-                            if (picked != null) {
-                              await bridge.filterAction({
-                                'action': 'add_filter',
-                                'source': sourceName,
-                                'typeId': picked.id,
-                                'name': picked.name,
-                              });
-                              await reload();
-                            }
-                          },
-                          icon: const Icon(Icons.add_rounded, size: 15),
-                          label: const Text('Filtro', style: TextStyle(fontSize: 11.5)),
-                        ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => Navigator.pop(ctx),
-                          icon: Icon(Icons.close_rounded, color: palette.textMuted),
-                        ),
-                      ],
-                    ),
-                    const Divider(height: 14),
-                    Expanded(
-                      child: filters.isEmpty
-                          ? Center(
-                              child: Text(
-                                'Esta fuente aún no tiene filtros.',
-                                style: TextStyle(color: palette.textMuted, fontSize: 12.5),
-                              ),
-                            )
-                          : ListView.separated(
-                              itemCount: filters.length,
-                              separatorBuilder: (_, _) => const SizedBox(height: 6),
-                              itemBuilder: (_, i) {
-                                final flt = filters[i];
-                                return Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                                  decoration: BoxDecoration(
-                                    color: palette.bgButton,
-                                    borderRadius: BorderRadius.circular(4),
-                                    border: Border.all(color: palette.borderStrong),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Switch(
-                                        value: flt.enabled,
-                                        onChanged: (v) async {
-                                          await bridge.filterAction({
-                                            'action': 'toggle_filter',
-                                            'source': sourceName,
-                                            'filter': flt.name,
-                                            'enabled': v,
-                                          });
-                                          await reload();
-                                        },
-                                      ),
-                                      Expanded(
-                                        child: Text(
-                                          flt.name,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                            color: flt.enabled ? palette.text : palette.textMuted,
-                                          ),
+                              );
+                            },
+                          );
+                          if (picked != null) {
+                            await bridge.filterAction({
+                              'action': 'add_filter',
+                              'source': sourceName,
+                              'typeId': picked.id,
+                              'name': picked.name,
+                            });
+                            await reload();
+                          }
+                        },
+                        icon: const Icon(Icons.add_rounded, size: 15),
+                        label: const Text('Filtro', style: TextStyle(fontSize: 11.5)),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: Icon(Icons.close_rounded, color: palette.textMuted),
+                      ),
+                    ],
+                  ),
+                  const Divider(height: 14),
+                  Expanded(
+                    child: filters.isEmpty
+                        ? Center(
+                            child: Text(
+                              'Esta fuente aún no tiene filtros.',
+                              style: TextStyle(color: palette.textMuted, fontSize: 12.5),
+                            ),
+                          )
+                        : ListView.separated(
+                            itemCount: filters.length,
+                            separatorBuilder: (_, _) => const SizedBox(height: 6),
+                            itemBuilder: (_, i) {
+                              final flt = filters[i];
+                              return Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: palette.bgButton,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: palette.borderStrong),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Switch(
+                                      value: flt.enabled,
+                                      onChanged: (v) async {
+                                        await bridge.filterAction({
+                                          'action': 'toggle_filter',
+                                          'source': sourceName,
+                                          'filter': flt.name,
+                                          'enabled': v,
+                                        });
+                                        await reload();
+                                      },
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        flt.name,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: flt.enabled ? palette.text : palette.textMuted,
                                         ),
                                       ),
-                                      IconButton(
-                                        visualDensity: VisualDensity.compact,
-                                        tooltip: 'Ajustar filtro',
-                                        onPressed: () async {
-                                          await showDynamicPropertiesSheet(
-                                            context: ctx,
-                                            bridge: bridge,
-                                            palette: palette,
-                                            sourceName: sourceName,
-                                            filterName: flt.name,
-                                          );
-                                        },
-                                        icon: Icon(Icons.tune_rounded, size: 18, color: palette.primaryLight),
-                                      ),
-                                      IconButton(
-                                        visualDensity: VisualDensity.compact,
-                                        tooltip: 'Eliminar filtro',
-                                        onPressed: () async {
-                                          await bridge.filterAction({
-                                            'action': 'remove_filter',
-                                            'source': sourceName,
-                                            'filter': flt.name,
-                                          });
-                                          await reload();
-                                        },
-                                        icon: Icon(Icons.delete_outline_rounded, size: 18, color: palette.liveRed),
-                                      ),
-                                    ],
-                                  ),
-                                );
-                              },
-                            ),
-                    ),
-                  ],
-                ),
+                                    ),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: 'Ajustar filtro',
+                                      onPressed: () async {
+                                        await showDynamicPropertiesSheet(
+                                          context: ctx,
+                                          bridge: bridge,
+                                          palette: palette,
+                                          sourceName: sourceName,
+                                          filterName: flt.name,
+                                        );
+                                      },
+                                      icon: Icon(Icons.tune_rounded, size: 18, color: palette.primaryLight),
+                                    ),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: 'Eliminar filtro',
+                                      onPressed: () async {
+                                        await bridge.filterAction({
+                                          'action': 'remove_filter',
+                                          'source': sourceName,
+                                          'filter': flt.name,
+                                        });
+                                        await reload();
+                                      },
+                                      icon: Icon(Icons.delete_outline_rounded, size: 18, color: palette.liveRed),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                          ),
+                  ),
+                ],
               ),
             ),
           );

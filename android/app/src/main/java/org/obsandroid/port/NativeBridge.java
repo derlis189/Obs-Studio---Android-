@@ -44,6 +44,10 @@ final class NativeBridge {
     static native void detachExternalDisplay();
     static native boolean attachFlutterPreview(android.view.Surface surface, int width, int height);
     static native void detachFlutterPreview();
+    static native boolean attachFlutterStudioPreview(android.view.Surface surface, int width, int height);
+    static native void detachFlutterStudioPreview();
+    static native String flutterGetAudioLevels();
+    static native String flutterGetCollections();
     static native void setVtuberFraming(String framing);
     static native boolean flutterStartEngine(String files, String data, String libraries);
     static native void flutterStopEngine();

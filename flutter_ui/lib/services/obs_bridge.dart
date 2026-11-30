@@ -6,17 +6,74 @@ class ObsSourceItem {
   final int id;
   final String name;
   final bool visible;
+  final bool locked;
+  final double x;
+  final double y;
+  final double w;
+  final double h;
+  final double posX;
+  final double posY;
+  final double scaleX;
+  final double scaleY;
+  final double rot;
+  final int boundsType;
+  final double boundsW;
+  final double boundsH;
+  final int cropLeft;
+  final int cropTop;
+  final int cropRight;
+  final int cropBottom;
+  final int srcW;
+  final int srcH;
 
   const ObsSourceItem({
     required this.id,
     required this.name,
     required this.visible,
+    this.locked = false,
+    this.x = 0,
+    this.y = 0,
+    this.w = 0,
+    this.h = 0,
+    this.posX = 0,
+    this.posY = 0,
+    this.scaleX = 1,
+    this.scaleY = 1,
+    this.rot = 0,
+    this.boundsType = 0,
+    this.boundsW = 0,
+    this.boundsH = 0,
+    this.cropLeft = 0,
+    this.cropTop = 0,
+    this.cropRight = 0,
+    this.cropBottom = 0,
+    this.srcW = 0,
+    this.srcH = 0,
   });
 
   factory ObsSourceItem.fromJson(Map<String, dynamic> j) => ObsSourceItem(
         id: (j['id'] as num?)?.toInt() ?? -1,
         name: (j['name'] as String?) ?? '',
         visible: (j['visible'] as bool?) ?? true,
+        locked: (j['locked'] as bool?) ?? false,
+        x: (j['x'] as num?)?.toDouble() ?? 0.0,
+        y: (j['y'] as num?)?.toDouble() ?? 0.0,
+        w: (j['w'] as num?)?.toDouble() ?? 0.0,
+        h: (j['h'] as num?)?.toDouble() ?? 0.0,
+        posX: (j['posX'] as num?)?.toDouble() ?? 0.0,
+        posY: (j['posY'] as num?)?.toDouble() ?? 0.0,
+        scaleX: (j['scaleX'] as num?)?.toDouble() ?? 1.0,
+        scaleY: (j['scaleY'] as num?)?.toDouble() ?? 1.0,
+        rot: (j['rot'] as num?)?.toDouble() ?? 0.0,
+        boundsType: (j['boundsType'] as num?)?.toInt() ?? 0,
+        boundsW: (j['boundsW'] as num?)?.toDouble() ?? 0.0,
+        boundsH: (j['boundsH'] as num?)?.toDouble() ?? 0.0,
+        cropLeft: (j['cropLeft'] as num?)?.toInt() ?? 0,
+        cropTop: (j['cropTop'] as num?)?.toInt() ?? 0,
+        cropRight: (j['cropRight'] as num?)?.toInt() ?? 0,
+        cropBottom: (j['cropBottom'] as num?)?.toInt() ?? 0,
+        srcW: (j['srcW'] as num?)?.toInt() ?? 0,
+        srcH: (j['srcH'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -24,18 +81,41 @@ class ObsAudioChannel {
   final String name;
   final double volume;
   final bool muted;
+  final double balance;
+  final int syncOffsetMs;
+  final int monitoring;
 
   const ObsAudioChannel({
     required this.name,
     required this.volume,
     required this.muted,
+    this.balance = 0.5,
+    this.syncOffsetMs = 0,
+    this.monitoring = 0,
   });
 
   factory ObsAudioChannel.fromJson(Map<String, dynamic> j) => ObsAudioChannel(
         name: (j['name'] as String?) ?? '',
         volume: ((j['volume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
         muted: (j['muted'] as bool?) ?? false,
+        balance: ((j['balance'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+        syncOffsetMs: (j['syncOffsetMs'] as num?)?.toInt() ?? 0,
+        monitoring: (j['monitoring'] as num?)?.toInt() ?? 0,
       );
+}
+
+class ObsAudioLevel {
+  final double magL;
+  final double magR;
+  final double peakL;
+  final double peakR;
+
+  const ObsAudioLevel({
+    this.magL = -60.0,
+    this.magR = -60.0,
+    this.peakL = -60.0,
+    this.peakR = -60.0,
+  });
 }
 
 class ObsDirectSettings {
@@ -179,6 +259,7 @@ class ObsStudioState {
   final String engineMode;
   final bool streaming;
   final bool recording;
+  final bool replayActive;
   final bool studioMode;
   final bool reconnecting;
   final bool hasStreamConfig;
@@ -188,6 +269,18 @@ class ObsStudioState {
   final String recError;
   final double fps;
   final double renderMs;
+  final int streamSec;
+  final int recSec;
+  final double streamBitrateKbps;
+  final int droppedFrames;
+  final int totalStreamFrames;
+  final int laggedFrames;
+  final int totalRenderedFrames;
+  final int skippedFrames;
+  final int totalEncodedFrames;
+  final int baseW;
+  final int baseH;
+  final String sceneCollection;
   final double tempC;
   final int battery;
   final int ramMb;
@@ -210,6 +303,7 @@ class ObsStudioState {
     this.engineMode = 'direct',
     this.streaming = false,
     this.recording = false,
+    this.replayActive = false,
     this.studioMode = false,
     this.reconnecting = false,
     this.hasStreamConfig = false,
@@ -219,6 +313,18 @@ class ObsStudioState {
     this.recError = '',
     this.fps = 0.0,
     this.renderMs = 0.0,
+    this.streamSec = 0,
+    this.recSec = 0,
+    this.streamBitrateKbps = 0.0,
+    this.droppedFrames = 0,
+    this.totalStreamFrames = 0,
+    this.laggedFrames = 0,
+    this.totalRenderedFrames = 0,
+    this.skippedFrames = 0,
+    this.totalEncodedFrames = 0,
+    this.baseW = 1920,
+    this.baseH = 1080,
+    this.sceneCollection = 'Sin_título',
     this.tempC = 0.0,
     this.battery = -1,
     this.ramMb = 0,
@@ -265,6 +371,7 @@ class ObsStudioState {
       engineMode: (j['engineMode'] as String?) ?? 'direct',
       streaming: (j['streaming'] as bool?) ?? false,
       recording: (j['recording'] as bool?) ?? false,
+      replayActive: (j['replayActive'] as bool?) ?? false,
       studioMode: (j['studioMode'] as bool?) ?? false,
       reconnecting: (j['reconnecting'] as bool?) ?? false,
       hasStreamConfig: (j['hasStreamConfig'] as bool?) ?? false,
@@ -274,6 +381,18 @@ class ObsStudioState {
       recError: (j['recError'] as String?) ?? '',
       fps: (j['fps'] as num?)?.toDouble() ?? 0.0,
       renderMs: (j['render_ms'] as num?)?.toDouble() ?? 0.0,
+      streamSec: (j['streamSec'] as num?)?.toInt() ?? 0,
+      recSec: (j['recSec'] as num?)?.toInt() ?? 0,
+      streamBitrateKbps: (j['streamBitrateKbps'] as num?)?.toDouble() ?? 0.0,
+      droppedFrames: (j['droppedFrames'] as num?)?.toInt() ?? 0,
+      totalStreamFrames: (j['totalStreamFrames'] as num?)?.toInt() ?? 0,
+      laggedFrames: (j['laggedFrames'] as num?)?.toInt() ?? 0,
+      totalRenderedFrames: (j['totalRenderedFrames'] as num?)?.toInt() ?? 0,
+      skippedFrames: (j['skippedFrames'] as num?)?.toInt() ?? 0,
+      totalEncodedFrames: (j['totalEncodedFrames'] as num?)?.toInt() ?? 0,
+      baseW: (j['baseW'] as num?)?.toInt() ?? 1920,
+      baseH: (j['baseH'] as num?)?.toInt() ?? 1080,
+      sceneCollection: (j['sceneCollection'] as String?) ?? 'Sin_título',
       tempC: (health['temp_c'] as num?)?.toDouble() ?? 0.0,
       battery: (health['battery'] as num?)?.toInt() ?? -1,
       ramMb: ((health['java_heap_mb'] as num?)?.toInt() ?? 0) +
@@ -850,5 +969,70 @@ class ObsBridge {
       }
     } catch (_) {}
     return {'ok': false};
+  }
+
+  Future<int?> attachStudioPreview({int width = 960, int height = 540}) async {
+    try {
+      return await _channel.invokeMethod<int>('attachStudioPreview', {
+        'width': width,
+        'height': height,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> detachStudioPreview() async {
+    try {
+      await _channel.invokeMethod<void>('detachStudioPreview');
+    } catch (_) {}
+  }
+
+  Future<Map<String, ObsAudioLevel>> getAudioLevels() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getAudioLevels');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          final out = <String, ObsAudioLevel>{};
+          decoded.forEach((k, v) {
+            if (v is List && v.length >= 4) {
+              out[k] = ObsAudioLevel(
+                magL: (v[0] as num?)?.toDouble() ?? -60.0,
+                magR: (v[1] as num?)?.toDouble() ?? -60.0,
+                peakL: (v[2] as num?)?.toDouble() ?? -60.0,
+                peakR: (v[3] as num?)?.toDouble() ?? -60.0,
+              );
+            }
+          });
+          return out;
+        }
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<({String current, List<String> collections})> getCollections() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getCollections');
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) {
+          final cur = (d['current'] as String?) ?? '';
+          final list = <String>[];
+          if (d['collections'] is List) {
+            for (final e in (d['collections'] as List)) {
+              if (e is Map && e['name'] is String && (e['name'] as String).isNotEmpty) {
+                list.add(e['name'] as String);
+              } else if (e is String && e.isNotEmpty) {
+                list.add(e);
+              }
+            }
+          }
+          return (current: cur, collections: list);
+        }
+      }
+    } catch (_) {}
+    return (current: '', collections: <String>[]);
   }
 }

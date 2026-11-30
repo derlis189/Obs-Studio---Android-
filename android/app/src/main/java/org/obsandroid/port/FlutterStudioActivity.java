@@ -46,9 +46,12 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private static volatile boolean sForeground = false;
 
     private final ExecutorService mEngineExec = Executors.newSingleThreadExecutor();
+    private final ExecutorService mMeterExec = Executors.newSingleThreadExecutor();
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private TextureRegistry.SurfaceTextureEntry mPreviewEntry;
     private Surface mPreviewSurface;
+    private TextureRegistry.SurfaceTextureEntry mStudioPreviewEntry;
+    private Surface mStudioPreviewSurface;
     private volatile boolean mEngineReady = false;
     private boolean mSwitchingMode = false;
     private MethodChannel.Result mPendingBugMediaResult;
@@ -241,6 +244,70 @@ public final class FlutterStudioActivity extends FlutterActivity {
             case "detachPreview":
                 releasePreviewLocked();
                 result.success(null);
+                break;
+
+            case "attachStudioPreview": {
+                Integer wObj = call.argument("width");
+                Integer hObj = call.argument("height");
+                int width = (wObj != null && wObj > 0) ? wObj : 960;
+                int height = (hObj != null && hObj > 0) ? hObj : 540;
+                if (!mEngineReady) {
+                    result.success(null);
+                    return;
+                }
+                releaseStudioPreviewLocked();
+                try {
+                    TextureRegistry.SurfaceTextureEntry entry = engine.getRenderer().createSurfaceTexture();
+                    SurfaceTexture st = entry.surfaceTexture();
+                    st.setDefaultBufferSize(width, height);
+                    Surface surface = new Surface(st);
+                    boolean ok = NativeBridge.attachFlutterStudioPreview(surface, width, height);
+                    if (ok) {
+                        mStudioPreviewEntry = entry;
+                        mStudioPreviewSurface = surface;
+                        result.success((int) entry.id());
+                    } else {
+                        surface.release();
+                        entry.release();
+                        result.success(null);
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "attachStudioPreview failed", t);
+                    releaseStudioPreviewLocked();
+                    result.success(null);
+                }
+                break;
+            }
+
+            case "detachStudioPreview":
+                releaseStudioPreviewLocked();
+                result.success(null);
+                break;
+
+            case "getAudioLevels":
+                mMeterExec.execute(() -> {
+                    String out = "{}";
+                    if (mEngineReady) {
+                        try {
+                            String r = NativeBridge.flutterGetAudioLevels();
+                            if (r != null && !r.isEmpty()) out = r;
+                        } catch (Throwable ignored) {}
+                    }
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
+                break;
+
+            case "getCollections":
+                mEngineExec.execute(() -> {
+                    String out = "{\"current\":\"\",\"collections\":[]}";
+                    try {
+                        String r = NativeBridge.flutterGetCollections();
+                        if (r != null && !r.isEmpty()) out = r;
+                    } catch (Throwable ignored) {}
+                    final String fOut = out;
+                    mMainHandler.post(() -> result.success(fOut));
+                });
                 break;
 
             case "triggerVtuberGesture": {
@@ -578,7 +645,20 @@ public final class FlutterStudioActivity extends FlutterActivity {
         try { stopService(new Intent(this, CaptureService.class)); } catch (Throwable ignored) {}
     }
 
+    private void releaseStudioPreviewLocked() {
+        try { NativeBridge.detachFlutterStudioPreview(); } catch (Throwable ignored) {}
+        if (mStudioPreviewSurface != null) {
+            try { mStudioPreviewSurface.release(); } catch (Throwable ignored) {}
+            mStudioPreviewSurface = null;
+        }
+        if (mStudioPreviewEntry != null) {
+            try { mStudioPreviewEntry.release(); } catch (Throwable ignored) {}
+            mStudioPreviewEntry = null;
+        }
+    }
+
     private void releasePreviewLocked() {
+        releaseStudioPreviewLocked();
         try { NativeBridge.detachFlutterPreview(); } catch (Throwable ignored) {}
         if (mPreviewSurface != null) {
             try { mPreviewSurface.release(); } catch (Throwable ignored) {}
@@ -709,6 +789,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
             mEngineExec.execute(this::shutdownDirectRuntimeLocked);
         }
         mEngineExec.shutdown();
+        mMeterExec.shutdown();
         super.onDestroy();
     }
 

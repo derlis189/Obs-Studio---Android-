@@ -22,11 +22,13 @@ import java.util.concurrent.TimeUnit;
 final class ScreenController {
     private final Context context;
     private final Runnable stoppedCallback;
-    private final HandlerThread thread = new HandlerThread("OBS-MediaProjection");
+    private final HandlerThread thread = new HandlerThread(
+        "OBS-MediaProjection", android.os.Process.THREAD_PRIORITY_DISPLAY);
     private Handler handler;
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
+    private Image heldImage;
     private AudioCaptureController audio;
     private volatile boolean stopped;
     private volatile int maxDimension = 1920;
@@ -79,30 +81,61 @@ final class ScreenController {
             ImageReader next = null;
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 try {
-                    next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, 4,
+                    next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, 6,
                         android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
                 } catch (Exception ignored) {
                     next = null;
                 }
             }
             if (next == null) {
-                next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, 3);
+                next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, 4);
             }
             next.setOnImageAvailableListener(this::frame, handler);
             int density = context.getResources().getDisplayMetrics().densityDpi;
             if (display == null) display = projection.createVirtualDisplay("OBS Android screen", outputWidth, outputHeight, density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, next.getSurface(), null, handler);
             else { display.resize(outputWidth, outputHeight, density); display.setSurface(next.getSurface()); }
+            closeHeldImage();
             ImageReader previous = reader; reader = next;
             if (previous != null) previous.close();
             Log.i("ObsScreen", "Projection size=" + outputWidth + "x" + outputHeight + " zeroCopyGpu=" + (android.os.Build.VERSION.SDK_INT >= 29));
         } catch (Exception error) { Log.e("ObsScreen", "Projection resize failed", error); stoppedCallback.run(); }
     }
+    private void closeHeldImage() {
+        if (heldImage != null) {
+            try { heldImage.close(); } catch (Throwable ignored) {}
+            heldImage = null;
+        }
+    }
     private void frame(ImageReader source) {
         if (source != reader || stopped) return;
-        try (Image image = source.acquireLatestImage()) {
+        Image image = null;
+        boolean transferredOwnership = false;
+        try {
+            image = source.acquireLatestImage();
             if (image == null || stopped) return;
             long now = System.nanoTime();
+            // Zero-copy HardwareBuffer path only swaps a pointer in C++ (<5us, zero GPU work here);
+            // never drop VSync frames via software interval throttling so 60 FPS stays butter-smooth.
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
+                if (hb != null) {
+                    try {
+                        NativeBridge.screenHardwareBuffer(hb, image.getWidth(), image.getHeight(), now);
+                    } finally {
+                        hb.close();
+                    }
+                    // Keep this Image pinned until the NEXT frame replaces it so SurfaceFlinger
+                    // never overwrites the GraphicBuffer while libobs is blitting it.
+                    Image prev = heldImage;
+                    heldImage = image;
+                    transferredOwnership = true;
+                    if (prev != null) {
+                        try { prev.close(); } catch (Throwable ignored) {}
+                    }
+                    return;
+                }
+            }
             if (now - lastFpsCheck > 2_000_000_000L) {
                 lastFpsCheck = now;
                 int fps = 30;
@@ -112,21 +145,16 @@ final class ScreenController {
             }
             if (now - lastFrame < minFrameIntervalNs) return;
             lastFrame = now;
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
-                if (hb != null) {
-                    try {
-                        NativeBridge.screenHardwareBuffer(hb, image.getWidth(), image.getHeight(), now);
-                        return;
-                    } finally {
-                        hb.close();
-                    }
-                }
-            }
             Image.Plane plane = image.getPlanes()[0];
             if (plane.getPixelStride() != 4) throw new IllegalStateException("Unsupported projection pixel stride");
             NativeBridge.screenFrame(plane.getBuffer().slice(), plane.getRowStride(), image.getWidth(), image.getHeight(), now);
-        } catch (Exception error) { if (!stopped && source == reader) { Log.e("ObsScreen", "Projection frame", error); stoppedCallback.run(); } }
+        } catch (Exception error) {
+            if (!stopped && source == reader) { Log.e("ObsScreen", "Projection frame", error); stoppedCallback.run(); }
+        } finally {
+            if (image != null && !transferredOwnership) {
+                try { image.close(); } catch (Throwable ignored) {}
+            }
+        }
     }
     private float floatMaxDim() {
         return (maxDimension >= 720 && maxDimension <= 2560) ? (float) maxDimension : 1920f;
@@ -169,6 +197,7 @@ final class ScreenController {
         if (handler != null) {
             CountDownLatch closed = new CountDownLatch(1);
             handler.post(() -> {
+                closeHeldImage();
                 if (display != null) display.release(); display = null;
                 if (reader != null) reader.close(); reader = null;
                 if (projection != null) projection.stop(); projection = null;

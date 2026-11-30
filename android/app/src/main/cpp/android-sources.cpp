@@ -753,23 +753,32 @@ void blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, 
     if (dpy == EGL_NO_DISPLAY) return;
 
     const bool size_changed = (!gpu.obs_tex || gpu.tex_w != uint32_t(w) || gpu.tex_h != uint32_t(h));
-    if (size_changed || gpu.cached_dpy != dpy || gpu.img_cache.size() > 8) {
+    const bool transient_img = (kind == 2); // Fresh EGLImage per screen frame avoids stale Adreno UBWC metadata & pinned BufferQueue slots
+    if (size_changed || gpu.cached_dpy != dpy || gpu.img_cache.size() > 8 || (transient_img && !gpu.img_cache.empty())) {
         gpu.clear_img_cache();
         gpu.cached_dpy = dpy;
     }
 
     EGLImageKHR img = EGL_NO_IMAGE_KHR;
-    auto it = gpu.img_cache.find(ahb);
-    if (it != gpu.img_cache.end()) {
-        img = it->second;
-    } else {
+    if (transient_img) {
         EGLClientBuffer cbuf = g_oes.get_native_client_buffer(ahb);
         if (!cbuf) return;
         const EGLint img_attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
         img = g_oes.create_image(dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, cbuf, img_attrs);
         if (img == EGL_NO_IMAGE_KHR) return;
-        AHardwareBuffer_acquire(ahb);
-        gpu.img_cache.emplace(ahb, img);
+    } else {
+        auto it = gpu.img_cache.find(ahb);
+        if (it != gpu.img_cache.end()) {
+            img = it->second;
+        } else {
+            EGLClientBuffer cbuf = g_oes.get_native_client_buffer(ahb);
+            if (!cbuf) return;
+            const EGLint img_attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+            img = g_oes.create_image(dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, cbuf, img_attrs);
+            if (img == EGL_NO_IMAGE_KHR) return;
+            AHardwareBuffer_acquire(ahb);
+            gpu.img_cache.emplace(ahb, img);
+        }
     }
 
     if (size_changed) {
@@ -779,9 +788,15 @@ void blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, 
         gpu.tex_h = gpu.obs_tex ? uint32_t(h) : 0;
         gpu.fbo_ready = false;
     }
-    if (!gpu.obs_tex) return;
+    if (!gpu.obs_tex) {
+        if (transient_img && img != EGL_NO_IMAGE_KHR && g_oes.destroy_image) g_oes.destroy_image(dpy, img);
+        return;
+    }
     const auto *dst_tex_ptr = static_cast<const GLuint *>(gs_texture_get_obj(gpu.obs_tex));
-    if (!dst_tex_ptr || !*dst_tex_ptr) return;
+    if (!dst_tex_ptr || !*dst_tex_ptr) {
+        if (transient_img && img != EGL_NO_IMAGE_KHR && g_oes.destroy_image) g_oes.destroy_image(dpy, img);
+        return;
+    }
     if (!gpu.fbo) {
         glGenFramebuffers(1, &gpu.fbo);
         gpu.fbo_ready = false;
@@ -850,6 +865,9 @@ void blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, 
     if (prev_depth) glEnable(GL_DEPTH_TEST);
     if (prev_cull) glEnable(GL_CULL_FACE);
     if (prev_srgb) glEnable(GL_FRAMEBUFFER_SRGB);
+    if (transient_img && img != EGL_NO_IMAGE_KHR && g_oes.destroy_image) {
+        g_oes.destroy_image(dpy, img);
+    }
 }
 
 void gpu_source_video_render(void *data, gs_effect_t *effect)
