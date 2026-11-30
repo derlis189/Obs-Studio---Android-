@@ -1,0 +1,50 @@
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+index 7e8ad80e4..1f4d61faa 100644
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -4408,6 +4408,22 @@ void InstallBugBar(QMainWindow *window)
+ 		});
+ 	}
+ 
++	auto *btnFlutter = new QPushButton(QStringLiteral("Modo Móvil"), container);
++	btnFlutter->setToolTip(QStringLiteral("Cambiar a la interfaz móvil táctil (Flutter)"));
++	btnFlutter->setStyleSheet(QStringLiteral(
++		"QPushButton { min-height: 22px; max-height: 24px; padding: 0px 8px; margin-left: 4px;"
++		" font-size: 11px; font-weight: bold; border-radius: 4px;"
++		" border: 1px solid #38bdf8; background: #0f172a; color: #38bdf8; }"
++		"QPushButton:pressed { background: #0284c7; color: #ffffff; }"));
++	QObject::connect(btnFlutter, &QPushButton::clicked, container, []() {
++		if (void *jni = FindAndroidJni()) {
++			using Fn = void (*)();
++			if (auto fn = reinterpret_cast<Fn>(dlsym(jni, "obs_android_open_flutter_studio")))
++				fn();
++		}
++	});
++	lay->addWidget(btnFlutter);
++
+ 	if (QStatusBar *sb = window->statusBar()) {
+ 		sb->insertPermanentWidget(0, container, 0);
+ 	} else {
+@@ -11333,6 +11349,22 @@ void EnsureMobileChromeCreated(QMainWindow *mw)
+ 			});
+ 		}
+ 
++		auto *btnFlutterMob = new QPushButton(QStringLiteral("Modo Móvil"), host);
++		btnFlutterMob->setFixedHeight(26);
++		btnFlutterMob->setToolTip(QStringLiteral("Cambiar a la interfaz móvil táctil (Flutter)"));
++		btnFlutterMob->setStyleSheet(QStringLiteral(
++			"QPushButton { background: #0F172A; color: #38BDF8; border: 1px solid #38BDF8; "
++			"border-radius: 4px; padding: 0 9px; font-size: 11px; font-weight: bold; }"
++			"QPushButton:pressed { background: #0284C7; color: #FFFFFF; }"));
++		QObject::connect(btnFlutterMob, &QPushButton::clicked, host, []() {
++			if (void *jni = FindAndroidJni()) {
++				using Fn = void (*)();
++				if (auto fn = reinterpret_cast<Fn>(dlsym(jni, "obs_android_open_flutter_studio")))
++					fn();
++			}
++		});
++		h->addWidget(btnFlutterMob);
++
+ 		auto makeBotBtn = [host](const QString &txt) {
+ 			auto *b = new QPushButton(txt, host);
+ 			b->setFixedHeight(28);

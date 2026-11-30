@@ -130,7 +130,7 @@
     },
     {
       "path": "frontend/utility/android-tools.cpp",
-      "sha256Lf": "400e1a9aca2846faf18212563bb31bd085546adc9d45b0d865654fcacbb9f9b7"
+      "sha256Lf": "dc502184fa2b8fafea9951628c1d7215c44b1ffb9b1a346505d516c40c17e19e"
     },
     {
       "path": "frontend/utility/audio-encoders.cpp",

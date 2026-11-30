@@ -927,6 +927,33 @@ Java_org_obsandroid_port_NativeBridge_setVtuberFraming(JNIEnv *env, jclass, jstr
     }
 }
 
+extern "C" __attribute__((visibility("default"))) void obs_android_open_flutter_studio()
+{
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_text_host_mutex);
+        jvm = g_activity_jvm;
+        cls = g_activity_class;
+    }
+    if (!jvm || !cls) return;
+    JNIEnv *env = nullptr;
+    bool detach = false;
+    int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (st == JNI_EDETACHED) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
+        detach = true;
+    } else if (st != JNI_OK) {
+        return;
+    }
+    if (env) {
+        jmethodID mid = env->GetStaticMethodID(cls, "openFlutterStudioFromNative", "()V");
+        if (mid) env->CallStaticVoidMethod(cls, mid);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (detach) jvm->DetachCurrentThread();
+}
+
 extern "C" bool obs_android_select_video_codec(const char *request, char *result, size_t capacity)
 {
     jmethodID mid = nullptr;

@@ -63,10 +63,15 @@ public final class QtObsActivity extends QtActivity {
     private static volatile Context sAppCtx;
     private static volatile boolean sUserChoseQtForSession = false;
     private static volatile boolean sAutoLaunchedFlutter = false;
-    private View mFlutterSwitchPill;
 
     static void setUserChoseQtForSession(boolean choseQt) {
         sUserChoseQtForSession = choseQt;
+    }
+
+    public static void openFlutterStudioFromNative() {
+        QtObsActivity act = sInstance;
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        act.runOnUiThread(act::openFlutterStudioUi);
     }
     private AlertDialog mActiveTextDialog;
     private AlertDialog mActiveQrDialog;
@@ -1216,7 +1221,6 @@ public final class QtObsActivity extends QtActivity {
         // NdiDiscoveryManager and WebRemoteServer start lazily on first use (NDI / Web Remote QR / VTuber WebGL)
         super.onCreate(savedInstanceState);
         applyImmersiveMode();
-        installFlutterSwitchPill();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -1256,75 +1260,6 @@ public final class QtObsActivity extends QtActivity {
             Log.e("QtObsActivity", "Failed to open FlutterStudioActivity", t);
             Toast.makeText(this, "No se pudo abrir Modo Móvil (Flutter): " + t.getMessage(), Toast.LENGTH_LONG).show();
         }
-    }
-
-    private void installFlutterSwitchPill() {
-        getWindow().getDecorView().post(() -> {
-            try {
-                if (mFlutterSwitchPill != null || isFinishing() || isDestroyed()) return;
-                View decor = getWindow().getDecorView();
-                if (!(decor instanceof android.widget.FrameLayout)) return;
-                android.widget.FrameLayout root = (android.widget.FrameLayout) decor;
-                float density = getResources().getDisplayMetrics().density;
-
-                android.widget.TextView pill = new android.widget.TextView(this);
-                pill.setText("Modo Móvil");
-                pill.setTextColor(0xFF38BDF8);
-                pill.setTextSize(11.5f);
-                pill.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                int padH = Math.round(11 * density);
-                int padV = Math.round(6 * density);
-                pill.setPadding(padH, padV, padH, padV);
-
-                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-                bg.setColor(0xD90F172A);
-                bg.setCornerRadius(18 * density);
-                bg.setStroke(Math.max(1, Math.round(1.2f * density)), 0xFF38BDF8);
-                pill.setBackground(bg);
-                pill.setElevation(10 * density);
-
-                android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                    Gravity.TOP | Gravity.END);
-                lp.topMargin = Math.round(6 * density);
-                lp.rightMargin = Math.round(8 * density);
-
-                final float[] dragState = new float[5]; // downRawX, downRawY, startTx, startTy, moved
-                pill.setOnTouchListener((v, ev) -> {
-                    switch (ev.getActionMasked()) {
-                        case android.view.MotionEvent.ACTION_DOWN:
-                            dragState[0] = ev.getRawX();
-                            dragState[1] = ev.getRawY();
-                            dragState[2] = v.getTranslationX();
-                            dragState[3] = v.getTranslationY();
-                            dragState[4] = 0f;
-                            return true;
-                        case android.view.MotionEvent.ACTION_MOVE:
-                            float dx = ev.getRawX() - dragState[0];
-                            float dy = ev.getRawY() - dragState[1];
-                            if (Math.abs(dx) > 8 * density || Math.abs(dy) > 8 * density) {
-                                dragState[4] = 1f;
-                                v.setTranslationX(dragState[2] + dx);
-                                v.setTranslationY(dragState[3] + dy);
-                            }
-                            return true;
-                        case android.view.MotionEvent.ACTION_UP:
-                            if (dragState[4] == 0f) {
-                                openFlutterStudioUi();
-                            }
-                            return true;
-                        default:
-                            return false;
-                    }
-                });
-
-                root.addView(pill, lp);
-                mFlutterSwitchPill = pill;
-            } catch (Throwable t) {
-                Log.w("QtObsActivity", "Could not attach Flutter switch pill: " + t.getMessage());
-            }
-        });
     }
 
     @Override
