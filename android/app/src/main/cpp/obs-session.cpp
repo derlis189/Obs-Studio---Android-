@@ -60,10 +60,14 @@ static jmethodID g_share_text_method = nullptr;
 static std::mutex g_ext_display_mutex;
 static obs_display_t *g_ext_display = nullptr;
 static ANativeWindow *g_ext_window = nullptr;
+static obs_display_t *g_flutter_display = nullptr;
+static ANativeWindow *g_flutter_window = nullptr;
 static std::atomic<bool> g_shutdown_prepared{false};
 static std::atomic<int> g_thermal_tier{0};
 
 static void detach_external_display_locked();
+static void detach_flutter_preview_locked();
+extern "C" void obs_android_vtuber_set_framing(const char *framing);
 namespace { void detach_program_snapshot_now(); }
 
 extern "C" __attribute__((visibility("default"))) int obs_android_get_thermal_tier()
@@ -92,6 +96,7 @@ extern "C" __attribute__((visibility("default"))) void obs_android_prepare_shutd
     {
         std::lock_guard<std::mutex> lock(g_ext_display_mutex);
         detach_external_display_locked();
+        detach_flutter_preview_locked();
     }
     blog(LOG_INFO, "[android-session] Producer callbacks drained before OBS shutdown");
     using ProbeStopFn = void (*)();
@@ -862,6 +867,64 @@ Java_org_obsandroid_port_NativeBridge_detachExternalDisplay(JNIEnv *, jclass)
 {
     std::lock_guard<std::mutex> lock(g_ext_display_mutex);
     detach_external_display_locked();
+}
+
+static void detach_flutter_preview_locked()
+{
+    if (g_flutter_display) {
+        obs_display_remove_draw_callback(g_flutter_display, draw_external_program, nullptr);
+        obs_display_destroy(g_flutter_display);
+        g_flutter_display = nullptr;
+    }
+    if (g_flutter_window) {
+        ANativeWindow_release(g_flutter_window);
+        g_flutter_window = nullptr;
+    }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_attachFlutterPreview(JNIEnv *env, jclass, jobject surface, jint width, jint height)
+{
+    std::lock_guard<std::mutex> lock(g_ext_display_mutex);
+    if (!obs_initialized() || !surface || width <= 0 || height <= 0)
+        return JNI_FALSE;
+    detach_flutter_preview_locked();
+    ANativeWindow *win = ANativeWindow_fromSurface(env, surface);
+    if (!win)
+        return JNI_FALSE;
+    gs_init_data info{};
+    info.window.android_window = win;
+    info.cx = uint32_t(width);
+    info.cy = uint32_t(height);
+    info.format = GS_BGRA;
+    info.zsformat = GS_ZS_NONE;
+    obs_display_t *disp = obs_display_create(&info, 0x000000);
+    if (!disp) {
+        ANativeWindow_release(win);
+        return JNI_FALSE;
+    }
+    obs_display_add_draw_callback(disp, draw_external_program, nullptr);
+    g_flutter_window = win;
+    g_flutter_display = disp;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_detachFlutterPreview(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_ext_display_mutex);
+    detach_flutter_preview_locked();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_setVtuberFraming(JNIEnv *env, jclass, jstring jFraming)
+{
+    if (!jFraming) return;
+    const char *raw = env->GetStringUTFChars(jFraming, nullptr);
+    if (raw) {
+        obs_android_vtuber_set_framing(raw);
+        env->ReleaseStringUTFChars(jFraming, raw);
+    }
 }
 
 extern "C" bool obs_android_select_video_codec(const char *request, char *result, size_t capacity)

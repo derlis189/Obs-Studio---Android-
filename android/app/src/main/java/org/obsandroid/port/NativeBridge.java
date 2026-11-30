@@ -42,6 +42,9 @@ final class NativeBridge {
     static native void detach(int view);
     static native boolean attachExternalDisplay(android.view.Surface surface, int width, int height);
     static native void detachExternalDisplay();
+    static native boolean attachFlutterPreview(android.view.Surface surface, int width, int height);
+    static native void detachFlutterPreview();
+    static native void setVtuberFraming(String framing);
     static native String transition(boolean fade);
     static native void movePreviewImage(float x, float y);
     static native void scalePreviewImage(float factor);

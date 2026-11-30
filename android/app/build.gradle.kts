@@ -63,4 +63,7 @@ dependencies {
     ))
     // Apache-2.0 MediaPipe Tasks runtime. The TFLite model is bundled in assets.
     implementation("com.google.mediapipe:tasks-vision:0.10.35")
+    // Flutter Add-to-App Studio UI (shared across Android & iOS)
+    debugImplementation("org.obsandroid.obs_flutter_ui:flutter_debug:1.0")
+    releaseImplementation("org.obsandroid.obs_flutter_ui:flutter_release:1.0")
 }

@@ -109,6 +109,33 @@ if (Test-Path -LiteralPath $frontendLib) {
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/AUTHORS') -Destination "$assetRoot/obs-studio/authors/AUTHORS" -Force
 }
 @("sdk.dir=$sdk", "cmake.dir=$cmakeDir") | Set-Content -LiteralPath (Join-Path $ProjectRoot 'android/local.properties') -Encoding ascii
+$flutterDir = Join-Path $ProjectRoot 'flutter_ui'
+$flutterRepo = Join-Path $flutterDir 'build/host/outputs/repo'
+if (Test-Path -LiteralPath (Join-Path $flutterDir 'pubspec.yaml')) {
+    $flutterCmd = Get-Command flutter -ErrorAction SilentlyContinue
+    if (-not $flutterCmd -and (Test-Path -LiteralPath 'C:\dev\flutter\bin\flutter.bat')) {
+        $flutterCmd = Get-Command 'C:\dev\flutter\bin\flutter.bat'
+    }
+    $aarFile = Join-Path $flutterRepo 'org/obsandroid/obs_flutter_ui/flutter_debug/1.0/flutter_debug-1.0.aar'
+    $needsFlutterBuild = -not (Test-Path -LiteralPath $aarFile)
+    if (-not $needsFlutterBuild) {
+        $aarTime = (Get-Item -LiteralPath $aarFile).LastWriteTimeUtc
+        $newerDart = Get-ChildItem -Path (Join-Path $flutterDir 'lib') -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTimeUtc -gt $aarTime } | Select-Object -First 1
+        if ($newerDart) { $needsFlutterBuild = $true }
+    }
+    if ($needsFlutterBuild) {
+        if (-not $flutterCmd) { throw "Flutter SDK not found to build flutter_ui AAR." }
+        Write-Host "Building Flutter UI AAR (arm64-v8a debug)..."
+        Push-Location $flutterDir
+        try {
+            & $flutterCmd.Source build aar --no-profile --no-release --target-platform android-arm64
+            if ($LASTEXITCODE -ne 0) { throw "flutter build aar failed with exit code $LASTEXITCODE" }
+        } finally {
+            Pop-Location
+        }
+    }
+}
 $gradleArgs = @('-p', (Join-Path $ProjectRoot 'android'), ':app:assembleDebug', '--console=plain')
 if ($WithSceneSwitcher) {
     $switcherStage = Join-Path $ProjectRoot 'out/android-scene-switcher'

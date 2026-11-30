@@ -15,3 +15,9 @@
 *.aab
 **/node_modules/
 /android/app/src/main/assets/vtuber/**/live2dcubismcore.min.js
+/flutter_ui/build/
+/flutter_ui/.dart_tool/
+/flutter_ui/.android/
+/flutter_ui/.ios/
+/flutter_ui/.flutter-plugins
+/flutter_ui/.flutter-plugins-dependencies

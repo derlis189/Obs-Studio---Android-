@@ -48,5 +48,14 @@
             <meta-data android:name="android.app.arguments" android:value="" />
             <meta-data android:name="android.app.background_running" android:value="true" />
         </activity>
+        <activity
+            android:name=".FlutterStudioActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="fullUser"
+            android:theme="@style/Theme.ObsStudio"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode" />
     </application>
 </manifest>
