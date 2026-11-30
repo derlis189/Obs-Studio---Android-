@@ -227,7 +227,7 @@ public final class CaptureService extends Service {
             stopSelf();
             return;
         }
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, QtObsActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, LauncherActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, CaptureService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String statusText = (streamRequested || qtBroadcastActive)
             ? "Transmisión / grabación OBS activa"

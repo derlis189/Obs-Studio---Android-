@@ -1164,6 +1164,7 @@ public final class QtObsActivity extends QtActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         sInstance = this;
+        ObsHost.setActiveActivity(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -1233,32 +1234,31 @@ public final class QtObsActivity extends QtActivity {
                     }
                 });
         }
-        maybeAutoLaunchFlutterUi();
-    }
-
-    private void maybeAutoLaunchFlutterUi() {
-        if (sAutoLaunchedFlutter || sUserChoseQtForSession) return;
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String mode = prefs.getString(KEY_UI_MODE, "flutter");
-        if ("flutter".equals(mode)) {
-            sAutoLaunchedFlutter = true;
-            getWindow().getDecorView().postDelayed(() -> {
-                if (!isFinishing() && !isDestroyed() && !sUserChoseQtForSession && !FlutterStudioActivity.isForeground()) {
-                    openFlutterStudioUi();
-                }
-            }, 350);
-        }
     }
 
     public void openFlutterStudioUi() {
         try {
-            sUserChoseQtForSession = false;
-            Intent intent = new Intent(this, FlutterStudioActivity.class);
-            intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-            startActivity(intent);
+            try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
+            LiveGraphicsManager.saveState();
+            NativeBridge.quiesceCallbacks();
+            CaptureService.prepareForNativeShutdown();
+            FloatingSceneOverlay.hide();
+            WebRemoteServer.stop();
+            FaceTrackerManager.stopVmcReceiver();
+            FaceTrackerManager.stopBackgroundFrontCamera();
+            VtuberSourceManager.destroyAll();
+            LiveGraphicsManager.destroyAll();
+            PtzControlManager.shutdown();
+            NdiDiscoveryManager.stopDiscovery();
+            BrowserSourceManager.destroyAll();
+            CustomBrowserDockManager.destroyAll();
+            ExternalDisplayManager.stop(this);
+            ThermalController.stop();
+            stopService(new Intent(this, CaptureService.class));
+            ObsHost.switchUiProcess(this, "flutter");
         } catch (Throwable t) {
-            Log.e("QtObsActivity", "Failed to open FlutterStudioActivity", t);
-            Toast.makeText(this, "No se pudo abrir Modo Móvil (Flutter): " + t.getMessage(), Toast.LENGTH_LONG).show();
+            Log.e("QtObsActivity", "Failed to switch to FlutterStudioActivity", t);
+            Toast.makeText(this, "No se pudo cambiar a Modo Móvil: " + t.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 

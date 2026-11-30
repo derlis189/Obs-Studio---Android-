@@ -3,16 +3,17 @@ package org.obsandroid.port;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.graphics.SurfaceTexture;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.OpenableColumns;
+import android.system.Os;
 import android.util.Log;
 import android.view.Surface;
-import android.view.View;
-import android.view.WindowInsets;
-import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -22,22 +23,35 @@ import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.view.TextureRegistry;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+/**
+ * Standalone Flutter Studio UI running DIRECTLY on libobs (ZERO Qt6 loaded in RAM).
+ */
 public final class FlutterStudioActivity extends FlutterActivity {
     private static final String TAG = "FlutterStudioActivity";
     private static final String CHANNEL = "org.obsandroid.port/studio";
     private static final String PREFS_NAME = "obs_android_prefs";
     private static final String KEY_UI_MODE = "ui_mode";
+    private static final int REQ_PICK_BUG_MEDIA = 410;
 
     private static volatile boolean sForeground = false;
 
-    private final ExecutorService mBridgeExec = Executors.newSingleThreadExecutor();
+    private final ExecutorService mEngineExec = Executors.newSingleThreadExecutor();
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private TextureRegistry.SurfaceTextureEntry mPreviewEntry;
     private Surface mPreviewSurface;
-    private boolean mSwitchingToQt = false;
+    private volatile boolean mEngineReady = false;
+    private boolean mSwitchingMode = false;
+    private MethodChannel.Result mPendingBugMediaResult;
 
     public static boolean isForeground() {
         return sForeground;
@@ -46,9 +60,11 @@ public final class FlutterStudioActivity extends FlutterActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         sForeground = true;
+        ObsHost.setActiveActivity(this);
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        applyImmersiveMode();
+        ObsHost.reapplyImmersiveMode(this);
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -59,6 +75,60 @@ public final class FlutterStudioActivity extends FlutterActivity {
                     }
                 });
         }
+
+        bootDirectLibObsAsync();
+    }
+
+    private void bootDirectLibObsAsync() {
+        mEngineExec.execute(() -> {
+            try {
+                ObsHost.prepareObsAssets(this);
+                File files = getFilesDir();
+                File data = new File(files, "obs-data");
+                File frontendData = new File(data, "obs-studio");
+                String libs = getApplicationInfo().nativeLibraryDir;
+
+                try {
+                    Os.setenv("HOME", files.getAbsolutePath(), true);
+                    Os.setenv("OBS_DATA_PATH", frontendData.getAbsolutePath() + "/", true);
+                    Os.setenv("OBS_ANDROID_FILES_PATH", files.getAbsolutePath(), true);
+                    Os.setenv("OBS_ANDROID_DATA_PATH", data.getAbsolutePath(), true);
+                    Os.setenv("OBS_ANDROID_LIBRARIES_PATH", libs, true);
+                    File omtStorage = new File(files, "omt");
+                    if (new File(libs, "libomtplugin.so").isFile()
+                            && (omtStorage.isDirectory() || omtStorage.mkdirs())) {
+                        Os.setenv("OMT_STORAGE_PATH", omtStorage.getAbsolutePath(), true);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "setenv warning: " + t.getMessage());
+                }
+
+                CaptureService.resetForNewSession();
+                NativeBridge.reopenSession();
+                NativeBridge.configurePaths(files.getAbsolutePath(), data.getAbsolutePath(), libs);
+                NativeBridge.registerCaptureHost(ObsHost.class);
+                NativeBridge.registerActivityHost(ObsHost.class);
+                NativeBridge.registerBrowserHost(BrowserSourceManager.class);
+                NativeBridge.registerBrowserDockHost(CustomBrowserDockManager.class);
+                NativeBridge.registerNdiHost(ObsHost.class);
+                NativeBridge.registerVtuberHost(ObsHost.class);
+                NativeBridge.registerGraphicsHost(LiveGraphicsManager.class);
+                NativeBridge.registerBgSegmenterHost(BgSegmenterManager.class);
+
+                mMainHandler.post(() -> {
+                    ThermalController.start(FlutterStudioActivity.this);
+                    LiveGraphicsManager.init(FlutterStudioActivity.this);
+                    PtzControlManager.init(FlutterStudioActivity.this);
+                });
+
+                boolean ok = NativeBridge.flutterStartEngine(
+                    files.getAbsolutePath(), data.getAbsolutePath(), libs);
+                mEngineReady = ok;
+                Log.i(TAG, "Direct libobs boot (zero Qt6) ok=" + ok);
+            } catch (Throwable t) {
+                Log.e(TAG, "Direct libobs boot failed", t);
+            }
+        });
     }
 
     @Override
@@ -71,12 +141,14 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private void handleMethodCall(FlutterEngine engine, MethodCall call, MethodChannel.Result result) {
         switch (call.method) {
             case "getState":
-                mBridgeExec.execute(() -> {
+                mEngineExec.execute(() -> {
                     String json = "";
-                    try {
-                        json = NativeBridge.remoteGetState();
-                    } catch (Throwable t) {
-                        Log.w(TAG, "remoteGetState failed: " + t.getMessage());
+                    if (mEngineReady) {
+                        try {
+                            json = NativeBridge.flutterGetState();
+                        } catch (Throwable t) {
+                            Log.w(TAG, "flutterGetState failed: " + t.getMessage());
+                        }
                     }
                     final String out = json != null ? json : "";
                     mMainHandler.post(() -> result.success(out));
@@ -85,15 +157,47 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "executeAction": {
                 final String actionJson = call.argument("json");
-                mBridgeExec.execute(() -> {
+                mEngineExec.execute(() -> {
                     String resp = "{\"ok\":false}";
-                    try {
-                        if (actionJson != null) {
-                            String r = NativeBridge.remoteExecuteAction(actionJson);
+                    if (mEngineReady && actionJson != null) {
+                        try {
+                            String r = NativeBridge.flutterExecuteAction(actionJson);
                             if (r != null && !r.isEmpty()) resp = r;
+                        } catch (Throwable t) {
+                            Log.w(TAG, "flutterExecuteAction failed: " + t.getMessage());
                         }
+                    }
+                    final String out = resp;
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "getSettings":
+                mEngineExec.execute(() -> {
+                    String json = "{}";
+                    try {
+                        String r = NativeBridge.flutterGetSettings();
+                        if (r != null && !r.isEmpty()) json = r;
                     } catch (Throwable t) {
-                        Log.w(TAG, "remoteExecuteAction failed: " + t.getMessage());
+                        Log.w(TAG, "flutterGetSettings failed: " + t.getMessage());
+                    }
+                    final String out = json;
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+
+            case "saveSettings": {
+                final String settingsJson = call.argument("json");
+                mEngineExec.execute(() -> {
+                    String resp = "{\"ok\":false}";
+                    if (settingsJson != null) {
+                        try {
+                            String r = NativeBridge.flutterSaveSettings(settingsJson);
+                            if (r != null && !r.isEmpty()) resp = r;
+                        } catch (Throwable t) {
+                            Log.w(TAG, "flutterSaveSettings failed: " + t.getMessage());
+                        }
                     }
                     final String out = resp;
                     mMainHandler.post(() -> result.success(out));
@@ -106,6 +210,10 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 Integer hObj = call.argument("height");
                 int width = (wObj != null && wObj > 0) ? wObj : 1280;
                 int height = (hObj != null && hObj > 0) ? hObj : 720;
+                if (!mEngineReady) {
+                    result.success(null);
+                    return;
+                }
                 releasePreviewLocked();
                 try {
                     TextureRegistry.SurfaceTextureEntry entry = engine.getRenderer().createSurfaceTexture();
@@ -155,7 +263,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
             case "setVtuberFraming": {
                 String framing = call.argument("framing");
                 if (framing != null && !framing.isEmpty()) {
-                    mBridgeExec.execute(() -> {
+                    mEngineExec.execute(() -> {
                         try {
                             NativeBridge.setVtuberFraming(framing);
                         } catch (Throwable t) {
@@ -168,11 +276,9 @@ public final class FlutterStudioActivity extends FlutterActivity {
             }
 
             case "switchToQt":
-                mSwitchingToQt = true;
-                QtObsActivity.setUserChoseQtForSession(true);
-                releasePreviewLocked();
+                mSwitchingMode = true;
                 result.success(null);
-                finish();
+                shutdownAndSwitchToDesktop();
                 break;
 
             case "getDefaultUiMode": {
@@ -191,6 +297,112 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 break;
             }
 
+            case "openWebRemoteQr":
+                WebRemoteServer.showQrDialog(FlutterStudioActivity.this);
+                result.success(null);
+                break;
+
+            case "toggleFloatingOverlay":
+                FloatingSceneOverlay.toggleFromTools(FlutterStudioActivity.this);
+                result.success(null);
+                break;
+
+            case "pickBugMedia": {
+                if (mPendingBugMediaResult != null) {
+                    try { mPendingBugMediaResult.success(null); } catch (Throwable ignored) {}
+                }
+                mPendingBugMediaResult = result;
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("*/*");
+                pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/*", "video/*"});
+                try {
+                    startActivityForResult(pick, REQ_PICK_BUG_MEDIA);
+                } catch (Throwable t) {
+                    mPendingBugMediaResult = null;
+                    result.success(null);
+                }
+                break;
+            }
+
+            case "getBrowserDocks":
+                mEngineExec.execute(() -> {
+                    String json = "[]";
+                    try {
+                        String r = NativeBridge.flutterGetBrowserDocks();
+                        if (r != null && !r.isEmpty()) json = r;
+                    } catch (Throwable ignored) {}
+                    final String out = json;
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+
+            case "saveBrowserDocks": {
+                final String docksJson = call.argument("json");
+                mEngineExec.execute(() -> {
+                    boolean ok = false;
+                    if (docksJson != null) {
+                        try { ok = NativeBridge.flutterSaveBrowserDocks(docksJson); } catch (Throwable ignored) {}
+                    }
+                    final boolean fOk = ok;
+                    mMainHandler.post(() -> result.success(fOk));
+                });
+                break;
+            }
+
+            case "browserDockUpsert": {
+                Number idObj = call.argument("id");
+                String url = call.argument("url");
+                Boolean desktop = call.argument("desktop");
+                if (idObj != null && url != null) {
+                    CustomBrowserDockManager.createOrUpdate(idObj.longValue(), url, Boolean.TRUE.equals(desktop));
+                }
+                result.success(null);
+                break;
+            }
+
+            case "browserDockBounds": {
+                Number idObj = call.argument("id");
+                Number x = call.argument("x");
+                Number y = call.argument("y");
+                Number w = call.argument("w");
+                Number h = call.argument("h");
+                Boolean vis = call.argument("visible");
+                if (idObj != null && x != null && y != null && w != null && h != null) {
+                    CustomBrowserDockManager.setBounds(
+                        idObj.longValue(), x.intValue(), y.intValue(), w.intValue(), h.intValue(),
+                        Boolean.TRUE.equals(vis));
+                }
+                result.success(null);
+                break;
+            }
+
+            case "browserDockNavigate": {
+                Number idObj = call.argument("id");
+                Number actObj = call.argument("action");
+                if (idObj != null && actObj != null) {
+                    CustomBrowserDockManager.navigate(idObj.longValue(), actObj.intValue());
+                }
+                result.success(null);
+                break;
+            }
+
+            case "browserDockDestroy": {
+                Number idObj = call.argument("id");
+                if (idObj != null) {
+                    CustomBrowserDockManager.destroy(idObj.longValue());
+                }
+                result.success(null);
+                break;
+            }
+
+            case "browserDockSuspend": {
+                Boolean susp = call.argument("suspended");
+                CustomBrowserDockManager.setQtSuspended(Boolean.TRUE.equals(susp));
+                result.success(null);
+                break;
+            }
+
             case "hasQtFallback":
                 result.success(true);
                 break;
@@ -201,10 +413,34 @@ public final class FlutterStudioActivity extends FlutterActivity {
         }
     }
 
+    private void shutdownAndSwitchToDesktop() {
+        releasePreviewLocked();
+        mEngineExec.execute(() -> {
+            shutdownDirectRuntimeLocked();
+            mMainHandler.post(() -> ObsHost.switchUiProcess(FlutterStudioActivity.this, "qt"));
+        });
+    }
+
+    private void shutdownDirectRuntimeLocked() {
+        mEngineReady = false;
+        try { NativeBridge.quiesceCallbacks(); } catch (Throwable ignored) {}
+        try { CaptureService.prepareForNativeShutdown(); } catch (Throwable ignored) {}
+        try { FloatingSceneOverlay.hide(); } catch (Throwable ignored) {}
+        try { WebRemoteServer.stop(); } catch (Throwable ignored) {}
+        try { FaceTrackerManager.stopVmcReceiver(); } catch (Throwable ignored) {}
+        try { FaceTrackerManager.stopBackgroundFrontCamera(); } catch (Throwable ignored) {}
+        try { VtuberSourceManager.destroyAll(); } catch (Throwable ignored) {}
+        try { LiveGraphicsManager.destroyAll(); } catch (Throwable ignored) {}
+        try { PtzControlManager.shutdown(); } catch (Throwable ignored) {}
+        try { BrowserSourceManager.destroyAll(); } catch (Throwable ignored) {}
+        try { CustomBrowserDockManager.destroyAll(); } catch (Throwable ignored) {}
+        try { ThermalController.stop(); } catch (Throwable ignored) {}
+        try { NativeBridge.flutterStopEngine(); } catch (Throwable ignored) {}
+        try { stopService(new Intent(this, CaptureService.class)); } catch (Throwable ignored) {}
+    }
+
     private void releasePreviewLocked() {
-        try {
-            NativeBridge.detachFlutterPreview();
-        } catch (Throwable ignored) {}
+        try { NativeBridge.detachFlutterPreview(); } catch (Throwable ignored) {}
         if (mPreviewSurface != null) {
             try { mPreviewSurface.release(); } catch (Throwable ignored) {}
             mPreviewSurface = null;
@@ -215,36 +451,83 @@ public final class FlutterStudioActivity extends FlutterActivity {
         }
     }
 
-    private void applyImmersiveMode() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController controller = getWindow().getInsetsController();
-            if (controller != null) {
-                controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
-                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        ObsHost.handlePermissionResult(this, requestCode, grantResults);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_BUG_MEDIA) {
+            MethodChannel.Result pending = mPendingBugMediaResult;
+            mPendingBugMediaResult = null;
+            if (pending == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                pending.success(null);
+                return;
             }
-        } else {
-            @SuppressWarnings("deprecation")
-            int flags = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                | View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE;
-            getWindow().getDecorView().setSystemUiVisibility(flags);
+            final Uri uri = data.getData();
+            mEngineExec.execute(() -> {
+                Map<String, Object> out = copyBugMediaUri(uri);
+                mMainHandler.post(() -> pending.success(out));
+            });
+            return;
+        }
+        ObsHost.handleActivityResult(this, requestCode, resultCode, data);
+    }
+
+    private Map<String, Object> copyBugMediaUri(Uri uri) {
+        try {
+            String mime = getContentResolver().getType(uri);
+            String name = "";
+            try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst()) name = c.getString(0);
+            } catch (Throwable ignored) {}
+            String ext = "";
+            if (name != null) {
+                int dot = name.lastIndexOf('.');
+                if (dot >= 0 && dot + 1 < name.length()) {
+                    ext = name.substring(dot + 1).toLowerCase(Locale.US);
+                }
+            }
+            boolean isVideo = (mime != null && mime.startsWith("video/"))
+                || "mp4".equals(ext) || "mov".equals(ext) || "webm".equals(ext) || "mkv".equals(ext);
+            if (ext.isEmpty()) ext = isVideo ? "mp4" : "png";
+
+            File dir = new File(getFilesDir(), "obs-studio/overlay-media");
+            if (!dir.exists()) dir.mkdirs();
+            File dst = new File(dir, UUID.randomUUID().toString() + "." + ext);
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 FileOutputStream fout = new FileOutputStream(dst)) {
+                if (in == null) return null;
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) fout.write(buf, 0, n);
+            }
+            Map<String, Object> res = new HashMap<>();
+            res.put("path", dst.getAbsolutePath());
+            res.put("isVideo", isVideo);
+            return res;
+        } catch (Throwable t) {
+            Log.w(TAG, "copyBugMediaUri failed: " + t.getMessage());
+            return null;
         }
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) applyImmersiveMode();
+        if (hasFocus) ObsHost.reapplyImmersiveMode(this);
     }
 
     @Override
     protected void onResume() {
         sForeground = true;
-        mSwitchingToQt = false;
+        ObsHost.setActiveActivity(this);
         super.onResume();
+        CustomBrowserDockManager.onActivityPaused(false);
         FloatingSceneOverlay.onAppForegrounded(this);
         if (CaptureService.sessionBgActive) {
             try {
@@ -256,16 +539,11 @@ public final class FlutterStudioActivity extends FlutterActivity {
     }
 
     @Override
-    protected void onPause() {
-        try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
-        super.onPause();
-    }
-
-    @Override
     protected void onStop() {
         sForeground = false;
+        CustomBrowserDockManager.onActivityPaused(true);
         releasePreviewLocked();
-        if (!mSwitchingToQt && !isFinishing()) {
+        if (!mSwitchingMode && !isFinishing()) {
             FloatingSceneOverlay.onAppBackgrounded(this);
             try {
                 Intent keepalive = new Intent(this, CaptureService.class)
@@ -286,8 +564,12 @@ public final class FlutterStudioActivity extends FlutterActivity {
     @Override
     protected void onDestroy() {
         sForeground = false;
+        ObsHost.clearIfMatches(this);
         releasePreviewLocked();
-        mBridgeExec.shutdownNow();
+        if (isFinishing() && !mSwitchingMode) {
+            mEngineExec.execute(this::shutdownDirectRuntimeLocked);
+        }
+        mEngineExec.shutdown();
         super.onDestroy();
     }
 

@@ -45,6 +45,12 @@ final class NativeBridge {
     static native boolean attachFlutterPreview(android.view.Surface surface, int width, int height);
     static native void detachFlutterPreview();
     static native void setVtuberFraming(String framing);
+    static native boolean flutterStartEngine(String files, String data, String libraries);
+    static native void flutterStopEngine();
+    static native String flutterGetState();
+    static native String flutterExecuteAction(String actionJson);
+    static native String flutterGetSettings();
+    static native String flutterSaveSettings(String settingsJson);
     static native String transition(boolean fade);
     static native void movePreviewImage(float x, float y);
     static native void scalePreviewImage(float factor);
@@ -67,5 +73,7 @@ final class NativeBridge {
     static native void audioFrameForDevice(String deviceSpec, java.nio.ByteBuffer pcm, int bytes, int channels, int sampleRate, long timestamp);
     static native void captureGain(int kind, float gain, boolean mute);
     static native int targetVideoFps();
+    static native String flutterGetBrowserDocks();
+    static native boolean flutterSaveBrowserDocks(String json);
     private NativeBridge() {}
 }

@@ -297,7 +297,7 @@ public final class WebRemoteServer {
                 })
                 .create();
             dlg.setOnDismissListener(x -> {
-                if (activity instanceof QtObsActivity) ((QtObsActivity) activity).reapplyImmersiveMode();
+                ObsHost.reapplyImmersiveMode(activity);
             });
             dlg.show();
         });

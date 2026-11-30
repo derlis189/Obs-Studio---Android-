@@ -387,7 +387,7 @@ public final class FloatingSceneOverlay {
             () -> LiveGraphicsManager.executeActionJson(ctx, "{\"action\":\"lt_toggle\"}"));
         TextView openObs = makeActionChip(ctx, "Abrir OBS", Color.parseColor("#34363D"), () -> {
             try {
-                Intent i = new Intent(ctx, QtObsActivity.class);
+                Intent i = new Intent(ctx, LauncherActivity.class);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
                 ctx.startActivity(i);
             } catch (Throwable t) {
@@ -418,7 +418,7 @@ public final class FloatingSceneOverlay {
     private static void requestStreamPicker(Context ctx) {
         try {
             sPendingStreamPicker = true;
-            Intent i = new Intent(ctx, QtObsActivity.class);
+            Intent i = new Intent(ctx, LauncherActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
             ctx.startActivity(i);
         } catch (Throwable t) {

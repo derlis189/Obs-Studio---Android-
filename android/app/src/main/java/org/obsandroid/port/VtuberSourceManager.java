@@ -810,7 +810,7 @@ public final class VtuberSourceManager {
     @SuppressLint("SetJavaScriptEnabled")
     public static void createOrUpdate(long id, String configJson, int width, int height, int fps) {
         sMain.post(() -> {
-            QtObsActivity activity = QtObsActivity.getActiveInstance();
+            android.app.Activity activity = ObsHost.getActiveActivity();
             if (activity == null || activity.isFinishing()) return;
             WebRemoteServer.ensureStarted(activity);
             FaceTrackerManager.startVmcReceiver(39539);
@@ -995,7 +995,7 @@ public final class VtuberSourceManager {
             sMain.removeCallbacks(inst.webTrackTick);
             BrowserSourceManager.setVisible(-id, visible);
             if (visible) sMain.post("png".equals(inst.mode) ? inst.nativeTick : inst.webTrackTick);
-            QtObsActivity activity = QtObsActivity.getActiveInstance();
+            android.app.Activity activity = ObsHost.getActiveActivity();
             if (activity != null) updateHeadlessFaceTracking(activity);
         });
     }
@@ -1012,7 +1012,7 @@ public final class VtuberSourceManager {
             inst.outRgba = null;
             BrowserSourceManager.destroy(-id);
             inst.webView = null;
-            QtObsActivity activity = QtObsActivity.getActiveInstance();
+            android.app.Activity activity = ObsHost.getActiveActivity();
             if (activity != null) updateHeadlessFaceTracking(activity);
         });
     }

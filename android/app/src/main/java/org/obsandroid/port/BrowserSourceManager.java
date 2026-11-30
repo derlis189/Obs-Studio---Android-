@@ -365,7 +365,7 @@ public final class BrowserSourceManager {
             if (destroyed || webView == null || capturePending || !captureActive() || !frameGate.hasFreshFrame()) return;
             if (surfaceZeroCopy && !interacting) return;
             try {
-                QtObsActivity activity = QtObsActivity.getActiveInstance();
+                android.app.Activity activity = ObsHost.getActiveActivity();
                 if (activity == null || activity.isFinishing()) return;
                 if (!interacting) ensurePresentation(activity);
                 Window target = interacting && interactDialog != null ? interactDialog.getWindow()
@@ -583,7 +583,7 @@ public final class BrowserSourceManager {
                                                boolean transparent, String customCss, boolean visible, boolean pausePageWhenHidden,
                                                boolean captureAudio, boolean vtuberAlphaPack, java.util.function.Consumer<WebView> ready) {
         sMain.post(() -> {
-            QtObsActivity activity = QtObsActivity.getActiveInstance();
+            android.app.Activity activity = ObsHost.getActiveActivity();
             if (activity == null || activity.isFinishing()) return;
             BrowserInstance inst = sInstances.get(id);
             boolean isNew = (inst == null);
@@ -680,7 +680,7 @@ public final class BrowserSourceManager {
 
     public static void interact(long id) {
         sMain.post(() -> {
-            QtObsActivity activity = QtObsActivity.getActiveInstance();
+            android.app.Activity activity = ObsHost.getActiveActivity();
             BrowserInstance inst = sInstances.get(id);
             if (activity == null || activity.isFinishing() || inst == null || inst.destroyed || inst.webView == null) {
                 return;
@@ -770,7 +770,7 @@ public final class BrowserSourceManager {
                     inst.layoutOffscreen();
                     inst.updateVisibility();
                 }
-                activity.reapplyImmersiveMode();
+                ObsHost.reapplyImmersiveMode(activity);
             });
 
             Window w = dialog.getWindow();

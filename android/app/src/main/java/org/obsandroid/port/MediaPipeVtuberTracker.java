@@ -91,7 +91,7 @@ final class MediaPipeVtuberTracker {
     private static int getDisplayRotationDegrees(Context ctx) {
         try {
             int rot = Surface.ROTATION_0;
-            QtObsActivity act = QtObsActivity.getActiveInstance();
+            android.app.Activity act = ObsHost.getActiveActivity();
             if (act != null && Build.VERSION.SDK_INT >= 30 && act.getDisplay() != null) {
                 rot = act.getDisplay().getRotation();
             } else {
@@ -218,7 +218,7 @@ final class MediaPipeVtuberTracker {
 
     static boolean submitYuvFrame(Image img, boolean front, FaceTrackerManager.TrackingState state) {
         if (img == null || state == null) return false;
-        Context ctx = QtObsActivity.getAppContext();
+        Context ctx = ObsHost.getAppContext();
         if (ctx == null) return false;
         if (!sInitAttempted.get()) ensureInitialized(ctx);
         if (!sInitialized || sFaceLandmarker == null || sExecutor == null) return false;

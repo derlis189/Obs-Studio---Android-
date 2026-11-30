@@ -120,9 +120,19 @@ if (Test-Path -LiteralPath (Join-Path $flutterDir 'pubspec.yaml')) {
     $needsFlutterBuild = -not (Test-Path -LiteralPath $aarFile)
     if (-not $needsFlutterBuild) {
         $aarTime = (Get-Item -LiteralPath $aarFile).LastWriteTimeUtc
-        $newerDart = Get-ChildItem -Path (Join-Path $flutterDir 'lib') -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTimeUtc -gt $aarTime } | Select-Object -First 1
-        if ($newerDart) { $needsFlutterBuild = $true }
+        $watchPaths = @(
+            (Join-Path $flutterDir 'lib'),
+            (Join-Path $flutterDir 'assets'),
+            (Join-Path $flutterDir 'pubspec.yaml')
+        ) | Where-Object { Test-Path -LiteralPath $_ }
+        $newerFlutter = $watchPaths | ForEach-Object {
+            if (Test-Path -LiteralPath $_ -PathType Container) {
+                Get-ChildItem -Path $_ -Recurse -File -ErrorAction SilentlyContinue
+            } else {
+                Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue
+            }
+        } | Where-Object { $_.LastWriteTimeUtc -gt $aarTime } | Select-Object -First 1
+        if ($newerFlutter) { $needsFlutterBuild = $true }
     }
     if ($needsFlutterBuild) {
         if (-not $flutterCmd) { throw "Flutter SDK not found to build flutter_ui AAR." }

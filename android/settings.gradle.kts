@@ -4,6 +4,7 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url = uri("https://maven.mozilla.org/maven2/") }
         maven { url = uri("../flutter_ui/build/host/outputs/repo") }
         maven { url = uri("https://storage.googleapis.com/download.flutter.io") }
     }

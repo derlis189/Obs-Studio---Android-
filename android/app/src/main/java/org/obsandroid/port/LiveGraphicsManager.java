@@ -455,7 +455,7 @@ public final class LiveGraphicsManager {
 
     public static void createOrUpdate(long id, String kind, String configJson, int width, int height) {
         sRender.post(() -> {
-            QtObsActivity act = QtObsActivity.getActiveInstance();
+            android.app.Activity act = ObsHost.getActiveActivity();
             if (act != null) init(act);
             ensureStateLoaded();
             JSONObject localLowerThird = null;
@@ -1810,7 +1810,7 @@ public final class LiveGraphicsManager {
 
     // Native touch Control Panel inside OBS (Tools -> Control de Graficos en Vivo)
     public static void openControlPanel(String initialTab) {
-        QtObsActivity act = QtObsActivity.getActiveInstance();
+        android.app.Activity act = ObsHost.getActiveActivity();
         if (act == null || act.isFinishing()) return;
         init(act);
         act.runOnUiThread(() -> {

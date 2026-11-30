@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'services/obs_bridge.dart';
+import 'theme/obs_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -10,39 +11,139 @@ void main() {
   runApp(const ObsMobileStudioApp());
 }
 
-class ObsMobileStudioApp extends StatelessWidget {
+class StreamPlatformPreset {
+  final String id;
+  final String label;
+  final String defaultServer;
+  final Color accent;
+  final IconData icon;
+
+  const StreamPlatformPreset({
+    required this.id,
+    required this.label,
+    required this.defaultServer,
+    required this.accent,
+    required this.icon,
+  });
+}
+
+const List<StreamPlatformPreset> kStreamPlatforms = [
+  StreamPlatformPreset(
+    id: 'youtube',
+    label: 'YouTube Live',
+    defaultServer: 'rtmps://a.rtmp.youtube.com/live2',
+    accent: Color(0xFFFF0000),
+    icon: Icons.play_circle_filled_rounded,
+  ),
+  StreamPlatformPreset(
+    id: 'facebook',
+    label: 'Facebook Live',
+    defaultServer: 'rtmps://live-api-s.facebook.com:443/rtmp/',
+    accent: Color(0xFF1877F2),
+    icon: Icons.public_rounded,
+  ),
+  StreamPlatformPreset(
+    id: 'twitch',
+    label: 'Twitch',
+    defaultServer: 'rtmps://live.twitch.tv/app',
+    accent: Color(0xFF9146FF),
+    icon: Icons.live_tv_rounded,
+  ),
+  StreamPlatformPreset(
+    id: 'kick',
+    label: 'Kick',
+    defaultServer: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app',
+    accent: Color(0xFF53FC18),
+    icon: Icons.bolt_rounded,
+  ),
+  StreamPlatformPreset(
+    id: 'tiktok',
+    label: 'TikTok Live',
+    defaultServer: 'rtmps://push-rtmp-l11-us.tiktokv.com/game',
+    accent: Color(0xFFFE2C55),
+    icon: Icons.music_video_rounded,
+  ),
+  StreamPlatformPreset(
+    id: 'custom_rtmp',
+    label: 'RTMP / RTMPS',
+    defaultServer: 'rtmp://',
+    accent: Color(0xFF38BDF8),
+    icon: Icons.dns_rounded,
+  ),
+  StreamPlatformPreset(
+    id: 'srt',
+    label: 'SRT',
+    defaultServer: 'srt://',
+    accent: Color(0xFFF59E0B),
+    icon: Icons.router_rounded,
+  ),
+];
+
+StreamPlatformPreset presetForId(String id) {
+  return kStreamPlatforms.firstWhere(
+    (p) => p.id == id,
+    orElse: () => kStreamPlatforms[5],
+  );
+}
+
+class ObsTransitionPreset {
+  final String id;
+  final String label;
+  final IconData icon;
+  const ObsTransitionPreset(this.id, this.label, this.icon);
+}
+
+const List<ObsTransitionPreset> kObsTransitions = [
+  ObsTransitionPreset('fade_transition', 'Fundido', Icons.gradient_rounded),
+  ObsTransitionPreset('cut_transition', 'Corte', Icons.content_cut_rounded),
+  ObsTransitionPreset('android_move_transition', 'Move Transition', Icons.open_with_rounded),
+  ObsTransitionPreset('obs_stinger_transition', 'Stinger (Video)', Icons.movie_filter_rounded),
+  ObsTransitionPreset('swipe_transition', 'Deslizamiento', Icons.swipe_rounded),
+  ObsTransitionPreset('slide_transition', 'Diapositiva', Icons.slideshow_rounded),
+  ObsTransitionPreset('fade_to_color_transition', 'Desvanecer a color', Icons.invert_colors_rounded),
+  ObsTransitionPreset('wipe_transition', 'Luma Wipe', Icons.blur_linear_rounded),
+];
+
+class ObsMobileStudioApp extends StatefulWidget {
   const ObsMobileStudioApp({super.key});
+
+  @override
+  State<ObsMobileStudioApp> createState() => _ObsMobileStudioAppState();
+}
+
+class _ObsMobileStudioAppState extends State<ObsMobileStudioApp> {
+  ObsThemePalette _palette = kObsThemes[0];
+
+  void _setThemeById(String id) {
+    final next = obsThemeForId(id);
+    if (next.id != _palette.id && mounted) {
+      setState(() => _palette = next);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'OBS Studio Mobile',
+      title: 'OBS Studio',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        brightness: Brightness.dark,
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xFF0A0E17),
-        colorScheme: const ColorScheme.dark(
-          primary: Color(0xFF38BDF8),
-          secondary: Color(0xFF818CF8),
-          surface: Color(0xFF111827),
-          error: Color(0xFFEF4444),
-        ),
-        cardTheme: CardThemeData(
-          color: const Color(0xFF131B2B),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: const BorderSide(color: Color(0xFF1F2D45)),
-          ),
-        ),
+      theme: _palette.toMaterialTheme(),
+      home: StudioHomeScreen(
+        palette: _palette,
+        onThemeChanged: _setThemeById,
       ),
-      home: const StudioHomeScreen(),
     );
   }
 }
 
 class StudioHomeScreen extends StatefulWidget {
-  const StudioHomeScreen({super.key});
+  final ObsThemePalette palette;
+  final ValueChanged<String> onThemeChanged;
+
+  const StudioHomeScreen({
+    super.key,
+    required this.palette,
+    required this.onThemeChanged,
+  });
 
   @override
   State<StudioHomeScreen> createState() => _StudioHomeScreenState();
@@ -56,7 +157,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   ObsStudioState _state = const ObsStudioState();
   int? _previewTextureId;
   bool _attachingPreview = false;
-  bool _hasQtFallback = true;
+  bool _hasDesktopFallback = true;
   String _defaultUiMode = 'flutter';
   String _activeVtuberGesture = '';
   final Map<String, bool> _vtuberExpr = {
@@ -70,27 +171,103 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Timer? _pollTimer;
   bool _pollBusy = false;
 
+  // Shared Custom Browser Docks (Mozilla GeckoView, synced with Qt user.ini)
+  List<ObsBrowserDock> _browserDocks = [];
+  int _selectedDockIndex = 0;
+  bool _dockExpanded = false;
+  bool _modalSuspended = false;
+  final GlobalKey _browserSlotKey = GlobalKey();
+  final Set<int> _startedDockIds = {};
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
+    _tabController.addListener(_onTabChanged);
     _initSession();
+  }
+
+  void _onTabChanged() {
+    if (!mounted) return;
+    if (_tabController.index != 4 && _dockExpanded) {
+      setState(() => _dockExpanded = false);
+    }
+    _scheduleBrowserDockSync();
   }
 
   Future<void> _initSession() async {
     final mode = await _bridge.getDefaultUiMode();
-    final hasQt = await _bridge.hasQtFallback();
+    final hasDesktop = await _bridge.hasDesktopFallback();
+    final docks = await _bridge.getBrowserDocks();
     if (mounted) {
       setState(() {
         _defaultUiMode = mode;
-        _hasQtFallback = hasQt;
+        _hasDesktopFallback = hasDesktop;
+        _browserDocks = docks;
+        if (_selectedDockIndex >= _browserDocks.length) _selectedDockIndex = 0;
       });
     }
     await _refreshState();
-    _pollTimer = Timer.periodic(const Duration(milliseconds: 700), (_) {
+    _pollTimer = Timer.periodic(const Duration(milliseconds: 650), (_) {
       _refreshState();
     });
+  }
+
+  Future<T> _withDockSuspended<T>(Future<T> Function() fn) async {
+    _modalSuspended = true;
+    await _bridge.browserDockSuspend(true);
+    try {
+      return await fn();
+    } finally {
+      _modalSuspended = false;
+      await _bridge.browserDockSuspend(false);
+      _scheduleBrowserDockSync();
+    }
+  }
+
+  void _scheduleBrowserDockSync() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncBrowserDockBounds();
+    });
+  }
+
+  Future<void> _syncBrowserDockBounds() async {
+    final bool onPanelTab = (_tabController.index == 4 || _dockExpanded) && !_modalSuspended;
+    if (!onPanelTab || _browserDocks.isEmpty) {
+      for (final id in _startedDockIds) {
+        await _bridge.browserDockBounds(id, 0, 0, 0, 0, false);
+      }
+      return;
+    }
+    if (_selectedDockIndex >= _browserDocks.length) {
+      _selectedDockIndex = 0;
+    }
+    final active = _browserDocks[_selectedDockIndex];
+    final activeId = active.nativeId;
+    if (!_startedDockIds.contains(activeId)) {
+      _startedDockIds.add(activeId);
+      await _bridge.browserDockUpsert(activeId, active.url, active.desktop);
+    }
+    for (final id in _startedDockIds) {
+      if (id != activeId) {
+        await _bridge.browserDockBounds(id, 0, 0, 0, 0, false);
+      }
+    }
+    if (!mounted) return;
+    final ctx = _browserSlotKey.currentContext;
+    if (ctx == null || !ctx.mounted) return;
+    final box = ctx.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || !box.attached) return;
+    final topLeft = box.localToGlobal(Offset.zero);
+    final dpr = MediaQuery.of(context).devicePixelRatio;
+    final x = (topLeft.dx * dpr).round();
+    final y = (topLeft.dy * dpr).round();
+    final w = (box.size.width * dpr).round();
+    final h = (box.size.height * dpr).round();
+    if (w >= 32 && h >= 32) {
+      await _bridge.browserDockBounds(activeId, x, y, w, h, true);
+    }
   }
 
   @override
@@ -133,6 +310,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final next = await _bridge.getState();
       if (!mounted) return;
       setState(() => _state = next);
+      if (next.connected && next.theme.isNotEmpty) {
+        widget.onThemeChanged(next.theme);
+      }
       if (next.connected && _previewTextureId == null) {
         unawaited(_ensurePreviewAttached());
       }
@@ -150,121 +330,236 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     super.dispose();
   }
 
-  void _showSnack(String msg) {
+  void _showSnack(String msg, {bool isError = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(msg),
-        duration: const Duration(milliseconds: 1400),
+        duration: Duration(milliseconds: isError ? 2600 : 1500),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: const Color(0xFF1E293B),
+        backgroundColor: isError ? const Color(0xFF991B1B) : const Color(0xFF1E293B),
       ),
     );
   }
 
-  Future<void> _openSettingsSheet() async {
+  Future<void> _confirmAndSwitchToDesktop() async {
+    if (_state.streaming || _state.recording) {
+      final go = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF111827),
+          title: const Text('Transmisión o grabación activa'),
+          content: const Text(
+            'El modo Escritorio corre en un proceso independiente sin Flutter. '
+            'Si cambiás ahora, se detendrá la transmisión/grabación actual.\n\n'
+            '¿Deseás detenerla y abrir Escritorio?',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Detener e ir a Escritorio'),
+            ),
+          ],
+        ),
+      );
+      if (go != true) return;
+    }
+    await _detachPreview();
+    await _bridge.switchToDesktop();
+  }
+
+  Future<void> _handleLiveButtonTap() async {
+    await _withDockSuspended(() async {
+      await _handleLiveButtonTapInner();
+    });
+  }
+
+  Future<void> _handleLiveButtonTapInner() async {
+    if (_state.streaming) {
+      final res = await _bridge.executeAction({'action': 'stop_stream'});
+      await _refreshState();
+      if (res.ok) _showSnack('Transmisión detenida');
+      return;
+    }
+
+    // Open platform selector & quick go-live sheet (just like Qt)
+    final cfg = await _bridge.getSettings();
+    if (!mounted) return;
+
+    String selectedPlatform = cfg.platform;
+    final serverCtrl = TextEditingController(
+      text: cfg.server.isNotEmpty ? cfg.server : presetForId(selectedPlatform).defaultServer,
+    );
+    final keyCtrl = TextEditingController(text: cfg.key);
+    bool obscureKey = true;
+    bool starting = false;
+
     await showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF111827),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      isScrollControlled: true,
+      backgroundColor: _p.bgBase,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+        side: BorderSide(color: _p.borderStrong),
       ),
       builder: (ctx) {
         return StatefulBuilder(
-          builder: (ctx, setSheetState) {
+          builder: (ctx, setSheet) {
             return SafeArea(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.tune_rounded, color: Color(0xFF38BDF8)),
-                        const SizedBox(width: 10),
-                        const Text(
-                          'Interfaz y Ajustes de Estudio',
-                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
-                        ),
-                        const Spacer(),
-                        IconButton(
-                          onPressed: () => Navigator.pop(ctx),
-                          icon: const Icon(Icons.close_rounded),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Interfaz predeterminada al abrir la app',
-                      style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
-                    ),
-                    const SizedBox(height: 10),
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(
-                          value: 'flutter',
-                          icon: Icon(Icons.phone_android_rounded),
-                          label: Text('Modo Móvil (Flutter)'),
-                        ),
-                        ButtonSegment(
-                          value: 'qt',
-                          icon: Icon(Icons.desktop_windows_rounded),
-                          label: Text('OBS Clásico (Qt)'),
-                        ),
-                      ],
-                      selected: {_defaultUiMode},
-                      onSelectionChanged: (sel) async {
-                        final chosen = sel.first;
-                        setSheetState(() => _defaultUiMode = chosen);
-                        setState(() => _defaultUiMode = chosen);
-                        await _bridge.setDefaultUiMode(chosen);
-                        _showSnack(chosen == 'flutter'
-                            ? 'Al abrir iniciará en Modo Móvil (Flutter)'
-                            : 'Al abrir iniciará en OBS Clásico (Qt)');
-                      },
-                    ),
-                    const SizedBox(height: 16),
-                    if (_hasQtFallback)
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.tonalIcon(
-                          icon: const Icon(Icons.open_in_new_rounded),
-                          label: const Text('Abrir OBS Clásico (Qt) ahora — Filtros, Plugins y Propiedades'),
-                          onPressed: () async {
-                            Navigator.pop(ctx);
-                            await _detachPreview();
-                            await _bridge.switchToQt();
-                          },
-                        ),
-                      ),
-                    const SizedBox(height: 12),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF0B1220),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFF1F2D45)),
-                      ),
-                      child: Wrap(
-                        spacing: 16,
-                        runSpacing: 6,
+                padding: EdgeInsets.fromLTRB(
+                  18,
+                  14,
+                  18,
+                  MediaQuery.of(ctx).viewInsets.bottom + 18,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
                         children: [
-                          Text('Motor: ${_state.connected ? "Conectado" : "Iniciando..."}',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1))),
-                          Text('FPS: ${_state.fps.toStringAsFixed(1)}',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFF38BDF8))),
-                          Text('Render: ${_state.renderMs.toStringAsFixed(1)} ms',
-                              style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1))),
-                          if (_state.tempC > 0)
-                            Text('Temp: ${_state.tempC.toStringAsFixed(1)} °C',
-                                style: const TextStyle(fontSize: 12, color: Color(0xFFFBBF24))),
+                          const Icon(Icons.sensors_rounded, color: Color(0xFFEF4444)),
+                          const SizedBox(width: 10),
+                          const Text(
+                            'Iniciar transmisión en vivo',
+                            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            onPressed: () => Navigator.pop(ctx),
+                            icon: const Icon(Icons.close_rounded),
+                          ),
                         ],
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Elegí la plataforma',
+                        style: TextStyle(fontSize: 12.5, color: Color(0xFF94A3B8), fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: kStreamPlatforms.map((p) {
+                          final active = selectedPlatform == p.id;
+                          return ChoiceChip(
+                            avatar: Icon(p.icon, size: 16, color: active ? Colors.white : p.accent),
+                            label: Text(p.label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                            selected: active,
+                            selectedColor: p.accent.withValues(alpha: 0.85),
+                            backgroundColor: const Color(0xFF1A2336),
+                            onSelected: (_) {
+                              setSheet(() {
+                                selectedPlatform = p.id;
+                                serverCtrl.text = p.defaultServer;
+                              });
+                            },
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: serverCtrl,
+                        style: const TextStyle(fontSize: 13),
+                        decoration: InputDecoration(
+                          labelText: selectedPlatform == 'srt'
+                              ? 'URL SRT (srt://host:puerto?...)'
+                              : 'Servidor RTMP / RTMPS',
+                          filled: true,
+                          fillColor: const Color(0xFF0B1220),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          isDense: true,
+                        ),
+                      ),
+                      if (selectedPlatform != 'srt') ...[
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: keyCtrl,
+                          obscureText: obscureKey,
+                          style: const TextStyle(fontSize: 13),
+                          decoration: InputDecoration(
+                            labelText: 'Clave de transmisión (Stream Key)',
+                            filled: true,
+                            fillColor: const Color(0xFF0B1220),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                            isDense: true,
+                            suffixIcon: IconButton(
+                              onPressed: () => setSheet(() => obscureKey = !obscureKey),
+                              icon: Icon(obscureKey ? Icons.visibility_rounded : Icons.visibility_off_rounded, size: 18),
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: starting
+                                  ? null
+                                  : () async {
+                                      cfg.platform = selectedPlatform;
+                                      cfg.server = serverCtrl.text.trim();
+                                      cfg.key = keyCtrl.text.trim();
+                                      await _bridge.saveSettings(cfg);
+                                      if (ctx.mounted) Navigator.pop(ctx);
+                                      _showSnack('Plataforma guardada en service.json');
+                                    },
+                              child: const Text('Solo guardar'),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 2,
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFFDC2626),
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                              ),
+                              onPressed: starting
+                                  ? null
+                                  : () async {
+                                      setSheet(() => starting = true);
+                                      final res = await _bridge.executeAction({
+                                        'action': 'start_stream',
+                                        'platform': selectedPlatform,
+                                        'server': serverCtrl.text.trim(),
+                                        'key': keyCtrl.text.trim(),
+                                      });
+                                      await _refreshState();
+                                      if (ctx.mounted) Navigator.pop(ctx);
+                                      if (res.ok) {
+                                        _showSnack('Transmitiendo en ${presetForId(selectedPlatform).label}');
+                                      } else {
+                                        _showSnack(
+                                          res.error.isNotEmpty ? res.error : 'No se pudo iniciar la transmisión',
+                                          isError: true,
+                                        );
+                                      }
+                                    },
+                              icon: starting
+                                  ? const SizedBox(
+                                      width: 16,
+                                      height: 16,
+                                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                    )
+                                  : const Icon(Icons.sensors_rounded, size: 18),
+                              label: Text(
+                                starting ? 'Conectando...' : 'INICIAR EN VIVO',
+                                style: const TextStyle(fontWeight: FontWeight.w800),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
             );
@@ -274,135 +569,194 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     );
   }
 
+  Future<void> _openFullSettingsDialog() async {
+    await _withDockSuspended(() async {
+      final cfg = await _bridge.getSettings();
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          fullscreenDialog: true,
+          builder: (_) => ObsSettingsScreen(
+            bridge: _bridge,
+            palette: widget.palette,
+            initialSettings: cfg,
+            initialUiMode: _defaultUiMode,
+            state: _state,
+            hasDesktopFallback: _hasDesktopFallback,
+            onUiModeChanged: (m) => setState(() => _defaultUiMode = m),
+            onThemeChanged: widget.onThemeChanged,
+            onSwitchDesktop: _confirmAndSwitchToDesktop,
+          ),
+        ),
+      );
+      await _refreshState();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.of(context).size;
     final isLandscape = size.width > size.height * 1.15;
+    if (_tabController.index == 4 || _dockExpanded) {
+      _scheduleBrowserDockSync();
+    }
 
     return Scaffold(
       body: SafeArea(
-        child: Column(
-          children: [
-            _buildTopBar(),
-            Expanded(
-              child: isLandscape
-                  ? Row(
-                      children: [
-                        Expanded(
-                          flex: 11,
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(10, 6, 6, 10),
-                            child: Column(
-                              children: [
-                                Expanded(child: _buildPreviewCard()),
-                                const SizedBox(height: 8),
-                                _buildTransportBar(),
-                              ],
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          flex: 10,
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(6, 6, 10, 10),
-                            child: _buildControlDeck(),
-                          ),
-                        ),
-                      ],
-                    )
-                  : Column(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-                          child: AspectRatio(
-                            aspectRatio: 16 / 9,
-                            child: _buildPreviewCard(),
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          child: _buildTransportBar(),
-                        ),
-                        const SizedBox(height: 8),
-                        Expanded(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
-                            child: _buildControlDeck(),
-                          ),
-                        ),
-                      ],
+        child: _dockExpanded
+            ? Column(
+                children: [
+                  _buildTopBar(),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: _buildBrowserDocksTab(),
                     ),
-            ),
-          ],
-        ),
+                  ),
+                ],
+              )
+            : Column(
+                children: [
+                  _buildTopBar(),
+                  Expanded(
+                    child: isLandscape
+                        ? Row(
+                            children: [
+                              Expanded(
+                                flex: 11,
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(10, 6, 6, 10),
+                                  child: Column(
+                                    children: [
+                                      Expanded(child: _buildPreviewCard()),
+                                      const SizedBox(height: 6),
+                                      _buildMoscasBar(),
+                                      const SizedBox(height: 6),
+                                      _buildTransportBar(),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                flex: 10,
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(6, 6, 10, 10),
+                                  child: _buildControlDeck(),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            children: [
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+                                child: AspectRatio(
+                                  aspectRatio: 16 / 9,
+                                  child: _buildPreviewCard(),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                child: _buildMoscasBar(),
+                              ),
+                              const SizedBox(height: 6),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                child: _buildTransportBar(),
+                              ),
+                              const SizedBox(height: 8),
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                                  child: _buildControlDeck(),
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ],
+              ),
       ),
     );
   }
 
+  ObsThemePalette get _p => widget.palette;
+
   Widget _buildTopBar() {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: const BoxDecoration(
-        color: Color(0xFF0E1525),
-        border: Border(bottom: BorderSide(color: Color(0xFF1E293B))),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: _p.bgBase,
+        border: Border(bottom: BorderSide(color: _p.border)),
       ),
       child: Row(
         children: [
-          Container(
-            width: 10,
-            height: 10,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: _state.streaming
-                  ? const Color(0xFFEF4444)
-                  : (_state.connected ? const Color(0xFF10B981) : const Color(0xFFF59E0B)),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: Image.asset(
+              'assets/obs_logo.png',
+              width: 24,
+              height: 24,
+              fit: BoxFit.contain,
             ),
           ),
-          const SizedBox(width: 8),
-          const Text(
+          const SizedBox(width: 7),
+          Text(
             'OBS Studio',
-            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, letterSpacing: 0.2),
+            style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: _p.text, letterSpacing: 0.1),
           ),
           const SizedBox(width: 8),
           if (_state.streaming)
-            _statusPill(_state.reconnecting ? 'RECONECTANDO' : 'EN VIVO', const Color(0xFFDC2626)),
+            _statusPill(_state.reconnecting ? 'RECONECTANDO' : 'EN VIVO', _p.liveRed),
           if (_state.recording) ...[
-            const SizedBox(width: 6),
-            _statusPill('REC', const Color(0xFFD97706)),
+            const SizedBox(width: 5),
+            _statusPill('REC', _p.recAmber),
           ],
           const SizedBox(width: 8),
           if (_state.connected)
-            Text(
-              '${_state.fps.toStringAsFixed(0)} FPS'
-              '${_state.tempC > 0 ? " · ${_state.tempC.toStringAsFixed(0)}°C" : ""}',
-              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+            Flexible(
+              child: Text(
+                '${_state.fps.toStringAsFixed(0)} FPS'
+                '${_state.tempC > 0 ? " · ${_state.tempC.toStringAsFixed(0)}°C" : ""}',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: _p.textMuted, fontSize: 11.5),
+              ),
             )
           else
-            const Text(
-              'Iniciando motor OBS...',
-              style: TextStyle(color: Color(0xFFFBBF24), fontSize: 12),
+            const Flexible(
+              child: Text(
+                'Iniciando libobs...',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: Color(0xFFE5AF24), fontSize: 11.5),
+              ),
             ),
           const Spacer(),
-          if (_hasQtFallback)
-            FilledButton.tonalIcon(
-              style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF1E293B),
-                foregroundColor: const Color(0xFF38BDF8),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                minimumSize: const Size(0, 34),
+          if (_hasDesktopFallback)
+            OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                backgroundColor: _p.bgButton,
+                foregroundColor: _p.text,
+                side: BorderSide(color: _p.borderStrong),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                minimumSize: const Size(0, 30),
               ),
-              onPressed: () async {
-                await _detachPreview();
-                await _bridge.switchToQt();
-              },
-              icon: const Icon(Icons.desktop_windows_rounded, size: 16),
-              label: const Text('OBS Qt', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+              onPressed: _confirmAndSwitchToDesktop,
+              icon: Icon(Icons.desktop_windows_rounded, size: 14, color: _p.primaryLight),
+              label: const Text('Escritorio', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
             ),
           const SizedBox(width: 4),
           IconButton(
-            tooltip: 'Ajustes de interfaz',
-            onPressed: _openSettingsSheet,
-            icon: const Icon(Icons.tune_rounded, size: 20),
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Control Remoto Web (QR)',
+            onPressed: _bridge.openWebRemoteQr,
+            icon: Icon(Icons.qr_code_2_rounded, size: 19, color: _p.text),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Ajustes',
+            onPressed: _openFullSettingsDialog,
+            icon: Icon(Icons.settings_rounded, size: 19, color: _p.text),
           ),
         ],
       ),
@@ -411,10 +765,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Widget _statusPill(String text, Color bg) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(3),
       ),
       child: Text(
         text,
@@ -426,10 +780,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Widget _buildPreviewCard() {
     return Container(
       decoration: BoxDecoration(
-        color: Colors.black,
-        borderRadius: BorderRadius.circular(14),
+        color: _p.bgPreview,
+        borderRadius: BorderRadius.circular(5),
         border: Border.all(
-          color: _state.streaming ? const Color(0xFFEF4444) : const Color(0xFF24324B),
+          color: _state.streaming ? _p.liveRed : _p.borderStrong,
           width: _state.streaming ? 2 : 1,
         ),
       ),
@@ -453,37 +807,38 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                    width: 26,
+                    height: 26,
+                    child: CircularProgressIndicator(strokeWidth: 2.2),
                   ),
                   const SizedBox(height: 10),
                   Text(
                     _state.connected
                         ? 'Conectando vista previa GPU...'
-                        : 'Cargando libobs y plugins...',
-                    style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                        : 'Cargando motor libobs directo...',
+                    style: TextStyle(color: _p.textMuted, fontSize: 12.5),
                   ),
                 ],
               ),
             ),
           Positioned(
-            left: 10,
-            top: 8,
+            left: 8,
+            top: 6,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
               decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(8),
+                color: Colors.black.withValues(alpha: 0.72),
+                borderRadius: BorderRadius.circular(3),
+                border: Border.all(color: _p.border),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.videocam_rounded, size: 14, color: Color(0xFF38BDF8)),
-                  const SizedBox(width: 6),
+                  Icon(Icons.videocam_rounded, size: 13, color: _p.primaryLight),
+                  const SizedBox(width: 5),
                   Text(
                     _state.activeScene.isNotEmpty ? _state.activeScene : 'Programa',
-                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.white),
                   ),
                 ],
               ),
@@ -491,19 +846,23 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           ),
           if (_state.studioMode)
             Positioned(
-              right: 10,
-              bottom: 10,
+              right: 8,
+              bottom: 8,
               child: FilledButton.icon(
                 style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF2563EB),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  backgroundColor: _p.primary,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                 ),
                 onPressed: () async {
                   await _bridge.executeAction({'action': 'transition'});
                   await _refreshState();
                 },
-                icon: const Icon(Icons.compare_arrows_rounded, size: 18),
-                label: const Text('Transición', style: TextStyle(fontWeight: FontWeight.w700)),
+                icon: const Icon(Icons.compare_arrows_rounded, size: 16),
+                label: Text(
+                  'Transición (${_state.transitionName})',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
               ),
             ),
         ],
@@ -511,60 +870,604 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     );
   }
 
+  Widget _buildMoscasBar() {
+    final slots = _state.bugs.length == 4
+        ? _state.bugs
+        : List<ObsBugSlot>.generate(
+            4,
+            (i) => ObsBugSlot(
+              index: i,
+              assigned: false,
+              visible: false,
+              label: 'Sin asignar',
+              uuid: '',
+              sourceName: '',
+              filePath: '',
+              isVideo: false,
+              x: 86,
+              y: 12,
+              width: 20,
+              height: 20,
+            ),
+          );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: _p.bgBase,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: _p.border),
+      ),
+      child: Row(
+        children: [
+          Text(
+            'Moscas',
+            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: _p.textMuted),
+          ),
+          const SizedBox(width: 6),
+          for (final slot in slots) ...[
+            GestureDetector(
+              onLongPress: _state.connected ? () => _openBugConfigSheet(slot) : null,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(4),
+                onTap: !_state.connected
+                    ? null
+                    : () async {
+                        if (!slot.assigned) {
+                          await _openBugConfigSheet(slot);
+                          return;
+                        }
+                        final res = await _bridge.executeAction({
+                          'action': 'toggle_bug',
+                          'index': slot.index,
+                        });
+                        await _refreshState();
+                        if (!res.ok && res.error.isNotEmpty) {
+                          _showSnack(res.error, isError: true);
+                        }
+                      },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 120),
+                  margin: const EdgeInsets.symmetric(horizontal: 2),
+                  width: 30,
+                  height: 28,
+                  decoration: BoxDecoration(
+                    color: slot.visible
+                        ? _p.activeGreen
+                        : (slot.assigned ? _p.bgButton : _p.bgWindow),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(
+                      color: slot.visible
+                          ? const Color(0xFF37D247)
+                          : (slot.assigned ? _p.borderStrong : _p.border),
+                    ),
+                  ),
+                  child: Center(
+                    child: Text(
+                      '${slot.index + 1}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: slot.visible
+                            ? Colors.white
+                            : (slot.assigned ? _p.text : _p.textMuted),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(width: 8),
+          Container(width: 1, height: 22, color: _p.border),
+          const SizedBox(width: 8),
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(4),
+              onTap: _state.connected ? _openTransitionsSheet : null,
+              child: Container(
+                height: 28,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                decoration: BoxDecoration(
+                  color: _p.bgButton,
+                  borderRadius: BorderRadius.circular(4),
+                  border: Border.all(color: _p.borderStrong),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.auto_awesome_motion_rounded, size: 14, color: _p.primaryLight),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        _state.transitionId == 'cut_transition'
+                            ? _state.transitionName
+                            : '${_state.transitionName} · ${_state.transitionDuration}ms',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: _p.text),
+                      ),
+                    ),
+                    Icon(Icons.arrow_drop_down_rounded, size: 18, color: _p.textMuted),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openTransitionsSheet() async {
+    await _withDockSuspended(() async {
+      String selectedId = _state.transitionId;
+      double duration = _state.transitionDuration.toDouble().clamp(50, 3000);
+      String stingerPath = _state.stingerPath;
+      double stingerPoint = _state.stingerPointMs.toDouble().clamp(0, 5000);
+
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: _p.bgBase,
+        shape: RoundedRectangleBorder(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+          side: BorderSide(color: _p.borderStrong),
+        ),
+        builder: (ctx) {
+          return StatefulBuilder(
+            builder: (ctx, setSheet) {
+              final stingerName = stingerPath.isNotEmpty
+                  ? stingerPath.split('/').last
+                  : 'Sin video Stinger seleccionado';
+              return Padding(
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  14,
+                  16,
+                  MediaQuery.of(ctx).viewInsets.bottom + 16,
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.auto_awesome_motion_rounded, color: _p.primaryLight, size: 20),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Transiciones de escena',
+                            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: _p.text),
+                          ),
+                          const Spacer(),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => Navigator.pop(ctx),
+                            icon: Icon(Icons.close_rounded, color: _p.textMuted),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final tr in kObsTransitions)
+                            InkWell(
+                              borderRadius: BorderRadius.circular(4),
+                              onTap: () => setSheet(() => selectedId = tr.id),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                decoration: BoxDecoration(
+                                  color: selectedId == tr.id ? _p.primary : _p.bgButton,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(
+                                    color: selectedId == tr.id ? _p.primaryLight : _p.borderStrong,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      tr.icon,
+                                      size: 15,
+                                      color: selectedId == tr.id ? Colors.white : _p.textMuted,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      tr.label,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: selectedId == tr.id ? Colors.white : _p.text,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (selectedId == 'obs_stinger_transition') ...[
+                        const SizedBox(height: 14),
+                        Text(
+                          'Archivo de video Stinger (MP4 / WebM / MOV)',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: _p.textMuted),
+                        ),
+                        const SizedBox(height: 6),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final picked = await _bridge.pickBugMedia();
+                              if (picked != null) {
+                                setSheet(() => stingerPath = picked.path);
+                              }
+                            },
+                            icon: const Icon(Icons.movie_rounded, size: 17),
+                            label: Text(
+                              stingerPath.isNotEmpty
+                                  ? 'Video: $stingerName (Cambiar…)'
+                                  : 'Seleccionar video Stinger…',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Text(
+                              'Punto de transición: ${stingerPoint.round()} ms',
+                              style: TextStyle(fontSize: 12, color: _p.text),
+                            ),
+                          ],
+                        ),
+                        Slider(
+                          value: stingerPoint,
+                          min: 0,
+                          max: 5000,
+                          divisions: 100,
+                          onChanged: (v) => setSheet(() => stingerPoint = v),
+                        ),
+                      ],
+                      if (selectedId != 'cut_transition' && selectedId != 'obs_stinger_transition') ...[
+                        const SizedBox(height: 14),
+                        Row(
+                          children: [
+                            Text(
+                              'Duración: ${duration.round()} ms',
+                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: _p.text),
+                            ),
+                            const Spacer(),
+                            for (final preset in [150, 300, 500, 800, 1200])
+                              Padding(
+                                padding: const EdgeInsets.only(left: 4),
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(3),
+                                  onTap: () => setSheet(() => duration = preset.toDouble()),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: duration.round() == preset ? _p.primary : _p.bgButton,
+                                      borderRadius: BorderRadius.circular(3),
+                                      border: Border.all(color: _p.borderStrong),
+                                    ),
+                                    child: Text(
+                                      '$preset',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: duration.round() == preset ? Colors.white : _p.textMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        Slider(
+                          value: duration,
+                          min: 50,
+                          max: 3000,
+                          divisions: 59,
+                          onChanged: (v) => setSheet(() => duration = v),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: () async {
+                            final payload = <String, dynamic>{
+                              'action': 'set_transition',
+                              'id': selectedId,
+                              'duration': duration.round(),
+                            };
+                            if (selectedId == 'obs_stinger_transition') {
+                              payload['stingerPath'] = stingerPath;
+                              payload['stingerPointMs'] = stingerPoint.round();
+                            }
+                            final res = await _bridge.executeAction(payload);
+                            if (ctx.mounted) Navigator.pop(ctx);
+                            await _refreshState();
+                            if (res.ok) {
+                              _showSnack('Transición activa: ${_state.transitionName}');
+                            } else if (res.error.isNotEmpty) {
+                              _showSnack(res.error, isError: true);
+                            }
+                          },
+                          icon: const Icon(Icons.check_rounded, size: 18),
+                          label: const Text('Aplicar transición'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      );
+    });
+  }
+
+  Future<void> _openBugConfigSheet(ObsBugSlot slot) async {
+    await _withDockSuspended(() async {
+      await _openBugConfigSheetInner(slot);
+    });
+  }
+
+  Future<void> _openBugConfigSheetInner(ObsBugSlot slot) async {
+    String selectedUuid = slot.uuid;
+    String selectedSourceName = slot.sourceName;
+    String selectedFilePath = slot.filePath;
+    bool selectedIsVideo = slot.isVideo;
+    double x = slot.x.toDouble();
+    double y = slot.y.toDouble();
+    double w = slot.width.toDouble();
+    double h = slot.height.toDouble();
+    bool visible = slot.assigned ? slot.visible : true;
+    final sources = _state.allVideoSources;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: _p.bgBase,
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+        side: BorderSide(color: _p.borderStrong),
+      ),
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheet) {
+            final fileLabel = selectedFilePath.isNotEmpty
+                ? selectedFilePath.split('/').last
+                : 'Ningún archivo seleccionado';
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                18,
+                14,
+                18,
+                MediaQuery.of(ctx).viewInsets.bottom + 18,
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.layers_rounded, color: Color(0xFF38BDF8)),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Mosca global ${slot.index + 1}',
+                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+                        ),
+                        const Spacer(),
+                        if (slot.assigned)
+                          TextButton.icon(
+                            onPressed: () async {
+                              await _bridge.executeAction({
+                                'action': 'configure_bug',
+                                'index': slot.index,
+                                'clear': true,
+                              });
+                              if (ctx.mounted) Navigator.pop(ctx);
+                              await _refreshState();
+                              _showSnack('Mosca ${slot.index + 1} limpiada');
+                            },
+                            icon: const Icon(Icons.delete_outline_rounded, size: 17, color: Color(0xFFEF4444)),
+                            label: const Text('Quitar', style: TextStyle(color: Color(0xFFEF4444))),
+                          ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Fuente OBS existente',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8)),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final src in sources)
+                          ChoiceChip(
+                            label: Text(src.name, style: const TextStyle(fontSize: 12)),
+                            selected: selectedFilePath.isEmpty &&
+                                ((selectedUuid.isNotEmpty && selectedUuid == src.uuid) ||
+                                    (selectedSourceName.isNotEmpty && selectedSourceName == src.name)),
+                            onSelected: (_) => setSheet(() {
+                              selectedUuid = src.uuid;
+                              selectedSourceName = src.name;
+                              selectedFilePath = '';
+                              selectedIsVideo = false;
+                            }),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton.icon(
+                      onPressed: () async {
+                        final picked = await _bridge.pickBugMedia();
+                        if (picked != null) {
+                          setSheet(() {
+                            selectedFilePath = picked.path;
+                            selectedIsVideo = picked.isVideo;
+                            selectedUuid = '';
+                            selectedSourceName = '';
+                          });
+                        }
+                      },
+                      icon: const Icon(Icons.image_rounded, size: 18),
+                      label: Text(
+                        selectedFilePath.isNotEmpty
+                            ? 'Archivo: $fileLabel (Cambiar…)'
+                            : 'Cargar imagen o video (PNG / MP4)…',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Visible en Programa', style: TextStyle(fontSize: 13)),
+                      value: visible,
+                      onChanged: (v) => setSheet(() => visible = v),
+                    ),
+                    _bugSlider('Centro X', x, 0, 100, (v) => setSheet(() => x = v)),
+                    _bugSlider('Centro Y', y, 0, 100, (v) => setSheet(() => y = v)),
+                    _bugSlider('Ancho', w, 1, 100, (v) => setSheet(() => w = v)),
+                    _bugSlider('Alto', h, 1, 100, (v) => setSheet(() => h = v)),
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () async {
+                          final payload = <String, dynamic>{
+                            'action': 'configure_bug',
+                            'index': slot.index,
+                            'x': x.round(),
+                            'y': y.round(),
+                            'width': w.round(),
+                            'height': h.round(),
+                            'visible': visible,
+                          };
+                          if (selectedFilePath.isNotEmpty) {
+                            payload['filePath'] = selectedFilePath;
+                            payload['isVideo'] = selectedIsVideo;
+                          } else if (selectedUuid.isNotEmpty || selectedSourceName.isNotEmpty) {
+                            payload['uuid'] = selectedUuid;
+                            payload['sourceName'] = selectedSourceName;
+                          }
+                          final res = await _bridge.executeAction(payload);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          await _refreshState();
+                          if (res.ok) {
+                            _showSnack('Mosca ${slot.index + 1} guardada (sincronizada con Escritorio)');
+                          } else if (res.error.isNotEmpty) {
+                            _showSnack(res.error, isError: true);
+                          }
+                        },
+                        icon: const Icon(Icons.check_rounded),
+                        label: const Text('Guardar Mosca'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _bugSlider(String label, double value, double min, double max, ValueChanged<double> onChanged) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 72,
+          child: Text('$label ${value.round()}%', style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1))),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            onChanged: onChanged,
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildTransportBar() {
+    final plat = presetForId(_state.platform);
     return Row(
       children: [
         Expanded(
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: _state.streaming ? const Color(0xFFDC2626) : const Color(0xFF1E293B),
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              backgroundColor: _state.streaming ? _p.liveRed : _p.bgButton,
+              foregroundColor: _state.streaming ? Colors.white : _p.text,
+              side: BorderSide(
+                color: _state.streaming ? const Color(0xFFE85E75) : _p.borderStrong,
+              ),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
             ),
-            onPressed: _state.connected
-                ? () async {
-                    await _bridge.executeAction({'action': 'toggle_stream'});
-                    await _refreshState();
-                  }
-                : null,
-            icon: Icon(_state.streaming ? Icons.stop_circle_rounded : Icons.sensors_rounded, size: 18),
+            onPressed: _state.connected ? _handleLiveButtonTap : null,
+            icon: Icon(
+              _state.streaming ? Icons.stop_circle_rounded : Icons.sensors_rounded,
+              size: 17,
+              color: _state.streaming ? Colors.white : plat.accent,
+            ),
             label: Text(
-              _state.streaming ? 'DETENER LIVE' : 'EN VIVO',
-              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+              _state.streaming ? 'Detener emisión' : 'Iniciar emisión',
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
             ),
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         Expanded(
           child: FilledButton.icon(
             style: FilledButton.styleFrom(
-              backgroundColor: _state.recording ? const Color(0xFFD97706) : const Color(0xFF1E293B),
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              backgroundColor: _state.recording ? _p.recAmber : _p.bgButton,
+              foregroundColor: _state.recording ? Colors.white : _p.text,
+              side: BorderSide(
+                color: _state.recording ? const Color(0xFFE5AF24) : _p.borderStrong,
+              ),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
             ),
             onPressed: _state.connected
                 ? () async {
-                    await _bridge.executeAction({'action': 'toggle_record'});
+                    final res = await _bridge.executeAction({'action': 'toggle_record'});
                     await _refreshState();
+                    if (!res.ok && res.error.isNotEmpty) {
+                      _showSnack(res.error, isError: true);
+                    }
                   }
                 : null,
             icon: Icon(_state.recording ? Icons.stop_rounded : Icons.fiber_manual_record_rounded,
-                size: 18, color: _state.recording ? Colors.white : const Color(0xFFEF4444)),
+                size: 16, color: _state.recording ? Colors.white : _p.liveRed),
             label: Text(
-              _state.recording ? 'PARAR REC' : 'GRABAR',
-              style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 12),
+              _state.recording ? 'Detener grab.' : 'Iniciar grab.',
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
             ),
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
         IconButton.filledTonal(
           style: IconButton.styleFrom(
-            backgroundColor: _state.studioMode ? const Color(0xFF2563EB) : const Color(0xFF1E293B),
-            foregroundColor: Colors.white,
-            minimumSize: const Size(46, 44),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+            backgroundColor: _state.studioMode ? _p.primary : _p.bgButton,
+            foregroundColor: _state.studioMode ? Colors.white : _p.text,
+            side: BorderSide(color: _state.studioMode ? _p.primaryLight : _p.borderStrong),
+            minimumSize: const Size(42, 40),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
           ),
           tooltip: 'Modo Estudio',
           onPressed: _state.connected
@@ -573,7 +1476,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   await _refreshState();
                 }
               : null,
-          icon: const Icon(Icons.view_column_rounded, size: 20),
+          icon: const Icon(Icons.view_column_rounded, size: 19),
         ),
       ],
     );
@@ -582,33 +1485,45 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Widget _buildControlDeck() {
     return Container(
       decoration: BoxDecoration(
-        color: const Color(0xFF111827),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF1F2D45)),
+        color: _p.bgBase,
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: _p.borderStrong),
       ),
       child: Column(
         children: [
-          TabBar(
-            controller: _tabController,
-            indicatorColor: const Color(0xFF38BDF8),
-            labelColor: const Color(0xFF38BDF8),
-            unselectedLabelColor: const Color(0xFF94A3B8),
-            labelStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-            tabs: const [
-              Tab(icon: Icon(Icons.grid_view_rounded, size: 18), text: 'Escenas'),
-              Tab(icon: Icon(Icons.layers_rounded, size: 18), text: 'Fuentes'),
-              Tab(icon: Icon(Icons.graphic_eq_rounded, size: 18), text: 'Audio'),
-              Tab(icon: Icon(Icons.face_retouching_natural_rounded, size: 18), text: 'VTuber'),
-            ],
+          Container(
+            decoration: BoxDecoration(
+              color: _p.bgWindow,
+              border: Border(bottom: BorderSide(color: _p.border)),
+            ),
+            child: TabBar(
+              controller: _tabController,
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              indicatorColor: _p.primaryLight,
+              indicatorWeight: 2.5,
+              labelColor: _p.text,
+              unselectedLabelColor: _p.textMuted,
+              labelStyle: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+              tabs: const [
+                Tab(height: 44, icon: Icon(Icons.grid_view_rounded, size: 16), text: 'Escenas'),
+                Tab(height: 44, icon: Icon(Icons.layers_rounded, size: 16), text: 'Fuentes'),
+                Tab(height: 44, icon: Icon(Icons.graphic_eq_rounded, size: 16), text: 'Audio'),
+                Tab(height: 44, icon: Icon(Icons.face_retouching_natural_rounded, size: 16), text: 'VTuber'),
+                Tab(height: 44, icon: Icon(Icons.language_rounded, size: 16), text: 'Paneles'),
+              ],
+            ),
           ),
           Expanded(
             child: TabBarView(
               controller: _tabController,
+              physics: const NeverScrollableScrollPhysics(),
               children: [
                 _buildScenesTab(),
                 _buildSourcesTab(),
                 _buildAudioTab(),
                 _buildVtuberTab(),
+                _buildBrowserDocksTab(),
               ],
             ),
           ),
@@ -619,17 +1534,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Widget _buildScenesTab() {
     if (_state.scenes.isEmpty) {
-      return const Center(
-        child: Text('Sin escenas cargadas aún...', style: TextStyle(color: Color(0xFF94A3B8))),
+      return Center(
+        child: Text('Cargando colección de escenas...', style: TextStyle(color: _p.textMuted)),
       );
     }
     return GridView.builder(
-      padding: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(8),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 170,
-        childAspectRatio: 2.25,
-        crossAxisSpacing: 8,
-        mainAxisSpacing: 8,
+        childAspectRatio: 2.45,
+        crossAxisSpacing: 6,
+        mainAxisSpacing: 6,
       ),
       itemCount: _state.scenes.length,
       itemBuilder: (ctx, i) {
@@ -637,40 +1552,40 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         final isActive = name == _state.activeScene ||
             (_state.studioMode && name == _state.previewScene);
         return Material(
-          color: isActive ? const Color(0xFF1D4ED8) : const Color(0xFF1A2336),
-          borderRadius: BorderRadius.circular(12),
+          color: isActive ? _p.primary : _p.bgButton,
+          borderRadius: BorderRadius.circular(4),
           child: InkWell(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(4),
             onTap: () async {
               await _bridge.executeAction({'action': 'switch_scene', 'scene': name});
               await _refreshState();
             },
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(4),
                 border: Border.all(
-                  color: isActive ? const Color(0xFF60A5FA) : const Color(0xFF2B3A55),
-                  width: isActive ? 1.8 : 1,
+                  color: isActive ? _p.primaryLight : _p.borderStrong,
+                  width: isActive ? 1.5 : 1,
                 ),
               ),
               child: Row(
                 children: [
                   Icon(
-                    isActive ? Icons.play_circle_filled_rounded : Icons.video_label_rounded,
-                    size: 18,
-                    color: isActive ? Colors.white : const Color(0xFF94A3B8),
+                    isActive ? Icons.play_arrow_rounded : Icons.video_label_rounded,
+                    size: 16,
+                    color: isActive ? Colors.white : _p.textMuted,
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       name,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
-                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: isActive ? FontWeight.w700 : FontWeight.w600,
+                        color: isActive ? Colors.white : _p.text,
                       ),
                     ),
                   ),
@@ -688,48 +1603,47 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       children: [
         Expanded(
           child: _state.sources.isEmpty
-              ? const Center(
+              ? Center(
                   child: Text('No hay fuentes en esta escena',
-                      style: TextStyle(color: Color(0xFF94A3B8))),
+                      style: TextStyle(color: _p.textMuted)),
                 )
               : ListView.separated(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(8),
                   itemCount: _state.sources.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 6),
+                  separatorBuilder: (_, _) => const SizedBox(height: 4),
                   itemBuilder: (ctx, i) {
                     final src = _state.sources[i];
                     return Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF1A2336),
-                        borderRadius: BorderRadius.circular(10),
+                        color: _p.bgButton,
+                        borderRadius: BorderRadius.circular(4),
                         border: Border.all(
-                          color: src.visible ? const Color(0xFF2B3A55) : const Color(0xFF1F2937),
+                          color: src.visible ? _p.borderStrong : _p.border,
                         ),
                       ),
                       child: Row(
                         children: [
                           Icon(
                             src.visible ? Icons.visibility_rounded : Icons.visibility_off_rounded,
-                            size: 18,
-                            color: src.visible ? const Color(0xFF38BDF8) : const Color(0xFF64748B),
+                            size: 17,
+                            color: src.visible ? _p.primaryLight : _p.textMuted,
                           ),
-                          const SizedBox(width: 10),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               src.name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 13,
+                                fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
-                                color: src.visible ? Colors.white : const Color(0xFF64748B),
+                                color: src.visible ? _p.text : _p.textMuted,
                               ),
                             ),
                           ),
                           Switch(
                             value: src.visible,
-                            activeThumbColor: const Color(0xFF38BDF8),
                             onChanged: (v) async {
                               await _bridge.executeAction({
                                 'action': 'set_source_visible',
@@ -745,23 +1659,16 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   },
                 ),
         ),
-        if (_hasQtFallback)
+        if (_hasDesktopFallback)
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
             child: SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: const Color(0xFF94A3B8),
-                  side: const BorderSide(color: Color(0xFF334155)),
-                ),
-                onPressed: () async {
-                  await _detachPreview();
-                  await _bridge.switchToQt();
-                },
-                icon: const Icon(Icons.add_box_outlined, size: 16),
-                label: const Text('Agregar fuentes, filtros y plugins en OBS Qt',
-                    style: TextStyle(fontSize: 12)),
+                onPressed: _confirmAndSwitchToDesktop,
+                icon: Icon(Icons.desktop_windows_rounded, size: 15, color: _p.primaryLight),
+                label: const Text('Abrir modo Escritorio para edición avanzada',
+                    style: TextStyle(fontSize: 11.5)),
               ),
             ),
           ),
@@ -783,12 +1690,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         final ch = _state.audio[i];
         final vol = _draggingVolumes[ch.name] ?? ch.volume;
         return Container(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 3),
           decoration: BoxDecoration(
-            color: const Color(0xFF1A2336),
-            borderRadius: BorderRadius.circular(12),
+            color: _p.bgButton,
+            borderRadius: BorderRadius.circular(4),
             border: Border.all(
-              color: ch.muted ? const Color(0xFF7F1D1D) : const Color(0xFF2B3A55),
+              color: ch.muted ? _p.liveRed : _p.borderStrong,
             ),
           ),
           child: Column(
@@ -976,6 +1883,855 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               ),
             );
           }).toList(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBrowserDocksTab() {
+    final hasDocks = _browserDocks.isNotEmpty;
+    final active = hasDocks
+        ? _browserDocks[_selectedDockIndex.clamp(0, _browserDocks.length - 1)]
+        : null;
+
+    return Column(
+      children: [
+        // Saved docks selector + add button
+        Container(
+          padding: const EdgeInsets.fromLTRB(8, 5, 8, 4),
+          color: _p.bgWindow,
+          child: Row(
+            children: [
+              if (_dockExpanded) ...[
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: _p.bgButton,
+                    foregroundColor: _p.text,
+                    side: BorderSide(color: _p.borderStrong),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    minimumSize: const Size(0, 30),
+                  ),
+                  onPressed: () {
+                    setState(() => _dockExpanded = false);
+                    _scheduleBrowserDockSync();
+                  },
+                  icon: Icon(Icons.close_fullscreen_rounded, size: 14, color: _p.primaryLight),
+                  label: const Text('Volver', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700)),
+                ),
+                const SizedBox(width: 6),
+              ],
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (int i = 0; i < _browserDocks.length; i++) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(right: 5),
+                          child: ChoiceChip(
+                            visualDensity: VisualDensity.compact,
+                            label: Text(
+                              _browserDocks[i].title,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: i == _selectedDockIndex ? Colors.white : _p.text,
+                              ),
+                            ),
+                            selected: i == _selectedDockIndex,
+                            selectedColor: _p.primary,
+                            backgroundColor: _p.bgButton,
+                            onSelected: (_) {
+                              setState(() => _selectedDockIndex = i);
+                              _scheduleBrowserDockSync();
+                            },
+                          ),
+                        ),
+                      ],
+                      ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(Icons.add_rounded, size: 15, color: _p.primaryLight),
+                        label: Text('Nuevo', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700, color: _p.text)),
+                        backgroundColor: _p.bgButton,
+                        onPressed: () => _openBrowserDockEditor(null),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (active != null) ...[
+          // Browser controls bar (Back, Forward, Reload, PC/Mobile, Edit, Expand)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: _p.bgBase,
+              border: Border(bottom: BorderSide(color: _p.border)),
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Atrás',
+                  onPressed: () => _bridge.browserDockNavigate(active.nativeId, 1),
+                  icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Adelante',
+                  onPressed: () => _bridge.browserDockNavigate(active.nativeId, 2),
+                  icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Recargar',
+                  onPressed: () => _bridge.browserDockNavigate(active.nativeId, 0),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: const Size(0, 30),
+                  ),
+                  onPressed: () async {
+                    setState(() => active.desktop = !active.desktop);
+                    await _bridge.browserDockNavigate(active.nativeId, 3);
+                    await _bridge.saveBrowserDocks(_browserDocks);
+                  },
+                  child: Text(
+                    active.desktop ? 'PC' : 'Móvil',
+                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800, color: Color(0xFF38BDF8)),
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Editar panel',
+                  onPressed: () => _openBrowserDockEditor(_selectedDockIndex),
+                  icon: const Icon(Icons.edit_rounded, size: 17),
+                ),
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: _dockExpanded ? 'Reducir' : 'Pantalla completa',
+                  onPressed: () {
+                    setState(() => _dockExpanded = !_dockExpanded);
+                    _scheduleBrowserDockSync();
+                  },
+                  icon: Icon(
+                    _dockExpanded ? Icons.close_fullscreen_rounded : Icons.open_in_full_rounded,
+                    size: 17,
+                    color: const Color(0xFF38BDF8),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          // Native Mozilla GeckoView renders into this exact rectangle!
+          Expanded(
+            child: Container(
+              key: _browserSlotKey,
+              color: const Color(0xFF181A20),
+              alignment: Alignment.center,
+              child: const Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2.2),
+                  ),
+                  SizedBox(height: 10),
+                  Text(
+                    'Cargando Mozilla Firefox (GeckoView)...',
+                    style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ] else
+          Expanded(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.language_rounded, size: 42, color: Color(0xFF475569)),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'No tenés paneles de navegador guardados',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Agregá YouTube Studio, Facebook, Twitch o tu chat (sincronizados con Escritorio y con motor Firefox GeckoView).',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                    ),
+                    const SizedBox(height: 14),
+                    FilledButton.icon(
+                      onPressed: () => _openBrowserDockEditor(null),
+                      icon: const Icon(Icons.add_rounded),
+                      label: const Text('Agregar panel navegador'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _openBrowserDockEditor(int? editIndex) async {
+    await _withDockSuspended(() async {
+      final existing = (editIndex != null && editIndex >= 0 && editIndex < _browserDocks.length)
+          ? _browserDocks[editIndex]
+          : null;
+      final titleCtrl = TextEditingController(text: existing?.title ?? '');
+      final urlCtrl = TextEditingController(text: existing?.url ?? 'https://');
+      bool desktop = existing?.desktop ?? true;
+
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: const Color(0xFF0E1525),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        builder: (ctx) {
+          return StatefulBuilder(
+            builder: (ctx, setSheet) {
+              return Padding(
+                padding: EdgeInsets.fromLTRB(
+                  18,
+                  14,
+                  18,
+                  MediaQuery.of(ctx).viewInsets.bottom + 18,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.language_rounded, color: Color(0xFF38BDF8)),
+                        const SizedBox(width: 8),
+                        Text(
+                          existing == null ? 'Nuevo panel navegador' : 'Editar panel navegador',
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                        ),
+                        const Spacer(),
+                        if (existing != null)
+                          TextButton.icon(
+                            onPressed: () async {
+                              final delId = existing.nativeId;
+                              setState(() {
+                                _browserDocks.removeAt(editIndex!);
+                                _startedDockIds.remove(delId);
+                                if (_selectedDockIndex >= _browserDocks.length) {
+                                  _selectedDockIndex = _browserDocks.isEmpty ? 0 : _browserDocks.length - 1;
+                                }
+                              });
+                              await _bridge.browserDockDestroy(delId);
+                              await _bridge.saveBrowserDocks(_browserDocks);
+                              if (ctx.mounted) Navigator.pop(ctx);
+                              _showSnack('Panel eliminado');
+                            },
+                            icon: const Icon(Icons.delete_outline_rounded, size: 17, color: Color(0xFFEF4444)),
+                            label: const Text('Eliminar', style: TextStyle(color: Color(0xFFEF4444))),
+                          ),
+                        IconButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: titleCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'Nombre del panel (ej. YouTube, Chat, Facebook)',
+                        filled: true,
+                        fillColor: const Color(0xFF0B1220),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: urlCtrl,
+                      keyboardType: TextInputType.url,
+                      decoration: InputDecoration(
+                        labelText: 'URL (ej. https://studio.youtube.com)',
+                        filled: true,
+                        fillColor: const Color(0xFF0B1220),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Modo Escritorio (PC)', style: TextStyle(fontSize: 13)),
+                      subtitle: const Text(
+                        'Recomendado para YouTube Studio y paneles web',
+                        style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                      ),
+                      value: desktop,
+                      onChanged: (v) => setSheet(() => desktop = v),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () async {
+                          final t = titleCtrl.text.trim();
+                          final u = urlCtrl.text.trim();
+                          if (t.isEmpty || u.isEmpty) {
+                            _showSnack('Completa nombre y URL', isError: true);
+                            return;
+                          }
+                          if (existing != null) {
+                            setState(() {
+                              existing.title = t;
+                              existing.url = u;
+                              existing.desktop = desktop;
+                            });
+                            await _bridge.browserDockUpsert(existing.nativeId, existing.url, existing.desktop);
+                          } else {
+                            final created = ObsBrowserDock(
+                              uuid: '${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}dock',
+                              title: t,
+                              url: u,
+                              desktop: desktop,
+                            );
+                            setState(() {
+                              _browserDocks.add(created);
+                              _selectedDockIndex = _browserDocks.length - 1;
+                            });
+                          }
+                          await _bridge.saveBrowserDocks(_browserDocks);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          _showSnack('Panel guardado (sincronizado con Escritorio)');
+                        },
+                        icon: const Icon(Icons.check_rounded),
+                        label: const Text('Guardar panel'),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          );
+        },
+      );
+      titleCtrl.dispose();
+      urlCtrl.dispose();
+    });
+  }
+}
+
+/// Full OBS Studio Settings screen (shared directly with OBS basic.ini & service.json).
+class ObsSettingsScreen extends StatefulWidget {
+  final ObsBridge bridge;
+  final ObsThemePalette palette;
+  final ObsDirectSettings initialSettings;
+  final String initialUiMode;
+  final ObsStudioState state;
+  final bool hasDesktopFallback;
+  final ValueChanged<String> onUiModeChanged;
+  final ValueChanged<String> onThemeChanged;
+  final Future<void> Function() onSwitchDesktop;
+
+  const ObsSettingsScreen({
+    super.key,
+    required this.bridge,
+    required this.palette,
+    required this.initialSettings,
+    required this.initialUiMode,
+    required this.state,
+    required this.hasDesktopFallback,
+    required this.onUiModeChanged,
+    required this.onThemeChanged,
+    required this.onSwitchDesktop,
+  });
+
+  @override
+  State<ObsSettingsScreen> createState() => _ObsSettingsScreenState();
+}
+
+class _ObsSettingsScreenState extends State<ObsSettingsScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabs;
+  late ObsDirectSettings _cfg;
+  late String _uiMode;
+  late TextEditingController _serverCtrl;
+  late TextEditingController _keyCtrl;
+  late TextEditingController _recPathCtrl;
+  bool _obscureKey = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabs = TabController(length: 4, vsync: this);
+    _cfg = widget.initialSettings;
+    _uiMode = widget.initialUiMode;
+    _serverCtrl = TextEditingController(text: _cfg.server);
+    _keyCtrl = TextEditingController(text: _cfg.key);
+    _recPathCtrl = TextEditingController(text: _cfg.recPath);
+  }
+
+  @override
+  void dispose() {
+    _tabs.dispose();
+    _serverCtrl.dispose();
+    _keyCtrl.dispose();
+    _recPathCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveAll() async {
+    setState(() => _saving = true);
+    _cfg.server = _serverCtrl.text.trim();
+    _cfg.key = _keyCtrl.text.trim();
+    _cfg.recPath = _recPathCtrl.text.trim();
+    final ok = await widget.bridge.saveSettings(_cfg);
+    await widget.bridge.setDefaultUiMode(_uiMode);
+    widget.onUiModeChanged(_uiMode);
+    if (!mounted) return;
+    setState(() => _saving = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(ok ? 'Ajustes guardados en el perfil OBS' : 'Error al guardar ajustes'),
+        backgroundColor: ok ? const Color(0xFF065F46) : const Color(0xFF991B1B),
+      ),
+    );
+    if (ok) Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = obsThemeForId(_cfg.theme);
+    return Scaffold(
+      backgroundColor: pal.bgWindow,
+      appBar: AppBar(
+        backgroundColor: pal.bgBase,
+        foregroundColor: pal.text,
+        title: Row(
+          children: [
+            Image.asset('assets/obs_logo.png', width: 22, height: 22),
+            const SizedBox(width: 8),
+            const Text('Ajustes de OBS Studio', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+          ],
+        ),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: FilledButton.icon(
+              onPressed: _saving ? null : _saveAll,
+              icon: const Icon(Icons.save_rounded, size: 16),
+              label: Text(_saving ? 'Guardando...' : 'Aplicar'),
+            ),
+          ),
+        ],
+        bottom: TabBar(
+          controller: _tabs,
+          indicatorColor: const Color(0xFF38BDF8),
+          labelColor: const Color(0xFF38BDF8),
+          unselectedLabelColor: const Color(0xFF94A3B8),
+          tabs: const [
+            Tab(icon: Icon(Icons.sensors_rounded, size: 18), text: 'Emisión'),
+            Tab(icon: Icon(Icons.tune_rounded, size: 18), text: 'Salida'),
+            Tab(icon: Icon(Icons.aspect_ratio_rounded, size: 18), text: 'Video'),
+            Tab(icon: Icon(Icons.settings_applications_rounded, size: 18), text: 'Audio / App'),
+          ],
+        ),
+      ),
+      body: TabBarView(
+        controller: _tabs,
+        children: [
+          _buildStreamTab(),
+          _buildOutputTab(),
+          _buildVideoTab(),
+          _buildAudioAndGeneralTab(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStreamTab() {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text('Plataforma de transmisión',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: kStreamPlatforms.map((p) {
+            final active = _cfg.platform == p.id;
+            return ChoiceChip(
+              avatar: Icon(p.icon, size: 16, color: active ? Colors.white : p.accent),
+              label: Text(p.label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+              selected: active,
+              selectedColor: p.accent.withValues(alpha: 0.85),
+              backgroundColor: const Color(0xFF1A2336),
+              onSelected: (_) {
+                setState(() {
+                  _cfg.platform = p.id;
+                  _serverCtrl.text = p.defaultServer;
+                });
+              },
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _serverCtrl,
+          decoration: InputDecoration(
+            labelText: 'Servidor (RTMP / RTMPS / SRT)',
+            filled: true,
+            fillColor: const Color(0xFF131B2B),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _keyCtrl,
+          obscureText: _obscureKey,
+          decoration: InputDecoration(
+            labelText: 'Clave de transmisión (Stream Key)',
+            filled: true,
+            fillColor: const Color(0xFF131B2B),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+            suffixIcon: IconButton(
+              onPressed: () => setState(() => _obscureKey = !_obscureKey),
+              icon: Icon(_obscureKey ? Icons.visibility_rounded : Icons.visibility_off_rounded),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Reconexión automática'),
+          subtitle: const Text('Reintenta automáticamente si cae la red'),
+          value: _cfg.reconnect,
+          onChanged: (v) => setState(() => _cfg.reconnect = v),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildOutputTab() {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text('Codificador de video por hardware',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'android_mediacodec_h264', label: Text('H.264 (Hardware)')),
+            ButtonSegment(value: 'android_mediacodec_hevc', label: Text('HEVC / H.265 (HW)')),
+          ],
+          selected: {_cfg.encoder == 'android_mediacodec_hevc' ? 'android_mediacodec_hevc' : 'android_mediacodec_h264'},
+          onSelectionChanged: (s) => setState(() => _cfg.encoder = s.first),
+        ),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            const Text('Bitrate de video', style: TextStyle(fontWeight: FontWeight.w700)),
+            const Spacer(),
+            Text('${_cfg.vBitrate} kbps', style: const TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.w800)),
+          ],
+        ),
+        Slider(
+          min: 1000,
+          max: 20000,
+          divisions: 38,
+          value: _cfg.vBitrate.toDouble().clamp(1000, 20000),
+          onChanged: (v) => setState(() => _cfg.vBitrate = (v / 500).round() * 500),
+        ),
+        const SizedBox(height: 12),
+        const Text('Bitrate de audio (AAC)',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [96, 128, 160, 192, 256, 320].map((b) {
+            return ChoiceChip(
+              label: Text('$b kbps'),
+              selected: _cfg.aBitrate == b,
+              onSelected: (_) => setState(() => _cfg.aBitrate = b),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 18),
+        const Text('Formato de grabación',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'mp4', label: Text('MP4')),
+            ButtonSegment(value: 'mkv', label: Text('MKV')),
+            ButtonSegment(value: 'flv', label: Text('FLV')),
+          ],
+          selected: {_cfg.recFormat},
+          onSelectionChanged: (s) => setState(() => _cfg.recFormat = s.first),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _recPathCtrl,
+          decoration: InputDecoration(
+            labelText: 'Carpeta de grabaciones',
+            filled: true,
+            fillColor: const Color(0xFF131B2B),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildVideoTab() {
+    const resolutions = [
+      (1920, 1080, '1080p Horizontal (1920×1080)'),
+      (1280, 720, '720p Horizontal (1280×720)'),
+      (1080, 1920, '1080p Vertical (1080×1920)'),
+      (720, 1280, '720p Vertical (720×1280)'),
+    ];
+    final locked = widget.state.streaming || widget.state.recording;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (locked)
+          Container(
+            margin: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF78350F).withValues(alpha: 0.4),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFF59E0B)),
+            ),
+            child: const Text(
+              'Detené la transmisión/grabación para aplicar cambios de resolución o FPS en vivo.',
+              style: TextStyle(fontSize: 12, color: Color(0xFFFDE68A)),
+            ),
+          ),
+        const Text('Resolución de lienzo (Base)',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        ...resolutions.map((r) {
+          final sel = _cfg.baseW == r.$1 && _cfg.baseH == r.$2;
+          return ListTile(
+            dense: true,
+            leading: Icon(
+              sel ? Icons.radio_button_checked : Icons.radio_button_off,
+              color: sel ? const Color(0xFF3B82F6) : const Color(0xFF64748B),
+              size: 20,
+            ),
+            title: Text(r.$3, style: const TextStyle(fontSize: 13)),
+            onTap: () => setState(() {
+              _cfg.baseW = r.$1;
+              _cfg.baseH = r.$2;
+            }),
+          );
+        }),
+        const Divider(height: 24),
+        const Text('Resolución de salida (Stream / Grabación)',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        ...resolutions.map((r) {
+          final sel = _cfg.outW == r.$1 && _cfg.outH == r.$2;
+          return ListTile(
+            dense: true,
+            leading: Icon(
+              sel ? Icons.radio_button_checked : Icons.radio_button_off,
+              color: sel ? const Color(0xFF3B82F6) : const Color(0xFF64748B),
+              size: 20,
+            ),
+            title: Text(r.$3, style: const TextStyle(fontSize: 13)),
+            onTap: () => setState(() {
+              _cfg.outW = r.$1;
+              _cfg.outH = r.$2;
+            }),
+          );
+        }),
+        const Divider(height: 24),
+        const Text('Fotogramas por segundo (FPS)',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 30, label: Text('30 FPS')),
+            ButtonSegment(value: 60, label: Text('60 FPS')),
+          ],
+          selected: {_cfg.fps >= 45 ? 60 : 30},
+          onSelectionChanged: (s) => setState(() => _cfg.fps = s.first),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAudioAndGeneralTab() {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text('Frecuencia de muestreo de audio',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 48000, label: Text('48 kHz')),
+            ButtonSegment(value: 44100, label: Text('44.1 kHz')),
+          ],
+          selected: {_cfg.sampleRate == 44100 ? 44100 : 48000},
+          onSelectionChanged: (s) => setState(() => _cfg.sampleRate = s.first),
+        ),
+        const SizedBox(height: 16),
+        const Text('Canales de audio',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(value: 'Stereo', label: Text('Estéreo')),
+            ButtonSegment(value: 'Mono', label: Text('Mono')),
+          ],
+          selected: {_cfg.channels == 'Mono' ? 'Mono' : 'Stereo'},
+          onSelectionChanged: (s) => setState(() => _cfg.channels = s.first),
+        ),
+        const Divider(height: 28),
+        Text('Tema de OBS Studio (sincronizado con Escritorio)',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: obsThemeForId(_cfg.theme).textMuted)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final th in kObsThemes)
+              InkWell(
+                borderRadius: BorderRadius.circular(5),
+                onTap: () async {
+                  setState(() => _cfg.theme = th.id);
+                  widget.onThemeChanged(th.id);
+                  await widget.bridge.executeAction({'action': 'set_theme', 'theme': th.id});
+                },
+                child: Container(
+                  width: 112,
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: th.bgBase,
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(
+                      color: obsThemeForId(_cfg.theme).id == th.id ? th.primaryLight : th.borderStrong,
+                      width: obsThemeForId(_cfg.theme).id == th.id ? 2 : 1,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 14,
+                        height: 14,
+                        decoration: BoxDecoration(
+                          color: th.primary,
+                          borderRadius: BorderRadius.circular(3),
+                          border: Border.all(color: th.primaryLight),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          th.label,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: th.text,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const Divider(height: 28),
+        const Text('Interfaz predeterminada al abrir OBS',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Color(0xFF94A3B8))),
+        const SizedBox(height: 8),
+        SegmentedButton<String>(
+          segments: const [
+            ButtonSegment(
+              value: 'flutter',
+              icon: Icon(Icons.phone_android_rounded),
+              label: Text('Modo Móvil'),
+            ),
+            ButtonSegment(
+              value: 'qt',
+              icon: Icon(Icons.desktop_windows_rounded),
+              label: Text('Escritorio'),
+            ),
+          ],
+          selected: {_uiMode},
+          onSelectionChanged: (s) => setState(() => _uiMode = s.first),
+        ),
+        const SizedBox(height: 16),
+        OutlinedButton.icon(
+          onPressed: widget.bridge.openWebRemoteQr,
+          icon: const Icon(Icons.qr_code_2_rounded),
+          label: const Text('Control Remoto Web (QR Wi-Fi)'),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: widget.bridge.toggleFloatingOverlay,
+          icon: const Icon(Icons.picture_in_picture_alt_rounded),
+          label: const Text('Mostrar / ocultar Overlay Flotante'),
+        ),
+        const SizedBox(height: 12),
+        if (widget.hasDesktopFallback)
+          FilledButton.tonalIcon(
+            onPressed: () async {
+              Navigator.pop(context);
+              await widget.onSwitchDesktop();
+            },
+            icon: const Icon(Icons.desktop_windows_rounded),
+            label: const Text('Cambiar ahora a modo Escritorio (Qt independiente)'),
+          ),
+        const SizedBox(height: 18),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0B1220),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFF1F2D45)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Estado del motor (Proceso independiente)',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5, color: Color(0xFF38BDF8))),
+              const SizedBox(height: 6),
+              Text('Arquitectura: libobs directo (Qt6 apagado · 0 MB Qt)',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1))),
+              Text('FPS activos: ${widget.state.fps.toStringAsFixed(1)} · Render: ${widget.state.renderMs.toStringAsFixed(1)} ms',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1))),
+              if (widget.state.tempC > 0 || widget.state.ramMb > 0)
+                Text(
+                  'Temp: ${widget.state.tempC.toStringAsFixed(1)} °C · Batería: ${widget.state.battery}% · RAM: ${widget.state.ramMb} MB',
+                  style: const TextStyle(fontSize: 12, color: Color(0xFFFBBF24)),
+                ),
+            ],
+          ),
         ),
       ],
     );

@@ -34,16 +34,28 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User initiated live broadcast and active studio session of locally composed OBS video scenes and mixed audio." />
         </service>
         <activity
-            android:name=".QtObsActivity"
+            android:name=".LauncherActivity"
             android:exported="true"
-            android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape"
-            android:windowSoftInputMode="adjustPan|stateHidden"
-            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density">
+            android:noHistory="true"
+            android:theme="@style/Theme.ObsStudio">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity
+            android:name=".ModeSwitchActivity"
+            android:exported="false"
+            android:process=":switch"
+            android:noHistory="true"
+            android:theme="@style/Theme.ObsStudio" />
+        <activity
+            android:name=".QtObsActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:windowSoftInputMode="adjustPan|stateHidden"
+            android:configChanges="orientation|uiMode|screenLayout|screenSize|smallestScreenSize|layoutDirection|locale|fontScale|keyboard|keyboardHidden|navigation|mcc|mnc|density">
             <meta-data android:name="android.app.lib_name" android:value="obs-studio" />
             <meta-data android:name="android.app.arguments" android:value="" />
             <meta-data android:name="android.app.background_running" android:value="true" />
@@ -51,7 +63,7 @@
         <activity
             android:name=".FlutterStudioActivity"
             android:exported="false"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:screenOrientation="fullUser"
             android:theme="@style/Theme.ObsStudio"
             android:hardwareAccelerated="true"

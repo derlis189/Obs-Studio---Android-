@@ -96,7 +96,7 @@ public final class BgSegmenterManager {
         if (rgba == null || width <= 0 || height <= 0 || rgba.length < width * height * 4) return;
         WorkerInstance worker = sInstances.get(instanceId);
         if (worker == null) {
-            Context context = QtObsActivity.getAppContext();
+            Context context = ObsHost.getAppContext();
             if (context == null) return;
             try {
                 WorkerInstance created = new WorkerInstance(instanceId, context);

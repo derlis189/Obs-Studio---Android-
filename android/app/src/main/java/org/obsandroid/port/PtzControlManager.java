@@ -555,7 +555,7 @@ public final class PtzControlManager {
     }
 
     private static void showPadToast(String msg) {
-        QtObsActivity act = QtObsActivity.getActiveInstance();
+        android.app.Activity act = ObsHost.getActiveActivity();
         if (act != null && !act.isFinishing()) {
             act.runOnUiThread(() -> Toast.makeText(act, msg, Toast.LENGTH_SHORT).show());
         }
