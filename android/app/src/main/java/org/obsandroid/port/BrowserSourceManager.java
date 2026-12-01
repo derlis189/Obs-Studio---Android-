@@ -626,8 +626,18 @@ public final class BrowserSourceManager {
             }
             if (inst.webView == null) {
                 inst.webView = createConfiguredWebView(activity, inst);
-                inst.audioBridge = new PageAudioBridge(inst);
-                inst.webView.addJavascriptInterface(inst.audioBridge, "ObsPageAudio");
+                final PageAudioBridge audioBridge = new PageAudioBridge(inst);
+                inst.audioBridge = audioBridge;
+                inst.webView.addJavascriptInterface(audioBridge, "ObsPageAudio");
+                if (inst.id > 0 && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+                        && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
+                    WebViewCompat.addWebMessageListener(inst.webView, "ObsPageAudioBin",
+                        java.util.Collections.singleton("*"),
+                        (view, message, sourceOrigin, mainFrame, reply) -> {
+                            if (!mainFrame || message.getType() != WebMessageCompat.TYPE_ARRAY_BUFFER) return;
+                            audioBridge.pcmBinary(message.getArrayBuffer());
+                        });
+                }
             } else {
                 inst.webView.setBackgroundColor(inst.transparent ? Color.TRANSPARENT : Color.BLACK);
             }
@@ -832,8 +842,23 @@ public final class BrowserSourceManager {
         final BrowserInstance instance;
         long base, frames, lastDelivery, nextAllowed;
         int previousRate;
+        byte[] reusablePcm;
         PageAudioBridge(BrowserInstance instance) { this.instance = instance; }
         synchronized void reset() { base = frames = lastDelivery = nextAllowed = 0; }
+        synchronized void pcmBinary(byte[] packet) {
+            if (!instance.captureAudio || instance.destroyed || !instance.captureActive() || instance.id <= 0
+                    || packet == null || packet.length < 136 || packet.length > 8200) return;
+            int sampleRate = (packet[0] & 0xFF) | ((packet[1] & 0xFF) << 8)
+                    | ((packet[2] & 0xFF) << 16) | ((packet[3] & 0xFF) << 24);
+            int channels = (packet[4] & 0xFF) | ((packet[5] & 0xFF) << 8)
+                    | ((packet[6] & 0xFF) << 16) | ((packet[7] & 0xFF) << 24);
+            int pcmLen = packet.length - 8;
+            if (sampleRate < 8000 || sampleRate > 96000 || channels < 1 || channels > 2
+                    || pcmLen % (channels * 2) != 0) return;
+            if (reusablePcm == null || reusablePcm.length != pcmLen) reusablePcm = new byte[pcmLen];
+            System.arraycopy(packet, 8, reusablePcm, 0, pcmLen);
+            deliverPcm(reusablePcm, sampleRate, channels);
+        }
         @JavascriptInterface public synchronized void pcm(String encoded, int sampleRate, int channels) {
             if (!instance.captureAudio || instance.destroyed || !instance.captureActive() || instance.id <= 0
                     || encoded == null || encoded.length() > 12000 || sampleRate < 8000 || sampleRate > 96000
@@ -841,18 +866,21 @@ public final class BrowserSourceManager {
             try {
                 byte[] pcm = Base64.decode(encoded, Base64.DEFAULT);
                 if (pcm.length < 128 || pcm.length > 8192 || pcm.length % (channels * 2) != 0) return;
-                long now = System.nanoTime();
-                if (now + 100_000_000L < nextAllowed) return;
-                int count = pcm.length / (channels * 2);
-                long duration = count * 1_000_000_000L / sampleRate;
-                nextAllowed = Math.max(now - 100_000_000L, nextAllowed) + duration;
-                if (base == 0 || sampleRate != previousRate || now - lastDelivery > 250_000_000L) {
-                    base = now - duration; frames = 0; previousRate = sampleRate;
-                }
-                long timestamp = base + frames * 1_000_000_000L / sampleRate;
-                NativeBridge.pushBrowserAudio(instance.id, pcm, channels, sampleRate, timestamp);
-                frames += count; lastDelivery = now;
+                deliverPcm(pcm, sampleRate, channels);
             } catch (IllegalArgumentException ignored) { }
+        }
+        private void deliverPcm(byte[] pcm, int sampleRate, int channels) {
+            long now = System.nanoTime();
+            if (now + 100_000_000L < nextAllowed) return;
+            int count = pcm.length / (channels * 2);
+            long duration = count * 1_000_000_000L / sampleRate;
+            nextAllowed = Math.max(now - 100_000_000L, nextAllowed) + duration;
+            if (base == 0 || sampleRate != previousRate || now - lastDelivery > 250_000_000L) {
+                base = now - duration; frames = 0; previousRate = sampleRate;
+            }
+            long timestamp = base + frames * 1_000_000_000L / sampleRate;
+            NativeBridge.pushBrowserAudio(instance.id, pcm, channels, sampleRate, timestamp);
+            frames += count; lastDelivery = now;
         }
     }
 

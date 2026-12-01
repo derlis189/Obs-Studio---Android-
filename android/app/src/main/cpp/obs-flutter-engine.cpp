@@ -40,6 +40,9 @@
 #include "android-vmix-color-filter.h"
 #include "android-vst2-filter.h"
 #include "android-voice-modulator-filter.h"
+#include "android-freeze-filter.h"
+#include "android-shader-filter.h"
+#include "android-audio-monitor.h"
 #include "android-session-gate.h"
 #include "obs-flutter-engine.h"
 #include "android-output-keepalive.h"
@@ -870,6 +873,9 @@ void register_android_builtin_sources()
     android_vmix_color_filter_register();
     android_vst2_register();
     android_voice_modulator_register();
+    android_freeze_filter_register();
+    android_shader_filter_register();
+    android_audio_monitor_register();
 }
 
 void load_scene_collection_from_disk()
@@ -1553,7 +1559,8 @@ bool fe_start_record_locked()
     char stamp[64];
     strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &tmv);
     const bool isFlv = (g_cfg.recFormat == "flv");
-    std::string ext = isFlv ? "flv" : "mp4";
+    const bool isMov = (g_cfg.recFormat == "mov");
+    std::string ext = isFlv ? "flv" : (isMov ? "mov" : "mp4");
     std::string outPath = dir + "/OBS_" + stamp + "_" + std::to_string(monotonic_ms()) + "." + ext;
 
     obs_data_t *vSet = obs_data_create();
@@ -1586,7 +1593,7 @@ bool fe_start_record_locked()
 
     obs_data_t *outSet = obs_data_create();
     obs_data_set_string(outSet, "path", outPath.c_str());
-    const char *muxId = isFlv ? "flv_output" : "mp4_output";
+    const char *muxId = isFlv ? "flv_output" : (isMov ? "mov_output" : "mp4_output");
     g_rec_out = obs_output_create(muxId, "Direct Rec Output", outSet, nullptr);
     obs_data_release(outSet);
 

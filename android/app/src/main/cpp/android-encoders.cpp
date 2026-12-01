@@ -31,7 +31,8 @@ std::mutex codec_budget_mutex;
 std::unordered_map<std::string, int> active_codec_counts;
 std::atomic<int> active_surface_codecs{0};
 std::atomic<int> active_buffer_codecs{0};
-std::atomic<uint64_t> surface_frames{0}, cpu_frames{0}, encode_ns{0}, encode_calls{0}, encode_max_ns{0};
+std::atomic<uint64_t> surface_frames{0}, rgba_surface_frames{0}, sticky_egl_hits{0}, cpu_frames{0}, encode_ns{0}, encode_calls{0}, encode_max_ns{0};
+std::atomic<uint64_t> surface_gen_seq{1};
 struct EncodeTiming {
     uint64_t start{os_gettime_ns()};
     ~EncodeTiming() {
@@ -76,6 +77,16 @@ void main() {
 }
 )";
 
+constexpr const char *kRgbaBlitFS = R"(#version 300 es
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_tex_rgba;
+out vec4 fragColor;
+void main() {
+    fragColor = vec4(texture(u_tex_rgba, v_uv).rgb, 1.0);
+}
+)";
+
 GLuint compile_shader(GLenum type, const char *src)
 {
     GLuint sh = glCreateShader(type);
@@ -94,10 +105,10 @@ GLuint compile_shader(GLenum type, const char *src)
     return sh;
 }
 
-GLuint create_nv12_program()
+GLuint create_shader_program(const char *fs_src)
 {
     GLuint vs = compile_shader(GL_VERTEX_SHADER, kNv12ToRgbVS);
-    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, kNv12ToRgbFS);
+    GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fs_src);
     if (!vs || !fs) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
@@ -120,6 +131,167 @@ GLuint create_nv12_program()
     }
     return prog;
 }
+
+struct StickyEncoderEgl {
+    EGLDisplay dpy{EGL_NO_DISPLAY};
+    EGLContext share_ctx{EGL_NO_CONTEXT};
+    EGLContext ctx{EGL_NO_CONTEXT};
+    EGLSurface bound_surface{EGL_NO_SURFACE};
+    uint64_t bound_surface_gen{0};
+    uint32_t bound_w{0}, bound_h{0};
+    GLuint nv12_prog{0};
+    GLuint rgba_prog{0};
+    GLuint active_prog{0};
+    GLuint vao{0};
+    GLuint sampler{0};
+    GLint loc_tex_y{-1}, loc_tex_uv{-1}, loc_bias_scale{-1}, loc_yuv_mat{-1};
+    GLint loc_tex_rgba{-1};
+    video_colorspace last_cs{VIDEO_CS_DEFAULT};
+    video_range_type last_range{VIDEO_RANGE_DEFAULT};
+
+    ~StickyEncoderEgl() { destroy(); }
+
+    void destroy() {
+        if (dpy != EGL_NO_DISPLAY) {
+            if (ctx != EGL_NO_CONTEXT) {
+                if (eglGetCurrentContext() == ctx) {
+                    if (nv12_prog) { glDeleteProgram(nv12_prog); nv12_prog = 0; }
+                    if (rgba_prog) { glDeleteProgram(rgba_prog); rgba_prog = 0; }
+                    if (vao) { glDeleteVertexArrays(1, &vao); vao = 0; }
+                    if (sampler) { glDeleteSamplers(1, &sampler); sampler = 0; }
+                    eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                }
+                eglDestroyContext(dpy, ctx);
+                ctx = EGL_NO_CONTEXT;
+            }
+        }
+        dpy = EGL_NO_DISPLAY;
+        share_ctx = EGL_NO_CONTEXT;
+        bound_surface = EGL_NO_SURFACE;
+        bound_surface_gen = 0;
+        bound_w = bound_h = 0;
+        nv12_prog = rgba_prog = active_prog = vao = sampler = 0;
+        last_cs = VIDEO_CS_DEFAULT;
+        last_range = VIDEO_RANGE_DEFAULT;
+    }
+
+    bool bind(EGLDisplay target_dpy, EGLConfig cfg, EGLContext target_share,
+              EGLSurface surface, uint64_t gen, uint32_t w, uint32_t h) {
+        if (ctx != EGL_NO_CONTEXT && (dpy != target_dpy || share_ctx != target_share)) {
+            destroy();
+        }
+        if (ctx == EGL_NO_CONTEXT) {
+            const EGLint ctx_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+            ctx = eglCreateContext(target_dpy, cfg, target_share, ctx_attrs);
+            if (ctx == EGL_NO_CONTEXT) return false;
+            dpy = target_dpy;
+            share_ctx = target_share;
+            if (!eglMakeCurrent(dpy, surface, surface, ctx)) {
+                destroy();
+                return false;
+            }
+            nv12_prog = create_shader_program(kNv12ToRgbFS);
+            rgba_prog = create_shader_program(kRgbaBlitFS);
+            if (!nv12_prog || !rgba_prog) {
+                destroy();
+                return false;
+            }
+            glGenVertexArrays(1, &vao);
+            glGenSamplers(1, &sampler);
+            glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            loc_tex_y = glGetUniformLocation(nv12_prog, "u_tex_y");
+            loc_tex_uv = glGetUniformLocation(nv12_prog, "u_tex_uv");
+            loc_bias_scale = glGetUniformLocation(nv12_prog, "u_bias_scale");
+            loc_yuv_mat = glGetUniformLocation(nv12_prog, "u_yuv_to_rgb");
+            loc_tex_rgba = glGetUniformLocation(rgba_prog, "u_tex_rgba");
+
+            glUseProgram(nv12_prog);
+            glUniform1i(loc_tex_y, 0);
+            glUniform1i(loc_tex_uv, 1);
+            glUseProgram(rgba_prog);
+            glUniform1i(loc_tex_rgba, 0);
+            active_prog = rgba_prog;
+
+            glDisable(GL_BLEND);
+            glDisable(GL_DEPTH_TEST);
+            glDisable(GL_SCISSOR_TEST);
+            glDisable(GL_CULL_FACE);
+            glBindSampler(0, sampler);
+            glBindSampler(1, sampler);
+            glBindVertexArray(vao);
+            eglSwapInterval(dpy, 0);
+            glViewport(0, 0, GLsizei(w), GLsizei(h));
+            bound_surface = surface;
+            bound_surface_gen = gen;
+            bound_w = w;
+            bound_h = h;
+            return true;
+        }
+        if (bound_surface == surface && bound_surface_gen == gen &&
+            eglGetCurrentContext() == ctx && eglGetCurrentSurface(EGL_DRAW) == surface) {
+            sticky_egl_hits.fetch_add(1, std::memory_order_relaxed);
+            if (bound_w != w || bound_h != h) {
+                glViewport(0, 0, GLsizei(w), GLsizei(h));
+                bound_w = w;
+                bound_h = h;
+            }
+            return true;
+        }
+        if (!eglMakeCurrent(dpy, surface, surface, ctx)) {
+            return false;
+        }
+        eglSwapInterval(dpy, 0);
+        glViewport(0, 0, GLsizei(w), GLsizei(h));
+        bound_surface = surface;
+        bound_surface_gen = gen;
+        bound_w = w;
+        bound_h = h;
+        return true;
+    }
+
+    void use_rgba() {
+        if (active_prog != rgba_prog) {
+            glUseProgram(rgba_prog);
+            active_prog = rgba_prog;
+        }
+    }
+
+    void use_nv12(video_colorspace cs, video_range_type rng) {
+        if (active_prog != nv12_prog) {
+            glUseProgram(nv12_prog);
+            active_prog = nv12_prog;
+        }
+        if (last_cs != cs || last_range != rng) {
+            const bool full = (rng == VIDEO_RANGE_FULL);
+            const float bias_scale[4] = {
+                full ? 0.0f : (16.0f / 255.0f),
+                full ? 1.0f : (255.0f / 219.0f),
+                128.0f / 255.0f,
+                full ? 1.0f : (255.0f / 224.0f)
+            };
+            glUniform4fv(loc_bias_scale, 1, bias_scale);
+            static constexpr float kMat709[9] = {
+                1.0f, 1.0f, 1.0f,
+                0.0f, -0.187324f, 1.8556f,
+                1.5748f, -0.468124f, 0.0f
+            };
+            static constexpr float kMat601[9] = {
+                1.0f, 1.0f, 1.0f,
+                0.0f, -0.344136f, 1.772f,
+                1.402f, -0.714136f, 0.0f
+            };
+            glUniformMatrix3fv(loc_yuv_mat, 1, GL_FALSE,
+                               cs == VIDEO_CS_601 ? kMat601 : kMat709);
+            last_cs = cs;
+            last_range = rng;
+        }
+    }
+};
+
+thread_local StickyEncoderEgl tls_encoder_egl;
 
 struct QueuedPacket {
     std::vector<uint8_t> data;
@@ -149,16 +321,14 @@ struct Encoder {
     std::deque<QueuedPacket> output_queue;
     std::atomic<bool> extra_ready{};
 
-    // Zero-copy GPU Surface encoding state (EGL shared context -> AMediaCodec ANativeWindow)
+    // Zero-copy GPU Surface encoding state (per-thread sticky EGL context -> AMediaCodec ANativeWindow)
     ANativeWindow *input_window{};
     EGLDisplay egl_display{EGL_NO_DISPLAY};
-    EGLContext egl_ctx{EGL_NO_CONTEXT};
+    EGLConfig egl_config{nullptr};
+    EGLContext egl_share_ctx{EGL_NO_CONTEXT};
     EGLSurface egl_surface{EGL_NO_SURFACE};
+    uint64_t surface_gen{0};
     PFN_eglPresentationTimeANDROID set_pts_fn{};
-    GLuint gl_prog{0};
-    GLuint gl_vao{0};
-    GLuint gl_sampler{0};
-    GLint loc_tex_y{-1}, loc_tex_uv{-1}, loc_bias_scale{-1}, loc_yuv_mat{-1};
     video_colorspace colorspace{VIDEO_CS_709};
     video_range_type range{VIDEO_RANGE_PARTIAL};
     std::unordered_map<const gs_texture_t *, GLuint> tex_cache;
@@ -181,31 +351,24 @@ struct Encoder {
 
     void cleanup_egl() {
         if (egl_display != EGL_NO_DISPLAY) {
-            if (egl_ctx != EGL_NO_CONTEXT && egl_surface != EGL_NO_SURFACE) {
-                if (eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_ctx)) {
-                    if (gl_prog) { glDeleteProgram(gl_prog); gl_prog = 0; }
-                    if (gl_vao) { glDeleteVertexArrays(1, &gl_vao); gl_vao = 0; }
-                    if (gl_sampler) { glDeleteSamplers(1, &gl_sampler); gl_sampler = 0; }
-                }
-            }
-            eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-            if (egl_ctx != EGL_NO_CONTEXT) {
-                eglDestroyContext(egl_display, egl_ctx);
-                egl_ctx = EGL_NO_CONTEXT;
-            }
             if (egl_surface != EGL_NO_SURFACE) {
+                if (eglGetCurrentSurface(EGL_DRAW) == egl_surface) {
+                    eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+                    tls_encoder_egl.bound_surface = EGL_NO_SURFACE;
+                    tls_encoder_egl.bound_surface_gen = 0;
+                }
                 eglDestroySurface(egl_display, egl_surface);
                 egl_surface = EGL_NO_SURFACE;
             }
             egl_display = EGL_NO_DISPLAY;
         }
+        egl_config = nullptr;
+        egl_share_ctx = EGL_NO_CONTEXT;
+        surface_gen = 0;
         if (input_window) {
             ANativeWindow_release(input_window);
             input_window = nullptr;
         }
-        gl_prog = 0;
-        gl_vao = 0;
-        gl_sampler = 0;
         tex_cache.clear();
         surface_mode = false;
     }
@@ -436,68 +599,15 @@ struct Encoder {
             reset_codec();
             return fail("eglCreateWindowSurface failed for MediaCodec Surface");
         }
-        const EGLint ctx_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
-        egl_ctx = eglCreateContext(dpy, cfg, share_ctx, ctx_attrs);
-        if (egl_ctx == EGL_NO_CONTEXT) {
-            reset_codec();
-            return fail("Shared eglCreateContext failed for MediaCodec Surface");
-        }
-        if (!eglMakeCurrent(dpy, egl_surface, egl_surface, egl_ctx)) {
-            reset_codec();
-            return fail("eglMakeCurrent failed for MediaCodec Surface");
-        }
-
-        gl_prog = create_nv12_program();
-        if (!gl_prog) {
-            reset_codec();
-            return fail("Failed to compile NV12->RGB GLES shader for MediaCodec Surface");
-        }
-        glGenVertexArrays(1, &gl_vao);
-        glGenSamplers(1, &gl_sampler);
-        glSamplerParameteri(gl_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glSamplerParameteri(gl_sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glSamplerParameteri(gl_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glSamplerParameteri(gl_sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        loc_tex_y = glGetUniformLocation(gl_prog, "u_tex_y");
-        loc_tex_uv = glGetUniformLocation(gl_prog, "u_tex_uv");
-        loc_bias_scale = glGetUniformLocation(gl_prog, "u_bias_scale");
-        loc_yuv_mat = glGetUniformLocation(gl_prog, "u_yuv_to_rgb");
+        egl_config = cfg;
+        egl_share_ctx = share_ctx;
+        surface_gen = surface_gen_seq.fetch_add(1, std::memory_order_relaxed);
         set_pts_fn = reinterpret_cast<PFN_eglPresentationTimeANDROID>(eglGetProcAddress("eglPresentationTimeANDROID"));
 
-        eglSwapInterval(dpy, 0);
-        glViewport(0, 0, GLsizei(width), GLsizei(height));
-        glDisable(GL_BLEND);
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_SCISSOR_TEST);
-        glDisable(GL_CULL_FACE);
-        glUseProgram(gl_prog);
-        glUniform1i(loc_tex_y, 0);
-        glUniform1i(loc_tex_uv, 1);
-        const bool full = (range == VIDEO_RANGE_FULL);
-        const float bias_scale[4] = {
-            full ? 0.0f : (16.0f / 255.0f),
-            full ? 1.0f : (255.0f / 219.0f),
-            128.0f / 255.0f,
-            full ? 1.0f : (255.0f / 224.0f)
-        };
-        glUniform4fv(loc_bias_scale, 1, bias_scale);
-        static constexpr float kMat709[9] = {
-            1.0f, 1.0f, 1.0f,
-            0.0f, -0.187324f, 1.8556f,
-            1.5748f, -0.468124f, 0.0f
-        };
-        static constexpr float kMat601[9] = {
-            1.0f, 1.0f, 1.0f,
-            0.0f, -0.344136f, 1.772f,
-            1.402f, -0.714136f, 0.0f
-        };
-        glUniformMatrix3fv(loc_yuv_mat, 1, GL_FALSE,
-                           colorspace == VIDEO_CS_601 ? kMat601 : kMat709);
-        glBindSampler(0, gl_sampler);
-        glBindSampler(1, gl_sampler);
-        glBindVertexArray(gl_vao);
-
-        eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (!tls_encoder_egl.bind(dpy, cfg, share_ctx, egl_surface, surface_gen, width, height)) {
+            reset_codec();
+            return fail("Failed to initialize sticky EGL context/shaders for MediaCodec Surface");
+        }
         surface_mode = true;
         counted_surface = true;
         ++active_surface_codecs;
@@ -738,7 +848,8 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
     EncodeTiming timing;
     auto &encoder = *static_cast<Encoder *>(data);
     *received = false;
-    if (!texture || !texture->tex[0] || !texture->tex[1]) return true;
+    if (!texture || !texture->tex[0]) return true;
+    const bool is_rgba_fast_path = (texture->tex[1] == nullptr);
 
     if (encoder.started) {
         uint32_t ew = obs_encoder_get_width(encoder.obs), eh = obs_encoder_get_height(encoder.obs);
@@ -751,12 +862,14 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
 
     if (!encoder.drain_outputs(0)) return false;
 
-    const GLuint y_tex = encoder.resolve_gl_tex(texture->tex[0]);
-    const GLuint uv_tex = encoder.resolve_gl_tex(texture->tex[1]);
-    if (!y_tex || !uv_tex) return encoder.fail("Invalid NV12 GL texture handles");
+    const GLuint tex0 = encoder.resolve_gl_tex(texture->tex[0]);
+    const GLuint tex1 = is_rgba_fast_path ? 0 : encoder.resolve_gl_tex(texture->tex[1]);
+    if (!tex0 || (!is_rgba_fast_path && !tex1))
+        return encoder.fail(is_rgba_fast_path ? "Invalid RGBA GL texture handle" : "Invalid NV12 GL texture handles");
 
-    if (!eglMakeCurrent(encoder.egl_display, encoder.egl_surface, encoder.egl_surface, encoder.egl_ctx)) {
-        return encoder.fail("eglMakeCurrent failed in encode_texture2");
+    if (!tls_encoder_egl.bind(encoder.egl_display, encoder.egl_config, encoder.egl_share_ctx,
+                              encoder.egl_surface, encoder.surface_gen, encoder.width, encoder.height)) {
+        return encoder.fail("Sticky EGL bind failed in encode_texture2");
     }
 
     if (texture->android_sync) {
@@ -770,15 +883,24 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
     const GLenum color_att = GL_COLOR;
     glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &color_att);
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, y_tex);
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, uv_tex);
-
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    if (is_rgba_fast_path) {
+        tls_encoder_egl.use_rgba();
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex0);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        rgba_surface_frames.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        tls_encoder_egl.use_nv12(encoder.colorspace, encoder.range);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, tex0);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, tex1);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
 
     const int64_t pts_us = 1000000LL + pts * 1000000LL * int64_t(std::max<uint32_t>(1, encoder.fps_den)) / std::max<int64_t>(1, encoder.fps_num);
     if (encoder.set_pts_fn) {
@@ -789,7 +911,6 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
     if (!texture->android_sync) glFinish();
     glFlush();
     const EGLBoolean swapped = eglSwapBuffers(encoder.egl_display, encoder.egl_surface);
-    eglMakeCurrent(encoder.egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (!swapped) {
         return encoder.fail("eglSwapBuffers failed on MediaCodec Surface");
     }
@@ -971,6 +1092,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_encoder_stats
     const uint64_t calls = encode_calls.load();
     auto json = nlohmann::json{{"active_surface_codecs", active_surface_codecs.load()},
         {"active_cpu_video_codecs", active_buffer_codecs.load()}, {"surface_frames", surface_frames.load()},
+        {"rgba_surface_frames", rgba_surface_frames.load()}, {"sticky_egl_hits", sticky_egl_hits.load()},
         {"cpu_video_frames", cpu_frames.load()}, {"encode_avg_ms", calls ? double(encode_ns.load()) / calls / 1e6 : 0.0},
         {"encode_max_ms", double(encode_max_ns.load()) / 1e6},
         {"thermal_tier", obs_android_get_thermal_tier()}}.dump();

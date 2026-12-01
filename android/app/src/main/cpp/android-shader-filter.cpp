@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "android-shader-filter.h"
+#include <obs-module.h>
+#include <graphics/vec2.h>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+namespace {
+
+constexpr const char *kShaderFilterEffectSrc = R"EFFECT(
+uniform float4x4 ViewProj;
+uniform texture2d image;
+
+uniform float2 uv_size;
+uniform int preset;
+uniform float intensity;
+uniform float elapsed_time;
+uniform float param_scale;
+
+sampler_state linearSampler {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData v_out;
+	v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v_out.uv  = v_in.uv;
+	return v_out;
+}
+
+float hash11(float p)
+{
+	p = frac(p * 0.1031);
+	p *= p + 33.33;
+	p *= p + p;
+	return frac(p);
+}
+
+float4 PSMain(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 texel = 1.0 / max(uv_size, float2(1.0, 1.0));
+	float4 src = image.Sample(linearSampler, uv);
+	float k = clamp(intensity, 0.0, 1.0);
+
+	// 0 = Viñeta cinematográfica
+	if (preset == 0) {
+		float2 d = (uv - 0.5) * 2.0;
+		float dist = length(d) * max(0.35, param_scale);
+		float vig = smoothstep(1.35, 0.35, dist);
+		return float4(src.rgb * lerp(1.0, vig, k), src.a);
+	}
+
+	// 1 = CRT Retro / Scanlines
+	if (preset == 1) {
+		float2 c = uv - 0.5;
+		float r2 = dot(c, c);
+		float2 warped = 0.5 + c * (1.0 + r2 * 0.18 * k);
+		if (warped.x < 0.0 || warped.x > 1.0 || warped.y < 0.0 || warped.y > 1.0)
+			return float4(0.0, 0.0, 0.0, src.a);
+		float4 col = image.Sample(linearSampler, warped);
+		float scan = 0.5 + 0.5 * sin(warped.y * uv_size.y * 3.14159 * max(0.5, param_scale) + elapsed_time * 4.0);
+		col.rgb *= lerp(1.0, 0.72 + 0.28 * scan, k);
+		return col;
+	}
+
+	// 2 = Aberración Cromática (RGB Split)
+	if (preset == 2) {
+		float2 shift = (uv - 0.5) * 0.025 * k * max(0.25, param_scale);
+		float r = image.Sample(linearSampler, clamp(uv + shift, 0.0, 1.0)).r;
+		float g = src.g;
+		float b = image.Sample(linearSampler, clamp(uv - shift, 0.0, 1.0)).b;
+		return float4(r, g, b, src.a);
+	}
+
+	// 3 = Resplandor / Bloom suave
+	if (preset == 3) {
+		float rad = max(1.0, 4.0 * param_scale);
+		float3 acc = float3(0.0, 0.0, 0.0);
+		acc += image.Sample(linearSampler, uv + float2( rad,  0.0) * texel).rgb;
+		acc += image.Sample(linearSampler, uv + float2(-rad,  0.0) * texel).rgb;
+		acc += image.Sample(linearSampler, uv + float2( 0.0,  rad) * texel).rgb;
+		acc += image.Sample(linearSampler, uv + float2( 0.0, -rad) * texel).rgb;
+		acc += image.Sample(linearSampler, uv + float2( rad,  rad) * texel).rgb;
+		acc += image.Sample(linearSampler, uv + float2(-rad, -rad) * texel).rgb;
+		acc += image.Sample(linearSampler, uv + float2( rad, -rad) * texel).rgb;
+		acc += image.Sample(linearSampler, uv + float2(-rad,  rad) * texel).rgb;
+		acc *= 0.125;
+		float3 bright = max(acc - 0.55, float3(0.0, 0.0, 0.0));
+		return float4(saturate(src.rgb + bright * (1.8 * k)), src.a);
+	}
+
+	// 4 = B&N / Sepia cinemático
+	if (preset == 4) {
+		float luma = dot(src.rgb, float3(0.2126, 0.7152, 0.0722));
+		float3 sepia = float3(luma * 1.07, luma * 0.94, luma * 0.76);
+		float3 mono = lerp(float3(luma, luma, luma), sepia, clamp((param_scale - 0.5), 0.0, 1.0));
+		return float4(lerp(src.rgb, saturate(mono), k), src.a);
+	}
+
+	// 5 = Nitidez (Sharpen)
+	if (preset == 5) {
+		float rad = max(1.0, param_scale);
+		float3 n = image.Sample(linearSampler, uv + float2(0.0, -rad) * texel).rgb;
+		float3 s = image.Sample(linearSampler, uv + float2(0.0,  rad) * texel).rgb;
+		float3 e = image.Sample(linearSampler, uv + float2( rad, 0.0) * texel).rgb;
+		float3 w = image.Sample(linearSampler, uv + float2(-rad, 0.0) * texel).rgb;
+		float3 sharp = src.rgb * 5.0 - (n + s + e + w);
+		return float4(saturate(lerp(src.rgb, sharp, k * 0.85)), src.a);
+	}
+
+	// 6 = Glitch Digital Animado
+	if (preset == 6) {
+		float band = floor(uv.y * 28.0 * max(0.5, param_scale));
+		float t = floor(elapsed_time * 12.0);
+		float rnd = hash11(band + t * 17.3);
+		float active = step(1.0 - 0.35 * k, rnd);
+		float offset = (hash11(band * 3.1 + t) - 0.5) * 0.08 * k * active;
+		float2 guv = float2(frac(uv.x + offset), uv.y);
+		float r = image.Sample(linearSampler, float2(clamp(guv.x + 0.008 * k * active, 0.0, 1.0), guv.y)).r;
+		float g = image.Sample(linearSampler, guv).g;
+		float b = image.Sample(linearSampler, float2(clamp(guv.x - 0.008 * k * active, 0.0, 1.0), guv.y)).b;
+		return float4(r, g, b, src.a);
+	}
+
+	// 7 = Espejo / Caleidoscopio
+	float2 muv = uv;
+	if (muv.x > 0.5) muv.x = 1.0 - muv.x;
+	if (param_scale > 1.1 && muv.y > 0.5) muv.y = 1.0 - muv.y;
+	float4 mirrored = image.Sample(linearSampler, muv);
+	return lerp(src, mirrored, k);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSMain(v_in);
+	}
+}
+)EFFECT";
+
+struct ShaderFilter {
+    obs_source_t *context{nullptr};
+    gs_effect_t *effect{nullptr};
+    gs_eparam_t *ep_uv_size{nullptr};
+    gs_eparam_t *ep_preset{nullptr};
+    gs_eparam_t *ep_intensity{nullptr};
+    gs_eparam_t *ep_time{nullptr};
+    gs_eparam_t *ep_scale{nullptr};
+
+    int preset{0};
+    float intensity{0.75f};
+    float speed{1.0f};
+    float param_scale{1.0f};
+    float elapsed_time{0.0f};
+};
+
+const char *shader_name(void *) {
+    return "Filtro Shader GPU (Efectos)";
+}
+
+void shader_defaults(obs_data_t *settings) {
+    obs_data_set_default_int(settings, "preset", 0);
+    obs_data_set_default_double(settings, "intensity", 0.75);
+    obs_data_set_default_double(settings, "speed", 1.0);
+    obs_data_set_default_double(settings, "param_scale", 1.0);
+}
+
+void shader_update(void *data, obs_data_t *settings) {
+    auto *f = static_cast<ShaderFilter *>(data);
+    f->preset = int(std::clamp<int64_t>(obs_data_get_int(settings, "preset"), 0, 7));
+    f->intensity = std::clamp(float(obs_data_get_double(settings, "intensity")), 0.0f, 1.0f);
+    f->speed = std::clamp(float(obs_data_get_double(settings, "speed")), 0.0f, 5.0f);
+    f->param_scale = std::clamp(float(obs_data_get_double(settings, "param_scale")), 0.2f, 3.0f);
+}
+
+obs_properties_t *shader_properties(void *) {
+    obs_properties_t *props = obs_properties_create();
+    obs_property_t *list = obs_properties_add_list(
+        props, "preset", "Efecto GPU", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(list, "Viñeta cinematográfica", 0);
+    obs_property_list_add_int(list, "CRT Retro / Scanlines", 1);
+    obs_property_list_add_int(list, "Aberración cromática (RGB Split)", 2);
+    obs_property_list_add_int(list, "Resplandor / Bloom", 3);
+    obs_property_list_add_int(list, "Blanco y Negro / Sepia", 4);
+    obs_property_list_add_int(list, "Nitidez (Sharpen)", 5);
+    obs_property_list_add_int(list, "Glitch digital animado", 6);
+    obs_property_list_add_int(list, "Espejo / Caleidoscopio", 7);
+
+    obs_properties_add_float_slider(props, "intensity", "Intensidad", 0.0, 1.0, 0.01);
+    obs_properties_add_float_slider(props, "param_scale", "Escala / Radio / Tono", 0.2, 3.0, 0.05);
+    obs_properties_add_float_slider(props, "speed", "Velocidad animación", 0.0, 5.0, 0.1);
+    return props;
+}
+
+void *shader_create(obs_data_t *settings, obs_source_t *source) {
+    auto *f = new ShaderFilter();
+    f->context = source;
+    obs_enter_graphics();
+    char *err = nullptr;
+    f->effect = gs_effect_create(kShaderFilterEffectSrc, "android_shader_filter", &err);
+    if (err) {
+        blog(LOG_ERROR, "[android-shader-filter] Effect compile error: %s", err);
+        bfree(err);
+    }
+    if (f->effect) {
+        f->ep_uv_size = gs_effect_get_param_by_name(f->effect, "uv_size");
+        f->ep_preset = gs_effect_get_param_by_name(f->effect, "preset");
+        f->ep_intensity = gs_effect_get_param_by_name(f->effect, "intensity");
+        f->ep_time = gs_effect_get_param_by_name(f->effect, "elapsed_time");
+        f->ep_scale = gs_effect_get_param_by_name(f->effect, "param_scale");
+    }
+    obs_leave_graphics();
+    shader_update(f, settings);
+    return f;
+}
+
+void shader_destroy(void *data) {
+    auto *f = static_cast<ShaderFilter *>(data);
+    if (!f) return;
+    if (f->effect) {
+        obs_enter_graphics();
+        gs_effect_destroy(f->effect);
+        obs_leave_graphics();
+        f->effect = nullptr;
+    }
+    delete f;
+}
+
+void shader_tick(void *data, float seconds) {
+    auto *f = static_cast<ShaderFilter *>(data);
+    if (!f) return;
+    f->elapsed_time += seconds * f->speed;
+    if (f->elapsed_time > 10000.0f) f->elapsed_time -= 10000.0f;
+}
+
+void shader_render(void *data, gs_effect_t *) {
+    auto *f = static_cast<ShaderFilter *>(data);
+    if (!f || !f->context || !f->effect || f->intensity <= 0.001f) {
+        if (f && f->context) obs_source_skip_video_filter(f->context);
+        return;
+    }
+    obs_source_t *target = obs_filter_get_target(f->context);
+    if (!target) {
+        obs_source_skip_video_filter(f->context);
+        return;
+    }
+    const uint32_t w = obs_source_get_base_width(target);
+    const uint32_t h = obs_source_get_base_height(target);
+    if (w == 0 || h == 0) {
+        obs_source_skip_video_filter(f->context);
+        return;
+    }
+
+    if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING)) {
+        return;
+    }
+    struct vec2 uv_sz;
+    vec2_set(&uv_sz, float(w), float(h));
+    if (f->ep_uv_size) gs_effect_set_vec2(f->ep_uv_size, &uv_sz);
+    if (f->ep_preset) gs_effect_set_int(f->ep_preset, f->preset);
+    if (f->ep_intensity) gs_effect_set_float(f->ep_intensity, f->intensity);
+    if (f->ep_time) gs_effect_set_float(f->ep_time, f->elapsed_time);
+    if (f->ep_scale) gs_effect_set_float(f->ep_scale, f->param_scale);
+    obs_source_process_filter_end(f->context, f->effect, w, h);
+}
+
+} // namespace
+
+void android_shader_filter_register() {
+    obs_source_info info{};
+    info.id = "android_shader_filter";
+    info.type = OBS_SOURCE_TYPE_FILTER;
+    info.output_flags = OBS_SOURCE_VIDEO;
+    info.get_name = shader_name;
+    info.create = shader_create;
+    info.destroy = shader_destroy;
+    info.update = shader_update;
+    info.get_defaults = shader_defaults;
+    info.get_properties = shader_properties;
+    info.video_tick = shader_tick;
+    info.video_render = shader_render;
+    obs_register_source(&info);
+}

@@ -386,11 +386,11 @@
     },
     {
       "path": "libobs/obs-video-gpu-encode.c",
-      "sha256Lf": "9b7ec1569a949f47b0f52a762454ae3302a492721460a58e067ae207d9747372"
+      "sha256Lf": "96a3be6c08879ddb95afa3b1a04d4bdfa4854b9e65364dff08a026d61f207249"
     },
     {
       "path": "libobs/obs-video.c",
-      "sha256Lf": "3a04c550d99ac912756260a787852b0dc8087e23fb54de6a322a9500e37c324a"
+      "sha256Lf": "24bcefd7f3229c2a17167e56d8a5a19e5f9cf77dd0ff962f53120a30fb21ed1f"
     },
     {
       "path": "libobs/obs.c",

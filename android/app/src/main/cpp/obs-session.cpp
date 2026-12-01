@@ -20,6 +20,9 @@
 #include "android-frame-style-filter.h"
 #include "android-bg-removal-filter.h"
 #include "android-vmix-color-filter.h"
+#include "android-freeze-filter.h"
+#include "android-shader-filter.h"
+#include "android-audio-monitor.h"
 #include <GLES3/gl3.h>
 #include <util/platform-android.h>
 #include <atomic>
@@ -1293,6 +1296,9 @@ bool obs_module_load(void)
     android_vmix_color_filter_register();
     android_vst2_register();
     android_voice_modulator_register();
+    android_freeze_filter_register();
+    android_shader_filter_register();
+    android_audio_monitor_register();
     return true;
 }
 void obs_module_unload(void)

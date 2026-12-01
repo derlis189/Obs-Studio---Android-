@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Opt-in, per-page Web Audio capture. Normal origin/CORS restrictions apply.
 (() => {
-  if (window.__obsAudioCapture || !window.ObsPageAudio) return;
+  if (window.__obsAudioCapture || (!window.ObsPageAudio && !window.ObsPageAudioBin)) return;
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) return;
   const context = new AudioCtx({sampleRate: 48000});
@@ -9,8 +9,26 @@
   const hooked = new Map();
   const elementSources = new WeakMap();
   let processor;
+  let binBuf = null;
+  let binView = null;
   function send(channels) {
     const n = channels[0].length;
+    if (window.ObsPageAudioBin && typeof window.ObsPageAudioBin.postMessage === 'function') {
+      const byteLen = 8 + n * 4;
+      if (!binBuf || binBuf.byteLength !== byteLen) {
+        binBuf = new ArrayBuffer(byteLen);
+        binView = new DataView(binBuf);
+      }
+      binView.setInt32(0, context.sampleRate, true);
+      binView.setInt32(4, 2, true);
+      for (let i = 0; i < n; ++i) for (let ch = 0; ch < 2; ++ch) {
+        const value = Math.max(-1, Math.min(1, channels[ch][i] || 0));
+        binView.setInt16(8 + (i * 2 + ch) * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+      }
+      window.ObsPageAudioBin.postMessage(binBuf);
+      return;
+    }
+    if (!window.ObsPageAudio) return;
     const pcm = new Uint8Array(n * 4);
     const view = new DataView(pcm.buffer);
     for (let i = 0; i < n; ++i) for (let ch = 0; ch < 2; ++ch) {

@@ -1,4 +1,6 @@
+#include "android-ahb-sink.h"
 #include "android-gpu-sync.h"
+#include "android-jni-guard.h"
 #include "android-session-gate.h"
 #include "android-rgba-frame.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -9,13 +11,6 @@
 #include <android/log.h>
 #include <android/hardware_buffer.h>
 #include <android/hardware_buffer_jni.h>
-#include <EGL/egl.h>
-#include <EGL/eglext.h>
-#include <GLES3/gl3.h>
-#include <GLES2/gl2ext.h>
-#ifndef GL_FRAMEBUFFER_SRGB
-#define GL_FRAMEBUFFER_SRGB 0x8DB9
-#endif
 #include <atomic>
 #include <cstring>
 #include <memory>
@@ -25,139 +20,13 @@
 #include <vector>
 
 namespace {
-using PFN_eglGetNativeClientBufferANDROID = EGLClientBuffer(EGLAPIENTRYP)(const struct AHardwareBuffer *buffer);
-using PFN_eglCreateImageKHR = EGLImageKHR(EGLAPIENTRYP)(EGLDisplay dpy, EGLContext ctx, EGLenum target,
-                                                        EGLClientBuffer buffer, const EGLint *attrib_list);
-using PFN_eglDestroyImageKHR = EGLBoolean(EGLAPIENTRYP)(EGLDisplay dpy, EGLImageKHR image);
-using PFN_glEGLImageTargetTexture2DOES = void (*)(GLenum target, void *image);
-
-struct BrowserOesBlitContext {
-    bool initialized{false};
-    bool supported{false};
-    PFN_eglGetNativeClientBufferANDROID get_native_client_buffer{};
-    PFN_eglCreateImageKHR create_image{};
-    PFN_eglDestroyImageKHR destroy_image{};
-    PFN_glEGLImageTargetTexture2DOES image_target_tex2d{};
-    GLuint prog{0};
-    GLuint vao{0};
-    GLint loc_tex{-1};
-};
-
-BrowserOesBlitContext g_browser_oes;
-
-constexpr const char *kBrowserOesVS = R"(#version 300 es
-out vec2 v_uv;
-void main() {
-    vec2 pos = vec2((gl_VertexID == 1) ? 3.0 : -1.0,
-                    (gl_VertexID == 2) ? 3.0 : -1.0);
-    gl_Position = vec4(pos, 0.0, 1.0);
-    v_uv = pos * 0.5 + 0.5;
-}
-)";
-
-constexpr const char *kBrowserOesFS = R"(#version 300 es
-#extension GL_OES_EGL_image_external_essl3 : require
-precision mediump float;
-in vec2 v_uv;
-uniform samplerExternalOES u_tex;
-out vec4 fragColor;
-void main() {
-    fragColor = vec4(texture(u_tex, v_uv).rgb, 1.0);
-}
-)";
-
-GLuint compile_browser_oes_shader(GLenum type, const char *src)
-{
-    GLuint sh = glCreateShader(type);
-    if (!sh) return 0;
-    glShaderSource(sh, 1, &src, nullptr);
-    glCompileShader(sh);
-    GLint ok = 0;
-    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
-    if (!ok) {
-        char log[512] = {};
-        glGetShaderInfoLog(sh, sizeof(log), nullptr, log);
-        blog(LOG_ERROR, "[android-browser] GLES OES shader error: %s", log);
-        glDeleteShader(sh);
-        return 0;
-    }
-    return sh;
-}
-
-bool ensure_browser_oes_ready()
-{
-    if (g_browser_oes.initialized) return g_browser_oes.supported;
-    g_browser_oes.initialized = true;
-    g_browser_oes.get_native_client_buffer =
-        reinterpret_cast<PFN_eglGetNativeClientBufferANDROID>(eglGetProcAddress("eglGetNativeClientBufferANDROID"));
-    g_browser_oes.create_image = reinterpret_cast<PFN_eglCreateImageKHR>(eglGetProcAddress("eglCreateImageKHR"));
-    g_browser_oes.destroy_image = reinterpret_cast<PFN_eglDestroyImageKHR>(eglGetProcAddress("eglDestroyImageKHR"));
-    g_browser_oes.image_target_tex2d =
-        reinterpret_cast<PFN_glEGLImageTargetTexture2DOES>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
-    if (!g_browser_oes.get_native_client_buffer || !g_browser_oes.create_image ||
-        !g_browser_oes.destroy_image || !g_browser_oes.image_target_tex2d) {
-        blog(LOG_WARNING, "[android-browser] EGLImage/OES extensions unavailable; using PixelCopy fallback");
-        return false;
-    }
-    GLuint vs = compile_browser_oes_shader(GL_VERTEX_SHADER, kBrowserOesVS);
-    GLuint fs = compile_browser_oes_shader(GL_FRAGMENT_SHADER, kBrowserOesFS);
-    if (!vs || !fs) {
-        if (vs) glDeleteShader(vs);
-        if (fs) glDeleteShader(fs);
-        return false;
-    }
-    GLuint prog = glCreateProgram();
-    glAttachShader(prog, vs);
-    glAttachShader(prog, fs);
-    glLinkProgram(prog);
-    glDeleteShader(vs);
-    glDeleteShader(fs);
-    GLint ok = 0;
-    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-    if (!ok) {
-        char log[512] = {};
-        glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
-        blog(LOG_ERROR, "[android-browser] GLES OES link error: %s", log);
-        glDeleteProgram(prog);
-        return false;
-    }
-    g_browser_oes.prog = prog;
-    g_browser_oes.loc_tex = glGetUniformLocation(prog, "u_tex");
-    glGenVertexArrays(1, &g_browser_oes.vao);
-    g_browser_oes.supported = true;
-    blog(LOG_INFO, "[android-browser] Zero-copy AHardwareBuffer -> EGLImage -> OES enabled for opaque Browser/WebRTC");
-    return true;
-}
-
-struct BrowserHwState {
+struct BrowserHwState : AndroidAhbSink {
     std::mutex mutex;
     AHardwareBuffer *pending_ahb{};
     int pending_w{0}, pending_h{0};
     std::atomic<bool> active{false};
     std::atomic<uint32_t> reported_w{0};
     std::atomic<uint32_t> reported_h{0};
-
-    // Graphics-thread-only resources
-    gs_texture_t *obs_tex{};
-    uint32_t tex_w{0}, tex_h{0};
-    GLuint fbo{0};
-    GLuint oes_tex{0};
-    bool fbo_ready{false};
-    bool logged_active{false};
-    EGLDisplay cached_dpy{EGL_NO_DISPLAY};
-    std::unordered_map<AHardwareBuffer *, EGLImageKHR> img_cache;
-
-    void clear_img_cache() {
-        if (oes_tex) glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
-        for (auto &kv : img_cache) {
-            if (kv.second != EGL_NO_IMAGE_KHR && cached_dpy != EGL_NO_DISPLAY && g_browser_oes.destroy_image) {
-                g_browser_oes.destroy_image(cached_dpy, kv.second);
-            }
-            if (kv.first) AHardwareBuffer_release(kv.first);
-        }
-        img_cache.clear();
-        cached_dpy = EGL_NO_DISPLAY;
-    }
 
     void clear_pending() {
         AHardwareBuffer *old = nullptr;
@@ -170,121 +39,16 @@ struct BrowserHwState {
         if (old) AHardwareBuffer_release(old);
         active.store(false, std::memory_order_release);
     }
-
-    void destroy_gl_resources() {
-        clear_img_cache();
-        if (obs_tex) { gs_texture_destroy(obs_tex); obs_tex = nullptr; }
-        if (fbo) { glDeleteFramebuffers(1, &fbo); fbo = 0; }
-        if (oes_tex) { glDeleteTextures(1, &oes_tex); oes_tex = 0; }
-        tex_w = tex_h = 0;
-        fbo_ready = false;
-        logged_active = false;
-    }
 };
 
 void blit_browser_ahb(BrowserHwState &hw, AHardwareBuffer *ahb, int w, int h, int64_t inst_id)
 {
     if (!ahb || w <= 0 || h <= 0) return;
-    if (!ensure_browser_oes_ready()) return;
-    EGLDisplay dpy = eglGetCurrentDisplay();
-    if (dpy == EGL_NO_DISPLAY) return;
-
-    const bool size_changed = (!hw.obs_tex || hw.tex_w != uint32_t(w) || hw.tex_h != uint32_t(h));
-    if (size_changed || hw.cached_dpy != dpy || hw.img_cache.size() > 4) {
-        hw.clear_img_cache();
-        hw.cached_dpy = dpy;
+    if (hw.blit(ahb, uint32_t(w), uint32_t(h), AndroidOesBlitMode::OpaqueLinear) && !hw.logged_active) {
+        hw.logged_active = true;
+        blog(LOG_INFO, "[android-browser] Zero-copy HardwareBuffer frame active id=%lld (%dx%d)",
+             static_cast<long long>(inst_id), w, h);
     }
-
-    EGLImageKHR img = EGL_NO_IMAGE_KHR;
-    auto it = hw.img_cache.find(ahb);
-    if (it != hw.img_cache.end()) {
-        img = it->second;
-    } else {
-        EGLClientBuffer cbuf = g_browser_oes.get_native_client_buffer(ahb);
-        if (!cbuf) return;
-        const EGLint img_attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-        img = g_browser_oes.create_image(dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, cbuf, img_attrs);
-        if (img == EGL_NO_IMAGE_KHR) return;
-        AHardwareBuffer_acquire(ahb);
-        hw.img_cache.emplace(ahb, img);
-    }
-
-    if (size_changed) {
-        if (hw.obs_tex) gs_texture_destroy(hw.obs_tex);
-        hw.obs_tex = gs_texture_create(uint32_t(w), uint32_t(h), GS_RGBA, 1, nullptr, GS_RENDER_TARGET);
-        hw.tex_w = hw.obs_tex ? uint32_t(w) : 0;
-        hw.tex_h = hw.obs_tex ? uint32_t(h) : 0;
-        hw.fbo_ready = false;
-    }
-    if (!hw.obs_tex) return;
-    const auto *dst_tex_ptr = static_cast<const GLuint *>(gs_texture_get_obj(hw.obs_tex));
-    if (!dst_tex_ptr || !*dst_tex_ptr) return;
-    if (!hw.fbo) { glGenFramebuffers(1, &hw.fbo); hw.fbo_ready = false; }
-    const bool init_oes_params = (hw.oes_tex == 0);
-    if (!hw.oes_tex) glGenTextures(1, &hw.oes_tex);
-
-    GLint prev_draw_fbo = 0, prev_read_fbo = 0, prev_prog = 0, prev_vao = 0, prev_active = GL_TEXTURE0, prev_oes = 0;
-    GLint prev_vp[4] = {};
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
-    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_prog);
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &prev_vao);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &prev_active);
-    glGetIntegerv(GL_VIEWPORT, prev_vp);
-    const GLboolean prev_blend = glIsEnabled(GL_BLEND);
-    const GLboolean prev_scissor = glIsEnabled(GL_SCISSOR_TEST);
-    const GLboolean prev_depth = glIsEnabled(GL_DEPTH_TEST);
-    const GLboolean prev_cull = glIsEnabled(GL_CULL_FACE);
-    const GLboolean prev_srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
-
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_EXTERNAL_OES, &prev_oes);
-    glBindTexture(GL_TEXTURE_EXTERNAL_OES, hw.oes_tex);
-    if (init_oes_params) {
-        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    }
-    g_browser_oes.image_target_tex2d(GL_TEXTURE_EXTERNAL_OES, img);
-
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, hw.fbo);
-    if (!hw.fbo_ready) {
-        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *dst_tex_ptr, 0);
-        hw.fbo_ready = (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
-    }
-    if (hw.fbo_ready) {
-        const GLenum color_att = GL_COLOR_ATTACHMENT0;
-        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &color_att);
-        if (prev_blend) glDisable(GL_BLEND);
-        if (prev_scissor) glDisable(GL_SCISSOR_TEST);
-        if (prev_depth) glDisable(GL_DEPTH_TEST);
-        if (prev_cull) glDisable(GL_CULL_FACE);
-        if (prev_srgb) glDisable(GL_FRAMEBUFFER_SRGB);
-        glViewport(0, 0, w, h);
-        glUseProgram(g_browser_oes.prog);
-        glUniform1i(g_browser_oes.loc_tex, 0);
-        glBindVertexArray(g_browser_oes.vao);
-        glDrawArrays(GL_TRIANGLES, 0, 3);
-        if (!hw.logged_active) {
-            hw.logged_active = true;
-            blog(LOG_INFO, "[android-browser] Zero-copy HardwareBuffer frame active id=%lld (%dx%d)",
-                 static_cast<long long>(inst_id), w, h);
-        }
-    }
-
-    glBindVertexArray(GLuint(prev_vao));
-    glUseProgram(GLuint(prev_prog));
-    glBindTexture(GL_TEXTURE_EXTERNAL_OES, GLuint(prev_oes));
-    glActiveTexture(GLenum(prev_active));
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(prev_draw_fbo));
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(prev_read_fbo));
-    glViewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
-    if (prev_blend) glEnable(GL_BLEND);
-    if (prev_scissor) glEnable(GL_SCISSOR_TEST);
-    if (prev_depth) glEnable(GL_DEPTH_TEST);
-    if (prev_cull) glEnable(GL_CULL_FACE);
-    if (prev_srgb) glEnable(GL_FRAMEBUFFER_SRGB);
 }
 
 std::mutex g_browser_mutex;
@@ -320,32 +84,6 @@ struct BrowserSourceInstance {
 
 std::unordered_map<int64_t, std::shared_ptr<BrowserSourceInstance>> g_instances;
 
-struct JniAttachGuard {
-    JavaVM *jvm{};
-    JNIEnv *env{};
-    bool detach{false};
-
-    explicit JniAttachGuard(JavaVM *vm) : jvm(vm)
-    {
-        if (!jvm) return;
-        int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
-        if (st == JNI_EDETACHED) {
-            if (jvm->AttachCurrentThread(&env, nullptr) == 0) {
-                detach = true;
-            } else {
-                env = nullptr;
-            }
-        } else if (st != JNI_OK) {
-            env = nullptr;
-        }
-    }
-
-    ~JniAttachGuard()
-    {
-        if (detach && jvm) jvm->DetachCurrentThread();
-    }
-};
-
 std::string build_effective_url(const BrowserSourceInstance *inst)
 {
     if (inst->is_local_file) {
@@ -377,21 +115,21 @@ void push_config_to_java(const BrowserSourceInstance *inst)
     }
     if (!jvm || !cls || !mid) return;
     JniAttachGuard guard(jvm);
-    if (!guard.env) return;
+    if (!guard.env()) return;
 
     std::string effective = build_effective_url(inst);
     bool visible = inst->showing;
 
-    jstring jUrl = guard.env->NewStringUTF(effective.c_str());
-    jstring jCss = guard.env->NewStringUTF(inst->css.c_str());
-    guard.env->CallStaticVoidMethod(
+    jstring jUrl = guard.env()->NewStringUTF(effective.c_str());
+    jstring jCss = guard.env()->NewStringUTF(inst->css.c_str());
+    guard.env()->CallStaticVoidMethod(
         cls, mid,
         jlong(inst->id), jUrl,
         jint(inst->width), jint(inst->height), jint(inst->fps),
         jboolean(inst->transparent), jCss, jboolean(visible), jboolean(inst->shutdown_when_hidden), jboolean(inst->capture_audio));
-    if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
-    guard.env->DeleteLocalRef(jUrl);
-    guard.env->DeleteLocalRef(jCss);
+    if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
+    guard.env()->DeleteLocalRef(jUrl);
+    guard.env()->DeleteLocalRef(jCss);
 }
 
 void call_java_id_bool(jmethodID mid, int64_t id, bool flag)
@@ -405,9 +143,9 @@ void call_java_id_bool(jmethodID mid, int64_t id, bool flag)
     }
     if (!jvm || !cls || !mid) return;
     JniAttachGuard guard(jvm);
-    if (!guard.env) return;
-    guard.env->CallStaticVoidMethod(cls, mid, jlong(id), jboolean(flag));
-    if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
+    if (!guard.env()) return;
+    guard.env()->CallStaticVoidMethod(cls, mid, jlong(id), jboolean(flag));
+    if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
 }
 
 void call_java_id_only(jmethodID mid, int64_t id)
@@ -421,9 +159,9 @@ void call_java_id_only(jmethodID mid, int64_t id)
     }
     if (!jvm || !cls || !mid) return;
     JniAttachGuard guard(jvm);
-    if (!guard.env) return;
-    guard.env->CallStaticVoidMethod(cls, mid, jlong(id));
-    if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
+    if (!guard.env()) return;
+    guard.env()->CallStaticVoidMethod(cls, mid, jlong(id));
+    if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
 }
 
 const char *browser_get_name(void *)
@@ -703,18 +441,15 @@ void android_browser_shutdown()
         for (auto &inst : remaining) {
             inst->hw.destroy_gl_resources();
         }
-        if (g_browser_oes.prog) { glDeleteProgram(g_browser_oes.prog); g_browser_oes.prog = 0; }
-        if (g_browser_oes.vao) { glDeleteVertexArrays(1, &g_browser_oes.vao); g_browser_oes.vao = 0; }
-        g_browser_oes.initialized = false;
-        g_browser_oes.supported = false;
+        android_oes_shutdown();
         obs_leave_graphics();
     }
     remaining.clear();
     if (!jvm || !cls || !mid) return;
     JniAttachGuard guard(jvm);
-    if (!guard.env) return;
-    guard.env->CallStaticVoidMethod(cls, mid);
-    if (guard.env->ExceptionCheck()) guard.env->ExceptionClear();
+    if (!guard.env()) return;
+    guard.env()->CallStaticVoidMethod(cls, mid);
+    if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
 }
 
 extern "C" JNIEXPORT void JNICALL

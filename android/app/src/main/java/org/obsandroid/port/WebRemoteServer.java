@@ -341,6 +341,8 @@ public final class WebRemoteServer {
             int contentLength = 0;
             String authToken = null;
             String hostHeader = null;
+            String upgradeHeader = null;
+            String wsKeyHeader = null;
             for (int i = 1; i < lines.length; ++i) {
                 String l = lines[i];
                 int colon = l.indexOf(':');
@@ -353,11 +355,20 @@ public final class WebRemoteServer {
                     authToken = v;
                 } else if ("host".equals(k)) {
                     hostHeader = v.toLowerCase(Locale.US);
+                } else if ("upgrade".equals(k)) {
+                    upgradeHeader = v.toLowerCase(Locale.US);
+                } else if ("sec-websocket-key".equals(k)) {
+                    wsKeyHeader = v;
                 }
             }
 
             if (hostHeader != null && !isAllowedHostHeader(hostHeader)) {
                 sendResponse(out, 403, "text/plain", "Forbidden Host".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if ("GET".equals(method) && "websocket".equals(upgradeHeader) && wsKeyHeader != null) {
+                ObsWebSocketV5.handleSession(s, in, out, wsKeyHeader, sToken);
                 return;
             }
 

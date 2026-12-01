@@ -9,6 +9,7 @@ import 'widgets/studio_pro_widgets.dart';
 import 'widgets/studio_sheets.dart';
 import 'widgets/text_prompt_dialog.dart';
 import 'widgets/live_graphics_panel.dart';
+import 'widgets/director_deck_sheet.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -921,7 +922,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           const SizedBox(width: 4),
           IconButton(
             visualDensity: VisualDensity.compact,
-            tooltip: 'Control Remoto Web (QR)',
+            tooltip: 'Director Deck en Vivo',
+            onPressed: _openDirectorDeck,
+            icon: Icon(Icons.grid_view_rounded, size: 19, color: _p.primaryLight),
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Control Remoto Web / WS v5 (QR)',
             onPressed: _bridge.openWebRemoteQr,
             icon: Icon(Icons.qr_code_2_rounded, size: 19, color: _p.text),
           ),
@@ -934,6 +941,43 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         ],
       ),
     );
+  }
+
+  Future<void> _openDirectorDeck() async {
+    await _withDockSuspended(() async {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (sheetCtx) => StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            Future<void> runDeckAction(Map<String, dynamic> payload) async {
+              await _bridge.executeAction(payload);
+              await _refreshState();
+              if (ctx.mounted) setSheetState(() {});
+            }
+
+            return DirectorDeckSheet(
+              palette: _p,
+              state: _state,
+              onSelectScene: (name) =>
+                  runDeckAction({'action': 'switch_scene', 'scene': name}),
+              onTransition: () => runDeckAction({'action': 'transition'}),
+              onToggleStudioMode: () =>
+                  runDeckAction({'action': 'toggle_studio'}),
+              onToggleStream: () => runDeckAction({'action': 'toggle_stream'}),
+              onToggleRecord: () => runDeckAction({'action': 'toggle_record'}),
+              onToggleMute: (name, muted) => runDeckAction({
+                'action': 'set_mute',
+                'source': name,
+                'muted': muted,
+              }),
+              onOpenWebRemoteQr: _bridge.openWebRemoteQr,
+            );
+          },
+        ),
+      );
+    });
   }
 
   Widget _statusPill(String text, Color bg) {
@@ -3587,11 +3631,15 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
         const SizedBox(height: 8),
         SegmentedButton<String>(
           segments: const [
-            ButtonSegment(value: 'mp4', label: Text('MP4')),
-            ButtonSegment(value: 'mkv', label: Text('MKV')),
+            ButtonSegment(value: 'mp4', label: Text('MP4 Híbrido')),
+            ButtonSegment(value: 'mov', label: Text('MOV')),
             ButtonSegment(value: 'flv', label: Text('FLV')),
           ],
-          selected: {_cfg.recFormat},
+          selected: {
+            (_cfg.recFormat == 'mov' || _cfg.recFormat == 'flv')
+                ? _cfg.recFormat
+                : 'mp4',
+          },
           onSelectionChanged: (s) => setState(() => _cfg.recFormat = s.first),
         ),
         const SizedBox(height: 14),

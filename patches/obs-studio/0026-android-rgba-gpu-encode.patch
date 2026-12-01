@@ -1,0 +1,109 @@
+diff --git a/libobs/obs-video-gpu-encode.c b/libobs/obs-video-gpu-encode.c
+index a0c7cc19f..e5ea7c6c3 100644
+--- a/libobs/obs-video-gpu-encode.c
++++ b/libobs/obs-video-gpu-encode.c
+@@ -248,6 +248,13 @@ bool init_gpu_encoding(struct obs_core_video_mix *video)
+ 		gs_texture_t *tex;
+ 		gs_texture_t *tex_uv;
+ 
++#ifdef __ANDROID__
++		if (info->format != VIDEO_FORMAT_P010 && video->output_texture) {
++			enum gs_color_format fmt = gs_texture_get_color_format(video->output_texture);
++			tex = gs_texture_create(info->width, info->height, fmt, 1, NULL, GS_RENDER_TARGET);
++			tex_uv = NULL;
++		} else
++#endif
+ 		if (info->format == VIDEO_FORMAT_P010) {
+ 			gs_texture_create_p010(&tex, &tex_uv, info->width, info->height,
+ 					       GS_RENDER_TARGET | GS_SHARED_KM_TEX);
+diff --git a/libobs/obs-video.c b/libobs/obs-video.c
+index deab62aa8..536672dc4 100644
+--- a/libobs/obs-video.c
++++ b/libobs/obs-video.c
+@@ -448,7 +448,8 @@ static inline void stage_output_texture(struct obs_core_video_mix *video, int cu
+ 	profile_end(stage_output_texture_name);
+ }
+ 
+-static inline bool queue_frame(struct obs_core_video_mix *video, bool raw_active, struct obs_vframe_info *vframe_info)
++static inline bool queue_frame(struct obs_core_video_mix *video, bool raw_active, struct obs_vframe_info *vframe_info,
++			       gs_texture_t *rgba_output)
+ {
+ 	bool duplicate = !video->gpu_encoder_avail_queue.size ||
+ 			 (video->gpu_encoder_queue.size && vframe_info->count > 1);
+@@ -489,6 +490,11 @@ static inline bool queue_frame(struct obs_core_video_mix *video, bool raw_active
+ 	 * some chance the very first frame has to be duplicated for whatever
+ 	 * reason.  otherwise, it goes to the 'duplicate' case above, which
+ 	 * will ensure better performance. */
++#ifdef __ANDROID__
++	if (!tf.tex_uv && rgba_output) {
++		gs_copy_texture(tf.tex, rgba_output);
++	} else
++#endif
+ 	if (raw_active || vframe_info->count > 1) {
+ 		gs_copy_texture(tf.tex, video->convert_textures_encode[0]);
+ #ifndef _WIN32
+@@ -530,19 +536,25 @@ finish:
+ 
+ extern void full_stop(struct obs_encoder *encoder);
+ 
+-static inline void encode_gpu(struct obs_core_video_mix *video, bool raw_active, struct obs_vframe_info *vframe_info)
++static inline void encode_gpu(struct obs_core_video_mix *video, bool raw_active, struct obs_vframe_info *vframe_info,
++			      gs_texture_t *rgba_output)
+ {
+-	while (queue_frame(video, raw_active, vframe_info))
++	while (queue_frame(video, raw_active, vframe_info, rgba_output))
+ 		;
+ }
+ 
+ static const char *output_gpu_encoders_name = "output_gpu_encoders";
+-static void output_gpu_encoders(struct obs_core_video_mix *video, bool raw_active)
++static void output_gpu_encoders(struct obs_core_video_mix *video, bool raw_active, gs_texture_t *rgba_output)
+ {
+ 	profile_start(output_gpu_encoders_name);
+ 
++#ifdef __ANDROID__
++	if (!rgba_output && !video->texture_converted)
++		goto end;
++#else
+ 	if (!video->texture_converted)
+ 		goto end;
++#endif
+ 	if (!video->vframe_info_buffer_gpu.size)
+ 		goto end;
+ 
+@@ -550,7 +562,7 @@ static void output_gpu_encoders(struct obs_core_video_mix *video, bool raw_activ
+ 	deque_pop_front(&video->vframe_info_buffer_gpu, &vframe_info, sizeof(vframe_info));
+ 
+ 	pthread_mutex_lock(&video->gpu_encoder_mutex);
+-	encode_gpu(video, raw_active, &vframe_info);
++	encode_gpu(video, raw_active, &vframe_info, rgba_output);
+ 	pthread_mutex_unlock(&video->gpu_encoder_mutex);
+ 
+ end:
+@@ -581,13 +593,25 @@ static inline void render_video(struct obs_core_video_mix *video, bool raw_activ
+ #endif
+ 		}
+ 
++#ifdef __ANDROID__
++		const bool android_rgba_gpu = gpu_active && video->output_texture &&
++					      video_output_get_info(video->video)->format != VIDEO_FORMAT_P010;
++		if (video->gpu_conversion && (raw_active || !android_rgba_gpu)) {
++			render_convert_texture(video, convert_textures, output_texture);
++		}
++
++		if (gpu_active) {
++			output_gpu_encoders(video, raw_active, android_rgba_gpu ? output_texture : NULL);
++		}
++#else
+ 		if (video->gpu_conversion) {
+ 			render_convert_texture(video, convert_textures, output_texture);
+ 		}
+ 
+ 		if (gpu_active) {
+-			output_gpu_encoders(video, raw_active);
++			output_gpu_encoders(video, raw_active, NULL);
+ 		}
++#endif
+ 
+ 		if (raw_active) {
+ 			stage_output_texture(video, cur_texture, convert_textures, output_texture, copy_surfaces,
