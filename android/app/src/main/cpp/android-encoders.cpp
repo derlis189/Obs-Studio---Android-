@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-encoders.h"
+#include "android-bitrate-policy.h"
 #include <obs.h>
 #include <obs-avc.h>
 #include <obs-hevc.h>
@@ -135,6 +136,8 @@ struct Encoder {
     int32_t profile{0}, max_bframes{0}, aac_profile{2};
     bool low_latency{true};
     std::atomic<int32_t> pending_bitrate_kbps{0};
+    std::atomic<int32_t> pending_network_bitrate_kbps{-1};
+    int32_t network_bitrate_kbps{0};
     int32_t last_thermal_tier{0};
     uint32_t thermal_check_frames{0};
     std::string codec_name;
@@ -154,6 +157,7 @@ struct Encoder {
     PFN_eglPresentationTimeANDROID set_pts_fn{};
     GLuint gl_prog{0};
     GLuint gl_vao{0};
+    GLuint gl_sampler{0};
     GLint loc_tex_y{-1}, loc_tex_uv{-1}, loc_bias_scale{-1}, loc_yuv_mat{-1};
     video_colorspace colorspace{VIDEO_CS_709};
     video_range_type range{VIDEO_RANGE_PARTIAL};
@@ -181,6 +185,7 @@ struct Encoder {
                 if (eglMakeCurrent(egl_display, egl_surface, egl_surface, egl_ctx)) {
                     if (gl_prog) { glDeleteProgram(gl_prog); gl_prog = 0; }
                     if (gl_vao) { glDeleteVertexArrays(1, &gl_vao); gl_vao = 0; }
+                    if (gl_sampler) { glDeleteSamplers(1, &gl_sampler); gl_sampler = 0; }
                 }
             }
             eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -200,6 +205,7 @@ struct Encoder {
         }
         gl_prog = 0;
         gl_vao = 0;
+        gl_sampler = 0;
         tex_cache.clear();
         surface_mode = false;
     }
@@ -277,7 +283,9 @@ struct Encoder {
     void apply_pending_bitrate() {
         if (!started || !codec || audio) return;
         int32_t next_br = pending_bitrate_kbps.exchange(0, std::memory_order_acq_rel);
-        bool force_check = false;
+        int32_t network = pending_network_bitrate_kbps.exchange(-1, std::memory_order_acq_rel);
+        bool force_check = network >= 0;
+        if (network >= 0) network_bitrate_kbps = network;
         if (next_br > 0) {
             user_bitrate_kbps = next_br;
             force_check = true;
@@ -285,9 +293,8 @@ struct Encoder {
         // Check thermal bitrate governor every ~60 frames (~2s) or on explicit user bitrate update
         if (!force_check && (++thermal_check_frames % 60u) != 0u) return;
         const int tier = obs_android_get_thermal_tier();
-        const float factor = (tier >= 3) ? 0.65f : (tier == 2 ? 0.80f : 1.0f);
         const int32_t base_br = user_bitrate_kbps > 0 ? user_bitrate_kbps : bitrate_kbps;
-        const int32_t target_br = std::min(base_br, std::max<int32_t>(600, int32_t(std::lround(base_br * factor))));
+        const int32_t target_br = android_video_bitrate_target(base_br, network_bitrate_kbps, tier);
         if (target_br == bitrate_kbps && tier == last_thermal_tier) return;
         last_thermal_tier = tier;
         if (target_br == bitrate_kbps) return;
@@ -333,9 +340,8 @@ struct Encoder {
         }
 
         const int init_tier = obs_android_get_thermal_tier();
-        const float init_factor = (init_tier >= 3) ? 0.65f : (init_tier == 2 ? 0.80f : 1.0f);
         const int32_t base_br = user_bitrate_kbps > 0 ? user_bitrate_kbps : bitrate_kbps;
-        bitrate_kbps = std::min(base_br, std::max<int32_t>(600, int32_t(std::lround(base_br * init_factor))));
+        bitrate_kbps = android_video_bitrate_target(base_br, network_bitrate_kbps, init_tier);
         last_thermal_tier = init_tier;
 
         AMediaFormat *format = AMediaFormat_new();
@@ -447,11 +453,49 @@ struct Encoder {
             return fail("Failed to compile NV12->RGB GLES shader for MediaCodec Surface");
         }
         glGenVertexArrays(1, &gl_vao);
+        glGenSamplers(1, &gl_sampler);
+        glSamplerParameteri(gl_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glSamplerParameteri(gl_sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glSamplerParameteri(gl_sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glSamplerParameteri(gl_sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         loc_tex_y = glGetUniformLocation(gl_prog, "u_tex_y");
         loc_tex_uv = glGetUniformLocation(gl_prog, "u_tex_uv");
         loc_bias_scale = glGetUniformLocation(gl_prog, "u_bias_scale");
         loc_yuv_mat = glGetUniformLocation(gl_prog, "u_yuv_to_rgb");
         set_pts_fn = reinterpret_cast<PFN_eglPresentationTimeANDROID>(eglGetProcAddress("eglPresentationTimeANDROID"));
+
+        eglSwapInterval(dpy, 0);
+        glViewport(0, 0, GLsizei(width), GLsizei(height));
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_CULL_FACE);
+        glUseProgram(gl_prog);
+        glUniform1i(loc_tex_y, 0);
+        glUniform1i(loc_tex_uv, 1);
+        const bool full = (range == VIDEO_RANGE_FULL);
+        const float bias_scale[4] = {
+            full ? 0.0f : (16.0f / 255.0f),
+            full ? 1.0f : (255.0f / 219.0f),
+            128.0f / 255.0f,
+            full ? 1.0f : (255.0f / 224.0f)
+        };
+        glUniform4fv(loc_bias_scale, 1, bias_scale);
+        static constexpr float kMat709[9] = {
+            1.0f, 1.0f, 1.0f,
+            0.0f, -0.187324f, 1.8556f,
+            1.5748f, -0.468124f, 0.0f
+        };
+        static constexpr float kMat601[9] = {
+            1.0f, 1.0f, 1.0f,
+            0.0f, -0.344136f, 1.772f,
+            1.402f, -0.714136f, 0.0f
+        };
+        glUniformMatrix3fv(loc_yuv_mat, 1, GL_FALSE,
+                           colorspace == VIDEO_CS_601 ? kMat601 : kMat709);
+        glBindSampler(0, gl_sampler);
+        glBindSampler(1, gl_sampler);
+        glBindVertexArray(gl_vao);
 
         eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         surface_mode = true;
@@ -663,6 +707,8 @@ bool update(void *data, obs_data_t *settings) {
         const int64_t bitrate = obs_data_get_int(settings, "bitrate");
         if (!encoder.audio && bitrate > 0 && bitrate <= 1000000)
             encoder.pending_bitrate_kbps.store(int32_t(bitrate), std::memory_order_release);
+        if (!encoder.audio && obs_data_has_user_value(settings, "android_network_bitrate"))
+            encoder.pending_network_bitrate_kbps.store(int32_t(std::clamp<int64_t>(obs_data_get_int(settings, "android_network_bitrate"), 0, 1000000)), std::memory_order_release);
     } else encoder.apply_settings(settings);
     return true;
 }
@@ -713,55 +759,23 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
         return encoder.fail("eglMakeCurrent failed in encode_texture2");
     }
 
-    glViewport(0, 0, GLsizei(encoder.width), GLsizei(encoder.height));
-    glDisable(GL_BLEND);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_CULL_FACE);
+    if (texture->android_sync) {
+        glWaitSync(static_cast<GLsync>(texture->android_sync), 0, GL_TIMEOUT_IGNORED);
+        glDeleteSync(static_cast<GLsync>(texture->android_sync));
+        texture->android_sync = nullptr;
+    }
 
-    glUseProgram(encoder.gl_prog);
+    /* Discard stale swapchain pixels so tiled Vulkan GPUs (ANGLE/Adreno) use
+     * VK_ATTACHMENT_LOAD_OP_DONT_CARE instead of reading back 1080p from DDR. */
+    const GLenum color_att = GL_COLOR;
+    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &color_att);
+
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, y_tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glUniform1i(encoder.loc_tex_y, 0);
-
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, uv_tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glUniform1i(encoder.loc_tex_uv, 1);
 
-    const bool full = (encoder.range == VIDEO_RANGE_FULL);
-    const float bias_scale[4] = {
-        full ? 0.0f : (16.0f / 255.0f),
-        full ? 1.0f : (255.0f / 219.0f),
-        128.0f / 255.0f,
-        full ? 1.0f : (255.0f / 224.0f)
-    };
-    glUniform4fv(encoder.loc_bias_scale, 1, bias_scale);
-
-    // Column-major 3x3 YUV -> RGB matrix
-    static constexpr float kMat709[9] = {
-        1.0f, 1.0f, 1.0f,
-        0.0f, -0.187324f, 1.8556f,
-        1.5748f, -0.468124f, 0.0f
-    };
-    static constexpr float kMat601[9] = {
-        1.0f, 1.0f, 1.0f,
-        0.0f, -0.344136f, 1.772f,
-        1.402f, -0.714136f, 0.0f
-    };
-    glUniformMatrix3fv(encoder.loc_yuv_mat, 1, GL_FALSE,
-                       encoder.colorspace == VIDEO_CS_601 ? kMat601 : kMat709);
-
-    glBindVertexArray(encoder.gl_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
-    glBindVertexArray(0);
     glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -770,6 +784,10 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
     if (encoder.set_pts_fn) {
         encoder.set_pts_fn(encoder.egl_display, encoder.egl_surface, EGLnsecsANDROID(pts_us * 1000LL));
     }
+    // Return a fence for all texture reads, including when several outputs share this frame.
+    texture->android_sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!texture->android_sync) glFinish();
+    glFlush();
     const EGLBoolean swapped = eglSwapBuffers(encoder.egl_display, encoder.egl_surface);
     eglMakeCurrent(encoder.egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (!swapped) {

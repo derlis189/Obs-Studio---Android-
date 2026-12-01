@@ -1,3 +1,4 @@
+#include "android-gpu-sync.h"
 #include "android-session-gate.h"
 #include "android-rgba-frame.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -219,6 +220,7 @@ void blit_browser_ahb(BrowserHwState &hw, AHardwareBuffer *ahb, int w, int h, in
     const auto *dst_tex_ptr = static_cast<const GLuint *>(gs_texture_get_obj(hw.obs_tex));
     if (!dst_tex_ptr || !*dst_tex_ptr) return;
     if (!hw.fbo) { glGenFramebuffers(1, &hw.fbo); hw.fbo_ready = false; }
+    const bool init_oes_params = (hw.oes_tex == 0);
     if (!hw.oes_tex) glGenTextures(1, &hw.oes_tex);
 
     GLint prev_draw_fbo = 0, prev_read_fbo = 0, prev_prog = 0, prev_vao = 0, prev_active = GL_TEXTURE0, prev_oes = 0;
@@ -238,10 +240,12 @@ void blit_browser_ahb(BrowserHwState &hw, AHardwareBuffer *ahb, int w, int h, in
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_EXTERNAL_OES, &prev_oes);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, hw.oes_tex);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (init_oes_params) {
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
     g_browser_oes.image_target_tex2d(GL_TEXTURE_EXTERNAL_OES, img);
 
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, hw.fbo);
@@ -250,6 +254,8 @@ void blit_browser_ahb(BrowserHwState &hw, AHardwareBuffer *ahb, int w, int h, in
         hw.fbo_ready = (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     }
     if (hw.fbo_ready) {
+        const GLenum color_att = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &color_att);
         if (prev_blend) glDisable(GL_BLEND);
         if (prev_scissor) glDisable(GL_SCISSOR_TEST);
         if (prev_depth) glDisable(GL_DEPTH_TEST);
@@ -775,35 +781,29 @@ Java_org_obsandroid_port_NativeBridge_pushBrowserBitmap(JNIEnv *env, jclass, jlo
     return inst->frame.submitBitmap(env, bitmap);
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
+extern "C" JNIEXPORT jint JNICALL
 Java_org_obsandroid_port_NativeBridge_pushBrowserHardwareBuffer(
-    JNIEnv *env, jclass, jlong id, jobject hwBuf, jint width, jint height)
+    JNIEnv *env, jclass, jlong id, jobject hwBuf, jint width, jint height, jboolean allowAsync)
 {
     AndroidCallbackScope callback;
-    if (!callback || !hwBuf || width <= 0 || height <= 0 || width > 4096 || height > 4096) return JNI_FALSE;
+    if (!callback || !hwBuf || width <= 0 || height <= 0 || width > 4096 || height > 4096) return -2;
     std::shared_ptr<BrowserSourceInstance> inst;
     {
         std::lock_guard<std::mutex> lock(g_browser_mutex);
         auto it = g_instances.find(int64_t(id));
         if (it != g_instances.end()) inst = it->second;
     }
-    if (!inst) return JNI_FALSE;
+    if (!inst) return -2;
     AHardwareBuffer *ahb = AHardwareBuffer_fromHardwareBuffer(env, hwBuf);
-    if (!ahb) return JNI_FALSE;
-    AHardwareBuffer_acquire(ahb);
-    AHardwareBuffer *old = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(inst->hw.mutex);
-        old = inst->hw.pending_ahb;
-        inst->hw.pending_ahb = ahb;
-        inst->hw.pending_w = int(width);
-        inst->hw.pending_h = int(height);
-    }
+    if (!ahb) return -2;
+    obs_enter_graphics();
+    blit_browser_ahb(inst->hw, ahb, int(width), int(height), inst->id);
+    int release_fd = android_gpu_release_fence(allowAsync == JNI_TRUE);
+    obs_leave_graphics();
     inst->hw.reported_w.store(uint32_t(width), std::memory_order_relaxed);
     inst->hw.reported_h.store(uint32_t(height), std::memory_order_relaxed);
     inst->hw.active.store(true, std::memory_order_release);
-    if (old) AHardwareBuffer_release(old);
-    return JNI_TRUE;
+    return release_fd;
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -15,6 +15,12 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
+import android.webkit.MimeTypeMap;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowInsets;
@@ -35,6 +41,9 @@ import java.util.concurrent.Executors;
  */
 public final class ObsHost {
     private static final String TAG = "ObsHost";
+    private static final String PREFS_NAME = "obs_android_prefs";
+    private static final String KEY_SAF_TREE_URI = "saf_export_tree_uri";
+    private static java.util.function.Consumer<String> sDirectoryResult;
     private static final ExecutorService RECORDING_EXPORT_EXECUTOR =
         Executors.newSingleThreadExecutor(r -> new Thread(r, "flutter-rec-publish"));
     private static volatile Activity sActivity;
@@ -56,6 +65,19 @@ public final class ObsHost {
         }
     }
 
+    static boolean reserveUiSwitchAfterExports() {
+        synchronized (UI_SWITCH_LOCK) {
+            long deadline = android.os.SystemClock.elapsedRealtime() + 15000;
+            while (sRecordingExports != 0 && !sUiSwitchReserved) {
+                long remaining = deadline - android.os.SystemClock.elapsedRealtime();
+                if (remaining <= 0) return false;
+                try { UI_SWITCH_LOCK.wait(remaining); }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); return false; }
+            }
+            return reserveUiSwitch();
+        }
+    }
+
     static void cancelUiSwitch() {
         synchronized (UI_SWITCH_LOCK) { sUiSwitchReserved = false; }
     }
@@ -65,7 +87,7 @@ public final class ObsHost {
     }
 
     static void recordingExportFinished() {
-        synchronized (UI_SWITCH_LOCK) { --sRecordingExports; }
+        synchronized (UI_SWITCH_LOCK) { --sRecordingExports; UI_SWITCH_LOCK.notifyAll(); }
     }
 
     static boolean canHandoffUiSwitch() {
@@ -78,6 +100,7 @@ public final class ObsHost {
         sActivity = activity;
         if (activity != null) {
             sAppCtx = activity.getApplicationContext();
+            NativeBridge.setPerformanceHintsEnabled(GraphicsPerformanceSettings.isEnabled(sAppCtx));
         }
     }
 
@@ -87,6 +110,21 @@ public final class ObsHost {
 
     static Activity getActiveActivity() {
         return sActivity;
+    }
+
+    public static void openGraphicsDriverSettings() {
+        Activity activity = getActiveActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (!activity.isFinishing() && !openGraphicsDriverSettings(activity)) {
+                Toast.makeText(activity, "No se pudo abrir el selector de controlador gráfico.",
+                    Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
+    static boolean openGraphicsDriverSettings(Activity activity) {
+        return GraphicsDriverSelector.showDialog(activity);
     }
 
     static Context getAppContext() {
@@ -264,6 +302,31 @@ public final class ObsHost {
     }
 
     static void handleActivityResult(Activity act, int requestCode, int resultCode, Intent data) {
+        if (requestCode == 206 && resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+            String uri = data.getData().toString();
+            RECORDING_EXPORT_EXECUTOR.execute(() -> {
+                String installed = NdiDiscoveryManager.installNdiLibrary(act.getApplicationContext(), resolveContentUri(uri));
+                String[] parts = installed.split("\t", 3);
+                boolean ok = parts.length >= 2 && "OK".equals(parts[0]) && NativeBridge.reloadNdiRuntime(parts[1]);
+                act.runOnUiThread(() -> Toast.makeText(act, ok ? "Runtime NDI instalado y cargado" : "No se pudo cargar el runtime NDI: " + installed, Toast.LENGTH_LONG).show());
+            });
+        }
+        if (requestCode == 416) {
+            String path = "";
+            if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                Uri tree = data.getData();
+                try {
+                    act.getContentResolver().takePersistableUriPermission(tree,
+                        data.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION));
+                    act.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(KEY_SAF_TREE_URI, tree.toString()).apply();
+                    File staging = new File(act.getFilesDir(), "saf-staging");
+                    if (staging.isDirectory() || staging.mkdirs()) path = staging.getAbsolutePath();
+                } catch (Exception error) { Log.e(TAG, "Could not select recording folder", error); }
+            }
+            java.util.function.Consumer<String> callback = sDirectoryResult;
+            sDirectoryResult = null;
+            if (callback != null) callback.accept(path);
+        }
         if ((requestCode == 202 || requestCode == 203) && resultCode == Activity.RESULT_OK && data != null) {
             act.startService(new Intent(act, CaptureService.class)
                 .setAction(CaptureService.SCREEN)
@@ -315,7 +378,13 @@ public final class ObsHost {
         }
         org.json.JSONObject result = new org.json.JSONObject();
         try {
+            float headroom = ThermalController.thermalHeadroom();
+            if (Float.isFinite(headroom)) result.put("thermal_headroom", headroom);
             result.put("thermal", thermal);
+            result.put("adaptive_performance", new org.json.JSONObject(NativeBridge.getPerformanceHintsStats()));
+            org.json.JSONObject transfers = new org.json.JSONObject(NativeBridge.getGpuTransferStats());
+            transfers.put("pending_images", GpuImageLease.pendingImages());
+            result.put("gpu_transfers", transfers);
             result.put("temp_c", tempC);
             result.put("battery", battery);
             result.put("charging", charging);
@@ -366,13 +435,20 @@ public final class ObsHost {
                     return;
                 }
 
+                if (src.getName().endsWith(".mp4") && !completedMp4(src)) return;
                 String absPath = src.getCanonicalPath();
                 File privateRecordings = new File(appCtx.getFilesDir(), "recordings");
                 String privatePath = privateRecordings.getCanonicalPath() + File.separator;
                 boolean isPrivateRecording = absPath.startsWith(privatePath);
                 String mime = recordingMimeType(src);
+                if (isSafStaging(appCtx, src)) {
+                    if (!publishRecordingToSaf(appCtx, src, mime)) Log.e(TAG, "SAF export failed; recording retained: " + absPath);
+                    return;
+                }
 
-                if (isPrivateRecording && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if ((isPrivateRecording || absPath.startsWith(appCtx.getApplicationInfo().dataDir + File.separator)
+                        || (appCtx.getExternalFilesDir(null) != null && absPath.startsWith(appCtx.getExternalFilesDir(null).getCanonicalPath() + File.separator)))
+                        && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     if (publishRecordingToMediaStore(appCtx, src, mime)) {
                         Activity activity = sActivity;
                         if (activity != null && !activity.isFinishing()) {
@@ -402,8 +478,59 @@ public final class ObsHost {
         File[] files = directory.listFiles();
         if (files == null) return;
         for (File file : files) {
-            if (file.isFile()) onRecordingFinished(file.getAbsolutePath());
+            if (file.isFile() && file.getName().endsWith(".mp4") && completedMp4(file)) onRecordingFinished(file.getAbsolutePath());
         }
+    }
+
+    private static boolean isSafStaging(Context ctx, File src) throws Exception {
+        File ext = ctx.getExternalFilesDir(Environment.DIRECTORY_MOVIES);
+        String path = src.getCanonicalPath();
+        return path.startsWith(new File(ctx.getFilesDir(), "saf-staging").getCanonicalPath() + File.separator)
+            || (ext != null && path.startsWith(new File(ext, "saf-staging").getCanonicalPath() + File.separator));
+    }
+
+    private static boolean publishRecordingToSaf(Context ctx, File src, String mime) {
+        String tree = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_SAF_TREE_URI, "");
+        if (tree.isEmpty()) return false;
+        ContentResolver resolver = ctx.getContentResolver();
+        Uri created = null;
+        boolean complete = false;
+        try {
+            Uri treeUri = Uri.parse(tree);
+            Uri parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, DocumentsContract.getTreeDocumentId(treeUri));
+            created = DocumentsContract.createDocument(resolver, parent, mime, src.getName());
+            if (created == null) return false;
+            long expected = src.length(), copied = 0;
+            try (InputStream input = new FileInputStream(src); OutputStream output = resolver.openOutputStream(created, "w")) {
+                if (output == null) return false;
+                byte[] buffer = new byte[131072]; int count;
+                while ((count = input.read(buffer)) != -1) { output.write(buffer, 0, count); copied += count; }
+                output.flush();
+            }
+            complete = copied > 0 && copied == expected && src.length() == expected;
+            boolean replay = src.getName().startsWith("Replay_")
+                || src.getAbsolutePath().contains(File.separator + "Replays" + File.separator);
+            if (complete && !replay) src.delete();
+            return complete;
+        } catch (Exception error) { Log.e(TAG, "Recording SAF export failed", error); return false; }
+        finally {
+            if (!complete && created != null) try { DocumentsContract.deleteDocument(resolver, created); } catch (Exception ignored) {}
+        }
+    }
+
+    private static boolean completedMp4(File file) {
+        android.media.MediaExtractor extractor = new android.media.MediaExtractor();
+        try {
+            extractor.setDataSource(file.getAbsolutePath());
+            for (int i = 0; i < extractor.getTrackCount(); i++) {
+                android.media.MediaFormat format = extractor.getTrackFormat(i);
+                String mime = format.getString(android.media.MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("video/") && format.containsKey(android.media.MediaFormat.KEY_DURATION)
+                        && format.getLong(android.media.MediaFormat.KEY_DURATION) > 0) return true;
+            }
+        } catch (Exception error) { Log.w(TAG, "Incomplete MP4 retained: " + file.getName()); }
+        finally { extractor.release(); }
+        return false;
     }
 
     private static String recordingMimeType(File file) {
@@ -503,8 +630,154 @@ public final class ObsHost {
         return ctx != null ? new File(ctx.getFilesDir(), "recordings").getAbsolutePath() : "";
     }
 
-    public static String resolveContentUri(String uriStr) {
-        return uriStr != null ? uriStr : "";
+    public static synchronized String resolveContentUri(String uriStr) {
+        Context activity = getAppContext();
+        if (activity == null || uriStr == null || !uriStr.startsWith("content://")) {
+            return uriStr != null ? uriStr : "";
+        }
+        try {
+            Uri uri = Uri.parse(uriStr);
+            if ("com.android.externalstorage.documents".equals(uri.getAuthority())) {
+                try {
+                    String docId = DocumentsContract.getDocumentId(uri);
+                    if (docId != null && docId.startsWith("primary:")) {
+                        File direct = new File(Environment.getExternalStorageDirectory(), docId.substring("primary:".length()));
+                        if (direct.isFile() && direct.canRead()) {
+                            Log.i(TAG, "Resolved external storage URI directly -> " + direct.getAbsolutePath());
+                            return direct.getAbsolutePath();
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+            ContentResolver cr = activity.getContentResolver();
+            String displayName = null;
+            long expectedSize = -1;
+            try (Cursor cursor = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx);
+                    int sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) expectedSize = cursor.getLong(sizeIdx);
+                }
+            } catch (Exception ignored) {}
+
+            if (displayName == null || displayName.isEmpty()) {
+                String last = uri.getLastPathSegment();
+                displayName = (last != null && !last.isEmpty()) ? last : "media";
+            }
+            displayName = displayName.replaceAll("[^a-zA-Z0-9._-]", "_");
+            if (!displayName.contains(".")) {
+                String mime = cr.getType(uri);
+                String ext = mime != null ? MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) : null;
+                if (ext != null && !ext.isEmpty()) displayName = displayName + "." + ext;
+            }
+
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] digest = md.digest(uriStr.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder();
+            for (int i = 0; i < 6; ++i) hex.append(String.format(Locale.US, "%02x", digest[i]));
+
+            File cacheDir = new File(activity.getFilesDir(), "obs-media-cache");
+            if (!cacheDir.isDirectory()) cacheDir.mkdirs();
+            File dst = new File(cacheDir, hex + "_" + displayName);
+            if (dst.exists() && dst.length() > 0 && (expectedSize <= 0 || dst.length() == expectedSize)) {
+                try { dst.setLastModified(System.currentTimeMillis()); } catch (Throwable ignored) {}
+                return dst.getAbsolutePath();
+            }
+
+            File tmp = new File(cacheDir, hex + "_" + displayName + ".part");
+            try (InputStream in = cr.openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(tmp)) {
+                if (in == null) return "";
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    out.write(buf, 0, n);
+                }
+            }
+            if (dst.exists()) dst.delete();
+            if (!tmp.renameTo(dst)) return tmp.getAbsolutePath();
+            trimMediaCacheLru(activity.getFilesDir(), cacheDir, 512L * 1024L * 1024L, dst);
+            Log.i(TAG, "Resolved content URI -> " + dst.getAbsolutePath() + " (" + dst.length() + " bytes)");
+            return dst.getAbsolutePath();
+        } catch (Exception e) {
+            Log.e(TAG, "resolveContentUri failed for " + uriStr, e);
+            return "";
+        }
+    }
+
+    private static java.util.Set<String> collectReferencedCacheNames(File filesDir) {
+        java.util.Set<String> refs = new java.util.HashSet<>();
+        File obsRoot = new File(filesDir, "obs-studio");
+        if (!obsRoot.isDirectory()) return refs;
+        java.util.List<File> configDirs = java.util.Arrays.asList(
+            new File(obsRoot, "basic/scenes"),
+            new File(obsRoot, "vertical"),
+            obsRoot
+        );
+        final String marker = "obs-media-cache/";
+        for (File dir : configDirs) {
+            if (!dir.isDirectory()) continue;
+            File[] entries = dir.listFiles();
+            if (entries == null) continue;
+            for (File cfg : entries) {
+                if (!cfg.isFile()) continue;
+                String nm = cfg.getName().toLowerCase(Locale.US);
+                if (!nm.endsWith(".json") && !nm.endsWith(".json.bak") && !nm.endsWith(".ini")) continue;
+                if (cfg.length() <= 0 || cfg.length() > 16L * 1024L * 1024L) continue;
+                try {
+                    byte[] raw = java.nio.file.Files.readAllBytes(cfg.toPath());
+                    String text = new String(raw, StandardCharsets.UTF_8);
+                    int idx = 0;
+                    while ((idx = text.indexOf(marker, idx)) >= 0) {
+                        int start = idx + marker.length();
+                        int end = start;
+                        while (end < text.length()) {
+                            char c = text.charAt(end);
+                            if (c == '"' || c == '\'' || c == '\n' || c == '\r' || c == '\\' || c == '/') break;
+                            end++;
+                        }
+                        if (end > start) refs.add(text.substring(start, end));
+                        idx = end;
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return refs;
+    }
+
+    private static void trimMediaCacheLru(File filesDir, File cacheDir, long maxOrphanBytes, File keepFile) {
+        try {
+            File[] files = cacheDir.listFiles();
+            if (files == null || files.length == 0) return;
+            long now = System.currentTimeMillis();
+            // Always clean stale incomplete .part files older than 5 minutes
+            for (File f : files) {
+                if (f.isFile() && f.getName().endsWith(".part") && (now - f.lastModified()) > 300_000L) {
+                    f.delete();
+                }
+            }
+            // Protect EVERY media file still referenced by any OBS scene, Stinger transition, bug, or vertical config
+            java.util.Set<String> referenced = collectReferencedCacheNames(filesDir);
+            java.util.List<File> orphans = new java.util.ArrayList<>();
+            long orphanTotal = 0L;
+            for (File f : files) {
+                if (!f.isFile() || f.equals(keepFile)) continue;
+                if (referenced.contains(f.getName())) continue;
+                orphans.add(f);
+                orphanTotal += f.length();
+            }
+            if (orphanTotal <= maxOrphanBytes) return;
+            orphans.sort((a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            for (File f : orphans) {
+                if (orphanTotal <= maxOrphanBytes) break;
+                long len = f.length();
+                if (f.delete()) {
+                    orphanTotal -= len;
+                    Log.i(TAG, "Evicted unreferenced media cache file: " + f.getName());
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static void onNativeShutdown() {}
@@ -513,7 +786,32 @@ public final class ObsHost {
         return NdiDiscoveryManager.listMdnsSources();
     }
 
-    public static void pickNdiLibrary() {}
+    public static void pickNdiLibrary() {
+        Activity activity = getActiveActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            try { activity.startActivityForResult(pick, 206); }
+            catch (Exception error) { Toast.makeText(activity, "No se pudo abrir el selector de NDI", Toast.LENGTH_LONG).show(); }
+        });
+    }
+
+    public static void pickDirectory(long requestId, String title, String initialPath) {
+        Activity activity = getActiveActivity();
+        if (activity == null) { NativeBridge.onDirectoryPicked(requestId, ""); return; }
+        activity.runOnUiThread(() -> pickRecordingDirectory(path -> NativeBridge.onDirectoryPicked(requestId, path)));
+    }
+
+    static void pickRecordingDirectory(java.util.function.Consumer<String> callback) {
+        Activity activity = getActiveActivity();
+        if (activity == null || sDirectoryResult != null) { callback.accept(""); return; }
+        sDirectoryResult = callback;
+        try {
+            activity.startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION), 416);
+        } catch (Exception error) { sDirectoryResult = null; callback.accept(""); }
+    }
 
     public static void vtuberCreateOrUpdate(long id, String configJson, int width, int height, int fps) {
         VtuberSourceManager.createOrUpdate(id, configJson, width, height, fps);

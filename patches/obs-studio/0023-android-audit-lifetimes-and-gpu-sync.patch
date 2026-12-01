@@ -1,0 +1,233 @@
+diff --git a/frontend/utility/SimpleOutput.cpp b/frontend/utility/SimpleOutput.cpp
+--- a/frontend/utility/SimpleOutput.cpp
++++ b/frontend/utility/SimpleOutput.cpp
+@@ -128,12 +128,6 @@
+ #endif
+ 	}
+ 
+-#ifdef __ANDROID__
+-	if (encoder && strcmp(encoder, "android_mediacodec_hevc") == 0 && EncoderAvailable("android_mediacodec_hevc"))
+-		return "android_mediacodec_hevc";
+-	if (EncoderAvailable("android_mediacodec_h264") && !EncoderAvailable("obs_x264"))
+-		return "android_mediacodec_h264";
+-#endif
+ 
+ 	return "obs_x264";
+ }
+diff --git a/libobs/cmake/os-android.cmake b/libobs/cmake/os-android.cmake
+--- a/libobs/cmake/os-android.cmake
++++ b/libobs/cmake/os-android.cmake
+@@ -4,7 +4,7 @@
+   util/platform-android.c util/platform-android.h
+   util/platform-nix.c util/pipe-posix.c util/threading-posix.c
+   audio-monitoring/null/null-audio-monitoring.c)
+-target_link_libraries(libobs PRIVATE android log dl m)
++target_link_libraries(libobs PRIVATE android log dl m EGL GLESv3)
+ # FFmpeg static archives expose these dependencies to their final consumer.
+ target_link_libraries(libobs PRIVATE ZLIB::ZLIB)
+ target_link_options(libobs PRIVATE -Wl,--exclude-libs,ALL)
+diff --git a/libobs/obs-encoder.h b/libobs/obs-encoder.h
+--- a/libobs/obs-encoder.h
++++ b/libobs/obs-encoder.h
+@@ -183,6 +183,9 @@
+ 	uint32_t handle;
+ 	/** Textures, length determined by format */
+ 	struct gs_texture *tex[4];
++#ifdef __ANDROID__
++	void *android_sync; /* Ownership follows the texture between producer and consumers. */
++#endif
+ };
+ 
+ /**
+diff --git a/libobs/obs-internal.h b/libobs/obs-internal.h
+--- a/libobs/obs-internal.h
++++ b/libobs/obs-internal.h
+@@ -323,6 +323,9 @@
+ struct obs_tex_frame {
+ 	gs_texture_t *tex;
+ 	gs_texture_t *tex_uv;
++#ifdef __ANDROID__
++	void *android_sync; /* Ownership follows the texture between producer and consumers. */
++#endif
+ 	uint32_t handle;
+ 	uint64_t timestamp;
+ 	uint64_t lock_key;
+diff --git a/libobs/obs-video-gpu-encode.c b/libobs/obs-video-gpu-encode.c
+--- a/libobs/obs-video-gpu-encode.c
++++ b/libobs/obs-video-gpu-encode.c
+@@ -15,6 +15,9 @@
+     along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ ******************************************************************************/
+ 
++#ifdef __ANDROID__
++#include <GLES3/gl3.h>
++#endif
+ #include "obs-internal.h"
+ 
+ void handle_encoder_group_reconfigure_request(obs_encoder_t *encoder);
+@@ -159,8 +162,14 @@
+ 				tex.tex[0] = tf.tex;
+ 				tex.tex[1] = tf.tex_uv;
+ 				tex.tex[2] = NULL;
++#ifdef __ANDROID__
++				tex.android_sync = tf.android_sync;
++#endif
+ 				success = encoder->info.encode_texture2(encoder->context.data, &tex, encoder->cur_pts,
+ 									lock_key, &next_key, &pkt, &received);
++#ifdef __ANDROID__
++				tf.android_sync = tex.android_sync;
++#endif
+ 			} else {
+ 				success = encoder->info.encode_texture(encoder->context.data, tf.handle,
+ 								       encoder->cur_pts, lock_key, &next_key, &pkt,
+@@ -284,6 +293,15 @@
+ 	}
+ }
+ 
++static void android_delete_frame_sync(struct obs_tex_frame *frame)
++{
++#ifdef __ANDROID__
++    if (frame->android_sync) glDeleteSync((GLsync)frame->android_sync);
++#else
++    (void)frame;
++#endif
++}
++
+ void free_gpu_encoding(struct obs_core_video_mix *video)
+ {
+ 	if (video->gpu_encode_semaphore) {
+@@ -300,6 +318,7 @@
+ 		while (x.size) {                                    \
+ 			struct obs_tex_frame frame;                 \
+ 			deque_pop_front(&x, &frame, sizeof(frame)); \
++			android_delete_frame_sync(&frame);          \
+ 			gs_texture_destroy(frame.tex);              \
+ 			gs_texture_destroy(frame.tex_uv);           \
+ 		}                                                   \
+diff --git a/libobs/obs-video.c b/libobs/obs-video.c
+--- a/libobs/obs-video.c
++++ b/libobs/obs-video.c
+@@ -15,6 +15,9 @@
+     along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ ******************************************************************************/
+ 
++#ifdef __ANDROID__
++#include <GLES3/gl3.h>
++#endif
+ #include <time.h>
+ #include <stdlib.h>
+ 
+@@ -474,6 +477,14 @@
+ 		tf.released = false;
+ 	}
+ 
++#ifdef __ANDROID__
++    if (tf.android_sync) {
++        glWaitSync((GLsync)tf.android_sync, 0, GL_TIMEOUT_IGNORED);
++        glDeleteSync((GLsync)tf.android_sync);
++        tf.android_sync = NULL;
++    }
++#endif
++
+ 	/* the vframe_info->count > 1 case causing a copy can only happen if by
+ 	 * some chance the very first frame has to be duplicated for whatever
+ 	 * reason.  otherwise, it goes to the 'duplicate' case above, which
+@@ -505,6 +516,8 @@
+ 	tf.handle = gs_texture_get_shared_handle(tf.tex);
+ 	gs_texture_release_sync(tf.tex, ++tf.lock_key);
+ #elif defined(__ANDROID__)
++	tf.android_sync = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++	if (!tf.android_sync) glFinish();
+ 	gs_flush();
+ #endif
+ 	deque_push_back(&video->gpu_encoder_queue, &tf, sizeof(tf));
+diff --git a/libobs-opengl/gl-android-egl.c b/libobs-opengl/gl-android-egl.c
+--- a/libobs-opengl/gl-android-egl.c
++++ b/libobs-opengl/gl-android-egl.c
+@@ -309,7 +309,7 @@
+ 	EGLint w = cx > 0 ? (EGLint)cx : 16;
+ 	EGLint h = cy > 0 ? (EGLint)cy : 16;
+ 	const char *extensions = eglQueryString(platform->display, EGL_EXTENSIONS);
+-	if (extensions && strstr(extensions, "EGL_KHR_gl_colorspace")) {
++	if (platform->image_gl_colorspace_supported && extensions && strstr(extensions, "EGL_KHR_gl_colorspace")) {
+ 		const EGLint srgb_attrs[] = {
+ 			EGL_WIDTH, w, EGL_HEIGHT, h, EGL_GL_COLORSPACE_KHR, EGL_GL_COLORSPACE_SRGB_KHR, EGL_NONE};
+ 		EGLSurface surf = eglCreatePbufferSurface(platform->display, platform->config, srgb_attrs);
+diff --git a/libobs-opengl/gl-texture2d.c b/libobs-opengl/gl-texture2d.c
+--- a/libobs-opengl/gl-texture2d.c
++++ b/libobs-opengl/gl-texture2d.c
+@@ -198,11 +198,11 @@
+ #ifdef __ANDROID__
+     *ptr = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0,
+         (GLsizeiptr)tex2d->height * ((tex2d->width * gs_get_format_bpp(tex->format) / 8 + 3) & ~3u),
+-        GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
++        (tex->gl_format == GL_BGRA ? GL_MAP_READ_BIT | GL_MAP_WRITE_BIT : GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT));
+ #else
+ 	*ptr = glMapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
+ #endif
+-	if (!gl_success("glMapBuffer"))
++	if (!*ptr)
+ 		goto fail;
+ #ifdef __ANDROID__
+     tex2d->mapped_pixels = *ptr;
+diff --git a/plugins/obs-outputs/mp4-output.c b/plugins/obs-outputs/mp4-output.c
+--- a/plugins/obs-outputs/mp4-output.c
++++ b/plugins/obs-outputs/mp4-output.c
+@@ -481,21 +481,22 @@
+ 		bpm_destroy(out->output);
+ 	}
+ 
++	info("Waiting for file writer to finish...");
++
++	/* Flush/close output file and destroy muxer */
++	buffered_file_serializer_free(&out->serializer);
++	obs_queue_task(OBS_TASK_DESTROY, mp4_mux_destroy_task, out->muxer, false);
++	out->muxer = NULL;
++
++	/* Clear chapter data */
++	mp4_clear_chapters(out);
++
++	/* Completion means every byte, including moov, is flushed and the file is closed. */
+ 	if (code) {
+ 		obs_output_signal_stop(out->output, code);
+ 	} else {
+ 		obs_output_end_data_capture(out->output);
+ 	}
+-
+-	info("Waiting for file writer to finish...");
+-
+-	/* Flush/close output file and destroy muxer */
+-	buffered_file_serializer_free(&out->serializer);
+-	obs_queue_task(OBS_TASK_DESTROY, mp4_mux_destroy_task, out->muxer, false);
+-	out->muxer = NULL;
+-
+-	/* Clear chapter data */
+-	mp4_clear_chapters(out);
+ 
+ 	info("File output complete. Finalization took %" PRIu64 " ms.", (os_gettime_ns() - start_time) / 1000000);
+ }
+diff --git a/plugins/obs-outputs/rtmp-stream.c b/plugins/obs-outputs/rtmp-stream.c
+--- a/plugins/obs-outputs/rtmp-stream.c
++++ b/plugins/obs-outputs/rtmp-stream.c
+@@ -1727,10 +1727,17 @@
+ 		long bitrate = dbr_base_point->bitrates[i] + (long)(deltas[i] * delta_scale);
+ 
+ 		obs_data_t *settings = obs_encoder_get_settings(enc);
+-		if (obs_data_get_int(settings, "bitrate") != bitrate) {
+-			obs_data_set_int(settings, "bitrate", bitrate);
+-			obs_encoder_update(enc, settings);
+-		}
++#ifdef __ANDROID__
++        /* Network control is a ceiling, independent of the configured and thermal bitrates. */
++        const bool android_codec = strncmp(obs_encoder_get_id(enc), "android_mediacodec_", 19) == 0;
++        const char *bitrate_key = android_codec ? "android_network_bitrate" : "bitrate";
++#else
++        const char *bitrate_key = "bitrate";
++#endif
++        if (obs_data_get_int(settings, bitrate_key) != bitrate) {
++            obs_data_set_int(settings, bitrate_key, bitrate);
++            obs_encoder_update(enc, settings);
++        }
+ 		obs_data_release(settings);
+ 	}
+ }

@@ -4,9 +4,10 @@ param([string]$SdkRoot)
 . (Join-Path $PSScriptRoot 'common.ps1')
 $SdkRoot = Resolve-AndroidSdk $SdkRoot
 $source = Join-Path $ProjectRoot 'out/scene-switcher-src'
-$revision = '6b8e666d5826d3c0784d2bd16c1d309b296f1b7b'
+$lockedSwitcher = (Get-Content (Join-Path $ProjectRoot 'dependencies-lock.json') -Raw | ConvertFrom-Json).sources | Where-Object name -eq 'advanced-scene-switcher'
+$revision = $lockedSwitcher.commit
 if (-not (Test-Path "$source/.git")) {
-    & git clone --branch 1.37.2 --depth 1 https://github.com/WarmUpTill/SceneSwitcher.git $source
+    & git clone --branch $lockedSwitcher.tag --depth 1 $lockedSwitcher.url $source
     if ($LASTEXITCODE) { throw 'Scene Switcher clone failed' }
 }
 if ((& git -C $source rev-parse HEAD) -ne $revision) { throw 'Unexpected Scene Switcher revision' }

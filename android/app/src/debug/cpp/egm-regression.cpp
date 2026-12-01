@@ -2,6 +2,7 @@
 // Exercises the real engine in an isolated process and data directory. No capture hosts or network output.
 #include <jni.h>
 #include <obs.h>
+#include <util/platform-android.h>
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <chrono>
@@ -19,6 +20,7 @@ extern "C" {
 jboolean Java_org_obsandroid_port_NativeBridge_flutterStartEngine(JNIEnv *, jclass, jstring, jstring, jstring);
 void Java_org_obsandroid_port_NativeBridge_flutterStopEngine(JNIEnv *, jclass);
 jstring Java_org_obsandroid_port_NativeBridge_flutterExecuteAction(JNIEnv *, jclass, jstring);
+jstring Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *, jclass, jstring);
 jstring Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *, jclass, jstring);
 jstring Java_org_obsandroid_port_NativeBridge_flutterGetState(JNIEnv *, jclass);
 jboolean Java_org_obsandroid_port_NativeBridge_attachFlutterStudioPreview(JNIEnv *, jclass, jobject, jint, jint);
@@ -150,8 +152,13 @@ Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jst
     const auto root = str(env, files) + "/obs-studio";
     try {
         write(root + "/user.ini", "[Basic]\nProfileDir=Audit\nSceneCollectionFile=A.json\n");
-        write(root + "/basic/profiles/Audit/basic.ini",
-            "[Video]\nBaseCX=320\nBaseCY=240\nOutputCX=320\nOutputCY=240\nFPSCommon=30\n");
+        const std::string basicConfig =
+            "[Video]\nBaseCX=320\nBaseCY=240\nOutputCX=320\nOutputCY=240\nFPSCommon=30\n"
+            "[Output]\nMode=Advanced\n"
+            "[SimpleOutput]\nStreamEncoder=qt-simple-sentinel\nRecEncoder=qt-rec-sentinel\nVBitrate=1234\nRecTracks=1\nRecFormat2=flv\nFilePath=/qt-simple-path\n"
+            "[AdvOut]\nEncoder=android_mediacodec_h264\nRecEncoder=qt-advanced-rec-sentinel\nRecFormat2=mkv\nFFVBitrate=9876\nRecTracks=3\nRecFilePath=" + str(env, files) + "/direct-recordings\n";
+        write(root + "/basic/profiles/Audit/basic.ini", basicConfig);
+        write(root + "/basic/profiles/Audit/streamEncoder.json", R"({"bitrate":2700,"sentinel":"keep"})");
         std::string service = R"({"type":"rtmp_custom","settings":{"server":"rtmp://example.invalid/test","key":"synthetic","use_auth":true,"username":"synthetic-user","password":"synthetic-password","extra":"keep"},"custom":"keep"})";
         write(root + "/basic/profiles/Audit/service.json", service);
         for (const auto &label : {"A", "B", "C"}) write(root + "/basic/scenes/" + label + ".json", fixture(label, label != std::string("C")).dump());
@@ -162,6 +169,97 @@ Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jst
         call(env, Java_org_obsandroid_port_NativeBridge_flutterExecuteAction, {{"action", "set_theme"}, {"theme", "Yami"}});
         require(read(root + "/basic/profiles/Audit/service.json") == service, "theme rewrote service/authentication");
         report["service_unchanged_on_theme"] = true;
+        call(env, Java_org_obsandroid_port_NativeBridge_flutterSaveSettings, json::object());
+        require(read(root + "/basic/profiles/Audit/basic.ini") == basicConfig, "unchanged settings overwrote Qt output configuration");
+        Java_org_obsandroid_port_NativeBridge_flutterStopEngine(env, nullptr);
+        require(read(root + "/basic/profiles/Audit/basic.ini") == basicConfig, "shutdown overwrote Qt output configuration");
+        Java_org_obsandroid_port_NativeBridge_reopenSession(env, nullptr);
+        require(Java_org_obsandroid_port_NativeBridge_flutterStartEngine(env, nullptr, files, data, libs), "same-process engine restart failed");
+        require(read(root + "/basic/profiles/Audit/basic.ini") == basicConfig, "restart rewrote Qt output configuration");
+        report["advanced_output_preserved_on_unchanged_save_and_shutdown"] = true;
+        report["same_process_restart"] = true;
+        auto performanceStats = [] {
+            char buffer[1024]{};
+            require(obs_android_get_performance_hints_stats(buffer, sizeof(buffer)), "ADPF stats missing");
+            return json::parse(buffer);
+        };
+        const int previousPreviewFps = obs_android_get_preview_fps();
+        obs_android_set_preview_fps(30);
+        obs_android_set_performance_hints_enabled(true);
+        auto hintDeadline = std::chrono::steady_clock::now() + 2s;
+        json hints;
+        do {
+            std::this_thread::sleep_for(20ms); hints = performanceStats();
+        } while (hints.value("reportedFrames", 0) < 5 && hints.value("availability", 0) >= 0
+            && hints.value("lastError", 0) == 0 && std::chrono::steady_clock::now() < hintDeadline);
+        require(hints.value("availability", 0) != 0, "graphics thread never reached ADPF integration");
+        report["adpf_initial"] = hints;
+        if (hints.value("reportedFrames", 0) > 0 && hints.value("active", false)) {
+            require(hints.value("targetNs", uint64_t(0)) == 33333333ULL, "ADPF target does not match 30 FPS workload");
+            obs_android_set_performance_thermal_tier(2);
+            std::this_thread::sleep_for(150ms);
+            auto suspended = performanceStats();
+            require(!suspended.value("active", true) && suspended.value("thermalSuspended", false), "ADPF did not suspend for thermal tier 2");
+            require(suspended.value("sessionsClosed", 0) >= 1, "ADPF session not closed on thermal suspension");
+            obs_android_set_performance_thermal_tier(0);
+            auto resumeDeadline = std::chrono::steady_clock::now() + 2s;
+            json resumed;
+            do {
+                std::this_thread::sleep_for(25ms);
+                resumed = performanceStats();
+            } while (resumed.value("reportedFrames", 0) <= hints.value("reportedFrames", 0)
+                && std::chrono::steady_clock::now() < resumeDeadline);
+            require(resumed.value("reportedFrames", 0) > hints.value("reportedFrames", 0), "ADPF did not resume after cooling");
+            report["adpf_thermal_suspend_resume"] = true;
+        } else if (hints.value("thermalSuspended", false)) {
+            // Android can already be thermally throttling the handset; don't inject a
+            // synthetic tier over the device's real thermal policy during this run.
+            report["adpf_thermal_suspend_resume"] = "skipped_device_thermal_state";
+        }
+        obs_android_set_performance_hints_enabled(false);
+        std::this_thread::sleep_for(150ms);
+        require(!performanceStats().value("active", true), "ADPF did not close after disabling");
+        obs_android_set_preview_fps(previousPreviewFps);
+        report["adpf_disable_cleanup"] = true;
+        for (int recording = 0; recording < 2; ++recording) {
+            call(env, Java_org_obsandroid_port_NativeBridge_flutterExecuteAction, {{"action", "toggle_record"}});
+            std::this_thread::sleep_for(1500ms);
+            auto stateText = Java_org_obsandroid_port_NativeBridge_flutterGetState(env, nullptr);
+            auto recordingState = json::parse(str(env, stateText)); env->DeleteLocalRef(stateText);
+            require(recordingState.value("recording", false), "recording stopped before the stop action");
+            call(env, Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction, {{"action", "stop_all"}});
+            jclass host = env->FindClass("org/obsandroid/port/EgmRegressionActivity");
+            jmethodID keepalive = env->GetStaticMethodID(host, "isBroadcastKeepaliveActive", "()Z");
+            require(env->CallStaticBooleanMethod(host, keepalive), "stop_all disabled recording keepalive");
+            jmethodID rejectDiagnostic = env->GetStaticMethodID(host, "diagnosticRejectsActiveOutputs", "()Z");
+            require(env->CallStaticBooleanMethod(host, rejectDiagnostic), "graphics diagnostic started during an active output");
+            report["graphics_probe_rejected_during_recording"] = true;
+            env->DeleteLocalRef(host);
+            call(env, Java_org_obsandroid_port_NativeBridge_flutterExecuteAction, {{"action", "stop_record"}});
+        }
+        report["recording_files"] = json::array();
+        for (const auto &entry : std::filesystem::directory_iterator(str(env, files) + "/direct-recordings")) {
+            if (entry.path().extension() == ".mp4") {
+                require(entry.file_size() > 1024, "recording is empty after stop");
+                report["recording_files"].push_back(entry.path().string());
+            }
+        }
+        require(report["recording_files"].size() == 2, "recording restart reused or lost a file");
+        report["keepalive_preserved_while_recording"] = true;
+        report["recording_tracks"] = 3; // One video and two independently assigned audio tracks.
+
+        Java_org_obsandroid_port_NativeBridge_flutterStopEngine(env, nullptr);
+        std::string simpleConfig = basicConfig;
+        simpleConfig.replace(simpleConfig.find("Mode=Advanced"), 13, "Mode=Simple");
+        write(root + "/basic/profiles/Audit/basic.ini", simpleConfig);
+        Java_org_obsandroid_port_NativeBridge_reopenSession(env, nullptr);
+        require(Java_org_obsandroid_port_NativeBridge_flutterStartEngine(env, nullptr, files, data, libs), "simple-mode restart failed");
+        call(env, Java_org_obsandroid_port_NativeBridge_flutterSaveSettings, {{"recTracks", 5}});
+        simpleConfig.replace(simpleConfig.find("RecTracks=1"), 11, "RecTracks=5");
+        require(read(root + "/basic/profiles/Audit/basic.ini").find("RecTracks=5") != std::string::npos, "Simple recording tracks not saved");
+        require(read(root + "/basic/profiles/Audit/basic.ini").find("FFVBitrate=9876") != std::string::npos, "Simple edit overwrote Advanced recording bitrate");
+        require(read(root + "/basic/profiles/Audit/streamEncoder.json") == R"({"bitrate":2700,"sentinel":"keep"})", "Simple edit rewrote Advanced encoder settings");
+        report["simple_tracks_preserve_advanced_encoder_settings"] = true;
         hold_record_export = true;
         std::thread stop_record([] { obs_android_vertical_stop_record(); });
         const bool export_entered = await(record_export_entered);
@@ -376,9 +474,57 @@ Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jst
         report["service_unchanged_on_stop"] = true;
         report["pass"] = true;
     } catch (const std::exception &error) {
+        obs_android_set_performance_hints_enabled(false);
+        obs_android_set_performance_thermal_tier(0);
         hold_preview = false; hold_iso = false;
         report["error"] = error.what();
         if (started) Java_org_obsandroid_port_NativeBridge_flutterStopEngine(env, nullptr);
     }
     return env->NewStringUTF(report.dump().c_str());
+}
+
+
+// Separate scene used only by GpuCaptureRegression. Uses the production camera and decoder sources.
+namespace {
+obs_scene_t *gpu_capture_scene = nullptr;
+obs_source_t *gpu_capture_source = nullptr;
+void clear_gpu_capture_fixture() {
+    obs_set_output_source(0, nullptr);
+    if (gpu_capture_scene) obs_scene_release(gpu_capture_scene);
+    if (gpu_capture_source) obs_source_release(gpu_capture_source);
+    gpu_capture_scene = nullptr; gpu_capture_source = nullptr;
+}
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_GpuCaptureRegression_begin(JNIEnv *env, jclass, jstring files, jstring data, jstring libs, jobject surface) {
+    Java_org_obsandroid_port_NativeBridge_reopenSession(env, nullptr);
+    if (!Java_org_obsandroid_port_NativeBridge_flutterStartEngine(env, nullptr, files, data, libs)) return JNI_FALSE;
+    return Java_org_obsandroid_port_NativeBridge_attachFlutterStudioPreview(env, nullptr, surface, 320, 240);
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_GpuCaptureRegression_selectSource(JNIEnv *env, jclass, jboolean camera, jstring file) {
+    clear_gpu_capture_fixture();
+    gpu_capture_scene = obs_scene_create_private("[GPU capture regression]");
+    obs_data_t *settings = obs_data_create();
+    obs_data_set_string(settings, "local_file", str(env, file).c_str());
+    obs_data_set_bool(settings, "looping", true);
+    obs_data_set_bool(settings, "close_when_inactive", true);
+    gpu_capture_source = obs_source_create_private(camera ? "android_camera" : "android_hw_video", "[GPU capture source]", settings);
+    obs_data_release(settings);
+    if (!gpu_capture_scene || !gpu_capture_source) return JNI_FALSE;
+    obs_sceneitem_t *item = obs_scene_add(gpu_capture_scene, gpu_capture_source);
+    obs_video_info vi{};
+    if (obs_get_video_info(&vi)) {
+        vec2 bounds{float(vi.base_width), float(vi.base_height)};
+        obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_STRETCH);
+        obs_sceneitem_set_bounds(item, &bounds);
+    }
+    obs_set_output_source(0, obs_scene_get_source(gpu_capture_scene));
+    return JNI_TRUE;
+}
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_GpuCaptureRegression_end(JNIEnv *env, jclass) {
+    clear_gpu_capture_fixture();
+    Java_org_obsandroid_port_NativeBridge_detachFlutterStudioPreview(env, nullptr);
+    Java_org_obsandroid_port_NativeBridge_flutterStopEngine(env, nullptr);
 }

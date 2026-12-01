@@ -1,0 +1,663 @@
+diff --git a/libobs-opengl/gl-android-egl.c b/libobs-opengl/gl-android-egl.c
+index d49c06a..d31784c 100644
+--- a/libobs-opengl/gl-android-egl.c
++++ b/libobs-opengl/gl-android-egl.c
+@@ -13,6 +13,25 @@ typedef void (*PFN_glEGLImageTargetTexture2DOES)(GLenum target, void *image);
+ typedef EGLSyncKHR(EGLAPIENTRYP PFN_eglCreateSyncKHR)(EGLDisplay dpy, EGLenum type, const EGLint *attrib_list);
+ typedef EGLBoolean(EGLAPIENTRYP PFN_eglDestroySyncKHR)(EGLDisplay dpy, EGLSyncKHR sync);
+ typedef EGLint(EGLAPIENTRYP PFN_eglClientWaitSyncKHR)(EGLDisplay dpy, EGLSyncKHR sync, EGLint flags, EGLTimeKHR timeout);
++typedef void (*PFN_glInvalidateFramebuffer)(GLenum target, GLsizei numAttachments, const GLenum *attachments);
++typedef void (*PFN_glGetFramebufferAttachmentParameteriv)(GLenum target, GLenum attachment, GLenum pname,
++							  GLint *params);
++
++#ifndef GL_COLOR
++#define GL_COLOR 0x1800
++#endif
++#ifndef GL_DEPTH
++#define GL_DEPTH 0x1801
++#endif
++#ifndef GL_STENCIL
++#define GL_STENCIL 0x1802
++#endif
++#ifndef GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING
++#define GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING 0x8210
++#endif
++#ifndef GL_SRGB
++#define GL_SRGB 0x8C40
++#endif
+ 
+ struct ahb_slot {
+ 	AHardwareBuffer *buffer;
+@@ -22,6 +41,7 @@ struct ahb_slot {
+ 	GLuint fbo;
+ 	uint32_t cx;
+ 	uint32_t cy;
++	bool is_srgb;
+ };
+ 
+ struct gl_platform {
+@@ -36,7 +56,11 @@ struct gl_platform {
+ 	PFN_eglCreateSyncKHR create_sync;
+ 	PFN_eglDestroySyncKHR destroy_sync;
+ 	PFN_eglClientWaitSyncKHR client_wait_sync;
++	PFN_glInvalidateFramebuffer invalidate_fb;
++	PFN_glGetFramebufferAttachmentParameteriv get_fb_att_param;
+ 	bool ahb_supported;
++	bool surfaceless_supported;
++	bool image_gl_colorspace_supported;
+ };
+ struct gl_windowinfo {
+ 	ANativeWindow *window;
+@@ -46,6 +70,9 @@ struct gl_windowinfo {
+ 	void *present_opaque;
+ 	uint32_t pbuf_cx;
+ 	uint32_t pbuf_cy;
++	uint32_t win_cx;
++	uint32_t win_cy;
++	bool swap_interval_set;
+ 	uint8_t *readback_buf;
+ 	size_t readback_cap;
+ 	struct ahb_slot ahb[3];
+@@ -87,6 +114,7 @@ static void ahb_slot_destroy(struct gl_platform *platform, struct ahb_slot *slot
+ 	}
+ 	slot->cx = 0;
+ 	slot->cy = 0;
++	slot->is_srgb = false;
+ }
+ 
+ static bool ahb_slot_ensure(struct gl_platform *platform, struct ahb_slot *slot, uint32_t cx, uint32_t cy)
+@@ -114,9 +142,24 @@ static bool ahb_slot_ensure(struct gl_platform *platform, struct ahb_slot *slot,
+ 		return false;
+ 	}
+ 
+-	const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+-	slot->image = platform->create_image(platform->display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, client_buf,
+-					     attrs);
++	bool requested_srgb = false;
++	if (platform->image_gl_colorspace_supported) {
++		const EGLint srgb_attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_GL_COLORSPACE_KHR,
++					     EGL_GL_COLORSPACE_SRGB_KHR, EGL_NONE};
++		slot->image = platform->create_image(platform->display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
++						     client_buf, srgb_attrs);
++		if (slot->image != EGL_NO_IMAGE_KHR) {
++			requested_srgb = true;
++		} else {
++			while (eglGetError() != EGL_SUCCESS) {
++			}
++		}
++	}
++	if (slot->image == EGL_NO_IMAGE_KHR) {
++		const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
++		slot->image = platform->create_image(platform->display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID,
++						     client_buf, attrs);
++	}
+ 	if (slot->image == EGL_NO_IMAGE_KHR) {
+ 		blog(LOG_WARNING, "Android eglCreateImageKHR failed: 0x%x", eglGetError());
+ 		ahb_slot_destroy(platform, slot);
+@@ -136,6 +179,11 @@ static bool ahb_slot_ensure(struct gl_platform *platform, struct ahb_slot *slot,
+ 	glBindFramebuffer(GL_FRAMEBUFFER, slot->fbo);
+ 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, slot->tex, 0);
+ 	GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++	GLint encoding = requested_srgb ? GL_SRGB : GL_LINEAR;
++	if (status == GL_FRAMEBUFFER_COMPLETE && platform->get_fb_att_param) {
++		platform->get_fb_att_param(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++					   GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING, &encoding);
++	}
+ 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ 	if (status != GL_FRAMEBUFFER_COMPLETE) {
+ 		blog(LOG_WARNING, "Android AHB FBO incomplete: 0x%x", status);
+@@ -145,6 +193,8 @@ static bool ahb_slot_ensure(struct gl_platform *platform, struct ahb_slot *slot,
+ 
+ 	slot->cx = cx;
+ 	slot->cy = cy;
++	slot->is_srgb = (encoding == GL_SRGB);
++	blog(LOG_INFO, "Android AHB preview slot %ux%u ready (srgb=%s)", cx, cy, slot->is_srgb ? "yes" : "no");
+ 	return true;
+ }
+ 
+@@ -193,10 +243,19 @@ struct gl_platform *gl_platform_create(gs_device_t *device, uint32_t adapter)
+ 	platform->context = eglCreateContext(platform->display, platform->config, EGL_NO_CONTEXT, context_attributes);
+ 	if (platform->context == EGL_NO_CONTEXT)
+ 		goto fail;
+-	const EGLint surface_attributes[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+-	platform->pbuffer = eglCreatePbufferSurface(platform->display, platform->config, surface_attributes);
+-	if (platform->pbuffer == EGL_NO_SURFACE || !make_current(platform, platform->pbuffer))
+-		goto fail;
++
++	const char *egl_exts = eglQueryString(platform->display, EGL_EXTENSIONS);
++	platform->surfaceless_supported = egl_exts && strstr(egl_exts, "EGL_KHR_surfaceless_context");
++	platform->image_gl_colorspace_supported = egl_exts && strstr(egl_exts, "EGL_EXT_image_gl_colorspace");
++	if (platform->surfaceless_supported && make_current(platform, EGL_NO_SURFACE)) {
++		platform->pbuffer = EGL_NO_SURFACE;
++	} else {
++		platform->surfaceless_supported = false;
++		const EGLint surface_attributes[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
++		platform->pbuffer = eglCreatePbufferSurface(platform->display, platform->config, surface_attributes);
++		if (platform->pbuffer == EGL_NO_SURFACE || !make_current(platform, platform->pbuffer))
++			goto fail;
++	}
+ 	if (!gl_android_load())
+ 		goto fail;
+ 
+@@ -208,10 +267,15 @@ struct gl_platform *gl_platform_create(gs_device_t *device, uint32_t adapter)
+ 	platform->create_sync = (PFN_eglCreateSyncKHR)eglGetProcAddress("eglCreateSyncKHR");
+ 	platform->destroy_sync = (PFN_eglDestroySyncKHR)eglGetProcAddress("eglDestroySyncKHR");
+ 	platform->client_wait_sync = (PFN_eglClientWaitSyncKHR)eglGetProcAddress("eglClientWaitSyncKHR");
++	platform->invalidate_fb = (PFN_glInvalidateFramebuffer)eglGetProcAddress("glInvalidateFramebuffer");
++	platform->get_fb_att_param =
++		(PFN_glGetFramebufferAttachmentParameteriv)eglGetProcAddress("glGetFramebufferAttachmentParameteriv");
+ 	platform->ahb_supported = platform->get_native_client_buffer && platform->create_image &&
+ 				  platform->destroy_image && platform->image_target_tex2d;
+-	blog(LOG_INFO, "Android zero-copy AHardwareBuffer presentation: %s",
+-	     platform->ahb_supported ? "enabled" : "unavailable (using readback fallback)");
++	blog(LOG_INFO, "Android zero-copy AHardwareBuffer presentation: %s (surfaceless=%s, invalidate_fb=%s, image_srgb=%s)",
++	     platform->ahb_supported ? "enabled" : "unavailable (using readback fallback)",
++	     platform->surfaceless_supported ? "yes" : "no", platform->invalidate_fb ? "yes" : "no",
++	     platform->image_gl_colorspace_supported ? "yes" : "no");
+ 	return platform;
+ fail:
+ 	blog(LOG_ERROR, "Android EGL creation failed: 0x%x", eglGetError());
+@@ -286,6 +350,12 @@ bool gl_platform_init_swapchain(struct gs_swap_chain *swap)
+ 		blog(LOG_ERROR, "Android window surface failed: 0x%x", eglGetError());
+ 		return false;
+ 	}
++	swap->wi->swap_interval_set = false;
++	EGLint w = 0, h = 0;
++	eglQuerySurface(platform->display, swap->wi->surface, EGL_WIDTH, &w);
++	eglQuerySurface(platform->display, swap->wi->surface, EGL_HEIGHT, &h);
++	swap->wi->win_cx = w > 0 ? (uint32_t)w : swap->info.cx;
++	swap->wi->win_cy = h > 0 ? (uint32_t)h : swap->info.cy;
+ 	return true;
+ }
+ void gl_platform_cleanup_swapchain(struct gs_swap_chain *swap)
+@@ -300,10 +370,14 @@ void gl_platform_cleanup_swapchain(struct gs_swap_chain *swap)
+ 		eglDestroySurface(platform->display, swap->wi->surface);
+ 		swap->wi->surface = EGL_NO_SURFACE;
+ 	}
++	swap->wi->swap_interval_set = false;
++	swap->wi->win_cx = 0;
++	swap->wi->win_cy = 0;
+ }
+ void device_enter_context(gs_device_t *device)
+ {
+-	make_current(device->plat, device->plat->pbuffer);
++	EGLSurface def_surf = device->plat->surfaceless_supported ? EGL_NO_SURFACE : device->plat->pbuffer;
++	make_current(device->plat, def_surf);
+ }
+ void device_leave_context(gs_device_t *device)
+ {
+@@ -319,14 +393,29 @@ void device_load_swapchain(gs_device_t *device, gs_swapchain_t *swap)
+ {
+ 	if (device->cur_swap == swap)
+ 		return;
+-	if (!make_current(device->plat, swap ? swap->wi->surface : device->plat->pbuffer))
++	EGLSurface def_surf = device->plat->surfaceless_supported ? EGL_NO_SURFACE : device->plat->pbuffer;
++	if (!make_current(device->plat, swap ? swap->wi->surface : def_surf))
+ 		return;
++	if (swap && swap->wi->window && !swap->wi->swap_interval_set) {
++		eglSwapInterval(device->plat->display, 0);
++		swap->wi->swap_interval_set = true;
++	}
+ 	device->cur_swap = swap;
+ 	device->cur_fbo = NULL;
+ 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+ }
+ void gl_getclientsize(const struct gs_swap_chain *swap, uint32_t *width, uint32_t *height)
+ {
++	if (!swap->wi->window) {
++		*width = swap->wi->pbuf_cx;
++		*height = swap->wi->pbuf_cy;
++		return;
++	}
++	if (swap->wi->win_cx > 0 && swap->wi->win_cy > 0) {
++		*width = swap->wi->win_cx;
++		*height = swap->wi->win_cy;
++		return;
++	}
+ 	EGLint w = 0, h = 0;
+ 	eglQuerySurface(swap->device->plat->display, swap->wi->surface, EGL_WIDTH, &w);
+ 	eglQuerySurface(swap->device->plat->display, swap->wi->surface, EGL_HEIGHT, &h);
+@@ -354,7 +443,13 @@ void gl_update(gs_device_t *device)
+ 		}
+ 		return;
+ 	}
+-	gl_getclientsize(device->cur_swap, &device->cur_swap->info.cx, &device->cur_swap->info.cy);
++	EGLint w = 0, h = 0;
++	eglQuerySurface(device->plat->display, wi->surface, EGL_WIDTH, &w);
++	eglQuerySurface(device->plat->display, wi->surface, EGL_HEIGHT, &h);
++	wi->win_cx = w > 0 ? (uint32_t)w : 0;
++	wi->win_cy = h > 0 ? (uint32_t)h : 0;
++	device->cur_swap->info.cx = wi->win_cx;
++	device->cur_swap->info.cy = wi->win_cy;
+ }
+ void gl_clear_context(gs_device_t *device)
+ {
+@@ -403,17 +498,37 @@ void device_present(gs_device_t *device)
+ 				GLboolean srgb = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+ 				if (scissor)
+ 					glDisable(GL_SCISSOR_TEST);
+-				if (srgb)
++				/* Match sRGB encoding across the blit: on ANGLE Vulkan, blitting from
++				 * an sRGB pbuffer into a linear UNORM AHB linearizes pixels (gamma 2.2
++				 * crush). With an sRGB AHB EGLImage and GL_FRAMEBUFFER_SRGB enabled,
++				 * sRGB values are preserved accurately on both Vulkan and OpenGL ES. */
++				if (slot->is_srgb) {
++					if (!srgb)
++						glEnable(GL_FRAMEBUFFER_SRGB);
++				} else if (srgb) {
+ 					glDisable(GL_FRAMEBUFFER_SRGB);
++				}
+ 				glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+ 				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, slot->fbo);
++				if (device->plat->invalidate_fb) {
++					const GLenum draw_att = GL_COLOR_ATTACHMENT0;
++					device->plat->invalidate_fb(GL_DRAW_FRAMEBUFFER, 1, &draw_att);
++				}
+ 				const GLenum blit_filter =
+ 					(ahb_cx == wi->pbuf_cx && ahb_cy == wi->pbuf_cy) ? GL_NEAREST : GL_LINEAR;
+ 				glBlitFramebuffer(0, 0, (GLint)wi->pbuf_cx, (GLint)wi->pbuf_cy, 0, 0,
+ 						  (GLint)ahb_cx, (GLint)ahb_cy, GL_COLOR_BUFFER_BIT, blit_filter);
++				if (device->plat->invalidate_fb) {
++					const GLenum read_atts[3] = {GL_COLOR, GL_DEPTH, GL_STENCIL};
++					device->plat->invalidate_fb(GL_READ_FRAMEBUFFER, 3, read_atts);
++				}
+ 				glBindFramebuffer(GL_FRAMEBUFFER, 0);
+-				if (srgb)
++				if (slot->is_srgb) {
++					if (!srgb)
++						glDisable(GL_FRAMEBUFFER_SRGB);
++				} else if (srgb) {
+ 					glEnable(GL_FRAMEBUFFER_SRGB);
++				}
+ 				if (scissor)
+ 					glEnable(GL_SCISSOR_TEST);
+ 				if (device->plat->create_sync) {
+@@ -443,7 +558,6 @@ void device_present(gs_device_t *device)
+ 		}
+ 		return;
+ 	}
+-	eglSwapInterval(device->plat->display, 0);
+ 	if (!eglSwapBuffers(device->plat->display, device->cur_swap->wi->surface))
+ 		blog(LOG_ERROR, "Android eglSwapBuffers failed: 0x%x", eglGetError());
+ }
+diff --git a/libobs-opengl/gl-android-loader.c b/libobs-opengl/gl-android-loader.c
+index d3f8444..3132fef 100644
+--- a/libobs-opengl/gl-android-loader.c
++++ b/libobs-opengl/gl-android-loader.c
+@@ -108,6 +108,7 @@ bool gl_android_load(void)
+     LOAD_GL(glStencilOpSeparate);
+     LOAD_GL(glTexImage2D);
+     LOAD_GL(glTexImage3D);
++    LOAD_GL(glTexSubImage2D);
+     LOAD_GL(glTexParameterf);
+     LOAD_GL(glTexParameterfv);
+     LOAD_GL(glTexParameteri);
+diff --git a/libobs-opengl/gl-helpers.c b/libobs-opengl/gl-helpers.c
+index a7500aa..ba997c3 100644
+--- a/libobs-opengl/gl-helpers.c
++++ b/libobs-opengl/gl-helpers.c
+@@ -112,15 +112,36 @@ fail:
+ 	return success;
+ }
+ 
++#ifdef __ANDROID__
++static inline bool gl_copy_image_formats_compatible(GLenum a, GLenum b)
++{
++	if (a == b)
++		return true;
++	const bool a_rgba8 = (a == GL_RGBA8 || a == GL_SRGB8_ALPHA8);
++	const bool b_rgba8 = (b == GL_RGBA8 || b == GL_SRGB8_ALPHA8);
++	return a_rgba8 && b_rgba8;
++}
++#endif
++
+ bool gl_copy_texture(struct gs_device *device, struct gs_texture *dst, uint32_t dst_x, uint32_t dst_y,
+ 		     struct gs_texture *src, uint32_t src_x, uint32_t src_y, uint32_t width, uint32_t height)
+ {
+ 	bool success = false;
+ 
+ 	if (device->copy_type == COPY_TYPE_ARB) {
++#ifdef __ANDROID__
++		if (gl_copy_image_formats_compatible(src->gl_internal_format, dst->gl_internal_format)) {
++			glCopyImageSubData(src->texture, src->gl_target, 0, src_x, src_y, 0, dst->texture,
++					   dst->gl_target, 0, dst_x, dst_y, 0, width, height, 1);
++			success = gl_success("glCopyImageSubData");
++		} else {
++			success = gl_copy_fbo(dst, dst_x, dst_y, src, src_x, src_y, width, height);
++		}
++#else
+ 		glCopyImageSubData(src->texture, src->gl_target, 0, src_x, src_y, 0, dst->texture, dst->gl_target, 0,
+ 				   dst_x, dst_y, 0, width, height, 1);
+ 		success = gl_success("glCopyImageSubData");
++#endif
+ 
+ 	} else if (device->copy_type == COPY_TYPE_NV) {
+ 		glCopyImageSubDataNV(src->texture, src->gl_target, 0, src_x, src_y, 0, dst->texture, dst->gl_target, 0,
+diff --git a/libobs-opengl/gl-helpers.h b/libobs-opengl/gl-helpers.h
+index be96368..eb3b25b 100644
+--- a/libobs-opengl/gl-helpers.h
++++ b/libobs-opengl/gl-helpers.h
+@@ -87,6 +87,16 @@ static inline bool gl_success(const char *funcname)
+ 	return true;
+ }
+ 
++static inline bool gl_hot_success(const char *funcname)
++{
++#if defined(__ANDROID__) && !defined(_DEBUG)
++	UNUSED_PARAMETER(funcname);
++	return true;
++#else
++	return gl_success(funcname);
++#endif
++}
++
+ static inline bool gl_gen_textures(GLsizei num_texture, GLuint *textures)
+ {
+ 	glGenTextures(num_texture, textures);
+@@ -96,7 +106,7 @@ static inline bool gl_gen_textures(GLsizei num_texture, GLuint *textures)
+ static inline bool gl_bind_texture(GLenum target, GLuint texture)
+ {
+ 	glBindTexture(target, texture);
+-	return gl_success("glBindTexture");
++	return gl_hot_success("glBindTexture");
+ }
+ 
+ static inline void gl_delete_textures(GLsizei num_buffers, GLuint *buffers)
+@@ -114,7 +124,7 @@ static inline bool gl_gen_buffers(GLsizei num_buffers, GLuint *buffers)
+ static inline bool gl_bind_buffer(GLenum target, GLuint buffer)
+ {
+ 	glBindBuffer(target, buffer);
+-	return gl_success("glBindBuffer");
++	return gl_hot_success("glBindBuffer");
+ }
+ 
+ static inline void gl_delete_buffers(GLsizei num_buffers, GLuint *buffers)
+@@ -132,7 +142,7 @@ static inline bool gl_gen_vertex_arrays(GLsizei num_arrays, GLuint *arrays)
+ static inline bool gl_bind_vertex_array(GLuint array)
+ {
+ 	glBindVertexArray(array);
+-	return gl_success("glBindVertexArray");
++	return gl_hot_success("glBindVertexArray");
+ }
+ 
+ static inline void gl_delete_vertex_arrays(GLsizei num_arrays, GLuint *arrays)
+@@ -144,7 +154,7 @@ static inline void gl_delete_vertex_arrays(GLsizei num_arrays, GLuint *arrays)
+ static inline bool gl_bind_renderbuffer(GLenum target, GLuint buffer)
+ {
+ 	glBindRenderbuffer(target, buffer);
+-	return gl_success("glBindRendebuffer");
++	return gl_hot_success("glBindRendebuffer");
+ }
+ 
+ static inline bool gl_gen_framebuffers(GLsizei num_arrays, GLuint *arrays)
+@@ -156,7 +166,7 @@ static inline bool gl_gen_framebuffers(GLsizei num_arrays, GLuint *arrays)
+ static inline bool gl_bind_framebuffer(GLenum target, GLuint buffer)
+ {
+ 	glBindFramebuffer(target, buffer);
+-	return gl_success("glBindFramebuffer");
++	return gl_hot_success("glBindFramebuffer");
+ }
+ 
+ static inline void gl_delete_framebuffers(GLsizei num_arrays, GLuint *arrays)
+@@ -168,43 +178,43 @@ static inline void gl_delete_framebuffers(GLsizei num_arrays, GLuint *arrays)
+ static inline bool gl_tex_param_f(GLenum target, GLenum param, GLfloat val)
+ {
+ 	glTexParameterf(target, param, val);
+-	return gl_success("glTexParameterf");
++	return gl_hot_success("glTexParameterf");
+ }
+ 
+ static inline bool gl_tex_param_fv(GLenum target, GLenum param, GLfloat *val)
+ {
+ 	glTexParameterfv(target, param, val);
+-	return gl_success("glTexParameterf");
++	return gl_hot_success("glTexParameterf");
+ }
+ 
+ static inline bool gl_tex_param_i(GLenum target, GLenum param, GLint val)
+ {
+ 	glTexParameteri(target, param, val);
+-	return gl_success("glTexParameteri");
++	return gl_hot_success("glTexParameteri");
+ }
+ 
+ static inline bool gl_active_texture(GLenum texture_id)
+ {
+ 	glActiveTexture(texture_id);
+-	return gl_success("glActiveTexture");
++	return gl_hot_success("glActiveTexture");
+ }
+ 
+ static inline bool gl_enable(GLenum capability)
+ {
+ 	glEnable(capability);
+-	return gl_success("glEnable");
++	return gl_hot_success("glEnable");
+ }
+ 
+ static inline bool gl_disable(GLenum capability)
+ {
+ 	glDisable(capability);
+-	return gl_success("glDisable");
++	return gl_hot_success("glDisable");
+ }
+ 
+ static inline bool gl_cull_face(GLenum faces)
+ {
+ 	glCullFace(faces);
+-	return gl_success("glCullFace");
++	return gl_hot_success("glCullFace");
+ }
+ 
+ static inline bool gl_get_integer_v(GLenum pname, GLint *params)
+diff --git a/libobs-opengl/gl-shader.c b/libobs-opengl/gl-shader.c
+index 3e40ce1..6a733c8 100644
+--- a/libobs-opengl/gl-shader.c
++++ b/libobs-opengl/gl-shader.c
+@@ -444,55 +444,55 @@ static void program_set_param_data(struct gs_program *program, struct program_pa
+ 	if (pp->param->type == GS_SHADER_PARAM_BOOL || pp->param->type == GS_SHADER_PARAM_INT) {
+ 		if (validate_param(pp, sizeof(int))) {
+ 			glUniform1iv(pp->obj, 1, (int *)array);
+-			gl_success("glUniform1iv");
++			gl_hot_success("glUniform1iv");
+ 		}
+ 
+ 	} else if (pp->param->type == GS_SHADER_PARAM_INT2) {
+ 		if (validate_param(pp, sizeof(int) * 2)) {
+ 			glUniform2iv(pp->obj, 1, (int *)array);
+-			gl_success("glUniform2iv");
++			gl_hot_success("glUniform2iv");
+ 		}
+ 
+ 	} else if (pp->param->type == GS_SHADER_PARAM_INT3) {
+ 		if (validate_param(pp, sizeof(int) * 3)) {
+ 			glUniform3iv(pp->obj, 1, (int *)array);
+-			gl_success("glUniform3iv");
++			gl_hot_success("glUniform3iv");
+ 		}
+ 
+ 	} else if (pp->param->type == GS_SHADER_PARAM_INT4) {
+ 		if (validate_param(pp, sizeof(int) * 4)) {
+ 			glUniform4iv(pp->obj, 1, (int *)array);
+-			gl_success("glUniform4iv");
++			gl_hot_success("glUniform4iv");
+ 		}
+ 
+ 	} else if (pp->param->type == GS_SHADER_PARAM_FLOAT) {
+ 		if (validate_param(pp, sizeof(float))) {
+ 			glUniform1fv(pp->obj, 1, (float *)array);
+-			gl_success("glUniform1fv");
++			gl_hot_success("glUniform1fv");
+ 		}
+ 
+ 	} else if (pp->param->type == GS_SHADER_PARAM_VEC2) {
+ 		if (validate_param(pp, sizeof(struct vec2))) {
+ 			glUniform2fv(pp->obj, 1, (float *)array);
+-			gl_success("glUniform2fv");
++			gl_hot_success("glUniform2fv");
+ 		}
+ 
+ 	} else if (pp->param->type == GS_SHADER_PARAM_VEC3) {
+ 		if (validate_param(pp, sizeof(float) * 3)) {
+ 			glUniform3fv(pp->obj, 1, (float *)array);
+-			gl_success("glUniform3fv");
++			gl_hot_success("glUniform3fv");
+ 		}
+ 
+ 	} else if (pp->param->type == GS_SHADER_PARAM_VEC4) {
+ 		if (validate_param(pp, sizeof(struct vec4))) {
+ 			glUniform4fv(pp->obj, 1, (float *)array);
+-			gl_success("glUniform4fv");
++			gl_hot_success("glUniform4fv");
+ 		}
+ 
+ 	} else if (pp->param->type == GS_SHADER_PARAM_MATRIX4X4) {
+ 		if (validate_param(pp, sizeof(struct matrix4))) {
+ 			glUniformMatrix4fv(pp->obj, 1, false, (float *)array);
+-			gl_success("glUniformMatrix4fv");
++			gl_hot_success("glUniformMatrix4fv");
+ 		}
+ 
+ 	} else if (pp->param->type == GS_SHADER_PARAM_TEXTURE) {
+diff --git a/libobs-opengl/gl-subsystem.c b/libobs-opengl/gl-subsystem.c
+index a2944cc..f359878 100644
+--- a/libobs-opengl/gl-subsystem.c
++++ b/libobs-opengl/gl-subsystem.c
+@@ -145,7 +145,7 @@ static bool gl_init_extensions(struct gs_device *device)
+         blog(LOG_ERROR, "Android renderer requires sRGB decode and write control extensions");
+         return false;
+     }
+-    device->copy_type = COPY_TYPE_FBO_BLIT;
++    device->copy_type = COPY_TYPE_ARB;
+     return true;
+ #else
+ 	if (!GLAD_GL_VERSION_3_3) {
+@@ -825,8 +825,16 @@ static bool set_current_fbo(gs_device_t *device, struct fbo_info *fbo)
+ 			return false;
+ 
+ 		if (device->cur_fbo) {
++#ifdef __ANDROID__
++			/* Each texture owns its private FBO; preserving cur_render_target
++			 * avoids redundant glFramebufferTexture2D calls that invalidate
++			 * ANGLE Vulkan VkFramebuffer caches on every render-pass switch. */
++			if (device->cur_fbo->cur_zstencil_buffer)
++				device->cur_fbo->cur_zstencil_buffer = NULL;
++#else
+ 			device->cur_fbo->cur_render_target = NULL;
+ 			device->cur_fbo->cur_zstencil_buffer = NULL;
++#endif
+ 		}
+ 	}
+ 
+@@ -836,10 +844,11 @@ static bool set_current_fbo(gs_device_t *device, struct fbo_info *fbo)
+ 
+ static bool attach_rendertarget(struct fbo_info *fbo, gs_texture_t *tex, int side)
+ {
+-	if (fbo->cur_render_target == tex)
++	if (fbo->cur_render_target == tex && (tex->type != GS_TEXTURE_CUBE || fbo->cur_render_side == side))
+ 		return true;
+ 
+ 	fbo->cur_render_target = tex;
++	fbo->cur_render_side = side;
+ 
+ 	if (tex->type == GS_TEXTURE_2D) {
+ 		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex->texture, 0);
+@@ -1099,7 +1108,7 @@ static void update_viewproj_matrix(struct gs_device *device)
+ 		glFrontFace(GL_CCW);
+ 	}
+ 
+-	gl_success("glFrontFace");
++	gl_hot_success("glFrontFace");
+ 
+ 	matrix4_mul(&device->cur_viewproj, &device->cur_view, &cur_proj);
+ 	matrix4_transpose(&device->cur_viewproj, &device->cur_viewproj);
+@@ -1156,16 +1165,18 @@ void device_draw(gs_device_t *device, enum gs_draw_mode draw_mode, uint32_t star
+ 	else
+ 		gl_bind_vertex_array(device->empty_vao);
+ 
++#ifndef __ANDROID__
+ 	if (program != device->cur_program && device->cur_program) {
+ 		glUseProgram(0);
+ 		gl_success("glUseProgram (zero)");
+ 	}
++#endif
+ 
+ 	if (program != device->cur_program) {
+ 		device->cur_program = program;
+ 
+ 		glUseProgram(program->obj);
+-		if (!gl_success("glUseProgram"))
++		if (!gl_hot_success("glUseProgram"))
+ 			goto fail;
+ 	}
+ 
+@@ -1177,14 +1188,14 @@ void device_draw(gs_device_t *device, enum gs_draw_mode draw_mode, uint32_t star
+ 		if (num_verts == 0)
+ 			num_verts = (uint32_t)device->cur_index_buffer->num;
+ 		glDrawElements(topology, num_verts, ib->gl_type, (const GLvoid *)(start_vert * ib->width));
+-		if (!gl_success("glDrawElements"))
++		if (!gl_hot_success("glDrawElements"))
+ 			goto fail;
+ 
+ 	} else {
+ 		if (num_verts == 0)
+ 			num_verts = (uint32_t)device->cur_vertex_buffer->num;
+ 		glDrawArrays(topology, start_vert, num_verts);
+-		if (!gl_success("glDrawArrays"))
++		if (!gl_hot_success("glDrawArrays"))
+ 			goto fail;
+ 	}
+ 
+diff --git a/libobs-opengl/gl-subsystem.h b/libobs-opengl/gl-subsystem.h
+index 80fd6c9..1b05dcc 100644
+--- a/libobs-opengl/gl-subsystem.h
++++ b/libobs-opengl/gl-subsystem.h
+@@ -90,7 +90,7 @@ static inline GLenum convert_gs_internal_format(enum gs_color_format format)
+ {
+ #ifdef __ANDROID__
+     if (format == GS_BGRX) return GL_SRGB8_ALPHA8;
+-    if (format == GS_BGRX_UNORM) return GL_RGBA;
++    if (format == GS_RGBA_UNORM || format == GS_BGRA_UNORM || format == GS_BGRX_UNORM) return GL_RGBA8;
+ #endif
+ 	switch (format) {
+ 	case GS_A8:
+diff --git a/libobs-opengl/gl-texture2d.c b/libobs-opengl/gl-texture2d.c
+index 0075f83..36d3fdd 100644
+--- a/libobs-opengl/gl-texture2d.c
++++ b/libobs-opengl/gl-texture2d.c
+@@ -248,13 +248,16 @@ void gs_texture_unmap(gs_texture_t *tex)
+ 
+ #ifdef __ANDROID__
+     GLenum upload_format = tex->gl_format == GL_BGRA ? GL_RGBA : tex->gl_format;
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex2d->width, tex2d->height, upload_format, tex->gl_type, 0);
++    if (!gl_success("glTexSubImage2D"))
++        goto failed;
+ #else
+     GLenum upload_format = tex->gl_format;
+-#endif
+ 	glTexImage2D(GL_TEXTURE_2D, 0, tex->gl_internal_format, tex2d->width, tex2d->height, 0, upload_format,
+ 		     tex->gl_type, 0);
+ 	if (!gl_success("glTexImage2D"))
+ 		goto failed;
++#endif
+ 
+ 	gl_bind_buffer(GL_PIXEL_UNPACK_BUFFER, 0);
+ 	gl_bind_texture(GL_TEXTURE_2D, 0);
+diff --git a/libobs/obs-video.c b/libobs/obs-video.c
+index 0d62a6c..80626f4 100644
+--- a/libobs/obs-video.c
++++ b/libobs/obs-video.c
+@@ -1169,11 +1169,8 @@ bool obs_graphics_thread_loop(struct obs_graphics_context *context)
+ 	source_profiler_frame_begin();
+ 
+ #ifdef __ANDROID__
+-	if (!android_bg_idle) {
+-		gs_enter_context(obs->video.graphics);
+-		gs_begin_frame();
+-		gs_leave_context();
+-	}
++	/* libobs-opengl device_begin_frame() is a no-op; avoid two redundant
++	 * eglMakeCurrent context switches per frame on ANGLE Vulkan. */
+ #else
+ 	gs_enter_context(obs->video.graphics);
+ 	gs_begin_frame();

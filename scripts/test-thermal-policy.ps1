@@ -27,3 +27,13 @@ if ($LASTEXITCODE) { throw 'Preview pacing test linking failed' }
 & $taskExe
 if ($LASTEXITCODE) { throw "Preview pacing test failed at line $LASTEXITCODE" }
 Write-Host 'PREVIEW_PACING_PASS: 30/60 Hz engine, 5/10/12/15 Hz preview, jitter, resize and idle recovery'
+
+$taskBitrateObject = Join-Path $taskResults 'bitrate-policy-test.obj'
+$taskBitrateExe = Join-Path $taskResults 'bitrate-policy-test.exe'
+& "$taskLlvm/clang++.exe" --target=x86_64-pc-windows-msvc -O2 -c (Join-Path $ProjectRoot 'android/native-tests/bitrate-policy-test.cpp') -o $taskBitrateObject
+if ($LASTEXITCODE) { throw 'Bitrate policy test compilation failed' }
+& "$taskLlvm/ld.lld.exe" -flavor link /entry:main /subsystem:console /nodefaultlib "/out:$taskBitrateExe" $taskBitrateObject
+if ($LASTEXITCODE) { throw 'Bitrate policy test linking failed' }
+& $taskBitrateExe
+if ($LASTEXITCODE) { throw "Bitrate policy test failed at case $LASTEXITCODE" }
+Write-Host 'BITRATE_POLICY_PASS: configured bitrate, network ceiling, thermal limits and recovery'

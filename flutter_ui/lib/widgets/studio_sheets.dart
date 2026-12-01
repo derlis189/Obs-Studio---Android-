@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'package:flutter/material.dart';
 import '../services/obs_bridge.dart';
+import '../services/stream_platforms.dart';
 import '../theme/obs_theme.dart';
 
 typedef SnackCallback = void Function(String msg, {bool isError});
 
-Widget _keyboardSafeSheetFrame(
+Widget keyboardSafeSheetFrame(
   BuildContext ctx, {
   required double maxFraction,
   required Widget child,
@@ -36,49 +37,6 @@ void _disposeAfterRoute(Iterable<ChangeNotifier> list) {
     }
   });
 }
-
-class _PlatformQuickPreset {
-  final String id;
-  final String label;
-  final String server;
-  final Color accent;
-  const _PlatformQuickPreset(this.id, this.label, this.server, this.accent);
-}
-
-const List<_PlatformQuickPreset> _kQuickPlatforms = [
-  _PlatformQuickPreset(
-    'youtube',
-    'YouTube',
-    'rtmps://a.rtmp.youtube.com/live2',
-    Color(0xFFFF0000),
-  ),
-  _PlatformQuickPreset(
-    'facebook',
-    'Facebook',
-    'rtmps://live-api-s.facebook.com:443/rtmp/',
-    Color(0xFF1877F2),
-  ),
-  _PlatformQuickPreset(
-    'twitch',
-    'Twitch',
-    'rtmps://live.twitch.tv/app',
-    Color(0xFF9146FF),
-  ),
-  _PlatformQuickPreset(
-    'kick',
-    'Kick',
-    'rtmps://fa723fc1b171.global-contribute.live-video.net/app',
-    Color(0xFF53FC18),
-  ),
-  _PlatformQuickPreset(
-    'tiktok',
-    'TikTok',
-    'rtmps://push-rtmp-l11-us.tiktokv.com/game',
-    Color(0xFFFE2C55),
-  ),
-  _PlatformQuickPreset('custom_rtmp', 'RTMP', 'rtmp://', Color(0xFF38BDF8)),
-  _PlatformQuickPreset('srt', 'SRT', 'srt://', Color(0xFFE5AF24)),
-];
 
 // ============================================================================
 // 1. MULTISTREAMING + PRINCIPAL + VERTICAL 9:16 GO-LIVE SHEET
@@ -130,7 +88,7 @@ Future<void> showMultistreamGoLiveSheet({
               ms.targets.any((t) => t.active) ||
               ms.vertical.active;
 
-          return _keyboardSafeSheetFrame(
+          return keyboardSafeSheetFrame(
             ctx,
             maxFraction: 0.88,
             child: SingleChildScrollView(
@@ -455,7 +413,7 @@ Future<void> showMultistreamGoLiveSheet({
 }
 
 String _friendlyPlatform(String id) {
-  for (final p in _kQuickPlatforms) {
+  for (final p in kStreamPlatforms) {
     if (p.id == id) return p.label;
   }
   return 'RTMP';
@@ -608,14 +566,14 @@ Future<void> _showEditMainStreamDialog({
               spacing: 5,
               runSpacing: 5,
               children: [
-                for (final p in _kQuickPlatforms)
+                for (final p in kStreamPlatforms)
                   ChoiceChip(
                     visualDensity: VisualDensity.compact,
                     label: Text(p.label, style: const TextStyle(fontSize: 11)),
                     selected: plat == p.id,
                     onSelected: (_) => setD(() {
                       plat = p.id;
-                      srvCtrl.text = p.server;
+                      srvCtrl.text = p.defaultServer;
                     }),
                   ),
               ],
@@ -701,13 +659,13 @@ Future<void> _showEditTargetDialog({
               spacing: 5,
               runSpacing: 5,
               children: [
-                for (final p in _kQuickPlatforms.where((e) => e.id != 'srt'))
+                for (final p in kStreamPlatforms.where((e) => e.id != 'srt'))
                   ActionChip(
                     visualDensity: VisualDensity.compact,
                     label: Text(p.label, style: const TextStyle(fontSize: 11)),
                     onPressed: () => setD(() {
                       nameCtrl.text = p.label;
-                      srvCtrl.text = p.server;
+                      srvCtrl.text = p.defaultServer;
                     }),
                   ),
               ],
@@ -1025,7 +983,7 @@ Future<String?> showAddSourceSheet({
             onChanged: (v) => setSheet(() => filterText = v),
           );
 
-          return _keyboardSafeSheetFrame(
+          return keyboardSafeSheetFrame(
             ctx,
             maxFraction: 0.78,
             child: Padding(
@@ -1518,7 +1476,7 @@ Future<void> showDynamicPropertiesSheet({
             ),
           );
 
-          return _keyboardSafeSheetFrame(
+          return keyboardSafeSheetFrame(
             ctx,
             maxFraction: 0.82,
             child: Padding(
@@ -1646,7 +1604,7 @@ Future<void> showSourceFiltersSheet({
             if (ctx.mounted) setSheet(() {});
           }
 
-          return _keyboardSafeSheetFrame(
+          return keyboardSafeSheetFrame(
             ctx,
             maxFraction: 0.72,
             child: Padding(

@@ -28,7 +28,6 @@ final class ScreenController {
     private MediaProjection projection;
     private VirtualDisplay display;
     private ImageReader reader;
-    private Image heldImage;
     private AudioCaptureController audio;
     private volatile boolean stopped;
     private volatile int maxDimension = 1920;
@@ -95,43 +94,25 @@ final class ScreenController {
             if (display == null) display = projection.createVirtualDisplay("OBS Android screen", outputWidth, outputHeight, density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, next.getSurface(), null, handler);
             else { display.resize(outputWidth, outputHeight, density); display.setSurface(next.getSurface()); }
-            closeHeldImage();
-            ImageReader previous = reader; reader = next;
+                ImageReader previous = reader; reader = next;
             if (previous != null) previous.close();
             Log.i("ObsScreen", "Projection size=" + outputWidth + "x" + outputHeight + " zeroCopyGpu=" + (android.os.Build.VERSION.SDK_INT >= 29));
         } catch (Exception error) { Log.e("ObsScreen", "Projection resize failed", error); stoppedCallback.run(); }
     }
-    private void closeHeldImage() {
-        if (heldImage != null) {
-            try { heldImage.close(); } catch (Throwable ignored) {}
-            heldImage = null;
-        }
-    }
     private void frame(ImageReader source) {
         if (source != reader || stopped) return;
-        Image image = null;
-        boolean transferredOwnership = false;
-        try {
-            image = source.acquireLatestImage();
+        try (GpuImageLease lease = GpuImageLease.acquire(source)) {
+            Image image = lease.image;
             if (image == null || stopped) return;
             long now = System.nanoTime();
-            // Zero-copy HardwareBuffer path only swaps a pointer in C++ (<5us, zero GPU work here);
-            // never drop VSync frames via software interval throttling so 60 FPS stays butter-smooth.
+            // GPU blit completes asynchronously; the lease retains the input until its release fence signals.
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
                 if (hb != null) {
                     try {
-                        NativeBridge.screenHardwareBuffer(hb, image.getWidth(), image.getHeight(), now);
+                        lease.submitted(NativeBridge.screenHardwareBuffer(hb, image.getWidth(), image.getHeight(), now, lease.allowAsync()));
                     } finally {
                         hb.close();
-                    }
-                    // Keep this Image pinned until the NEXT frame replaces it so SurfaceFlinger
-                    // never overwrites the GraphicBuffer while libobs is blitting it.
-                    Image prev = heldImage;
-                    heldImage = image;
-                    transferredOwnership = true;
-                    if (prev != null) {
-                        try { prev.close(); } catch (Throwable ignored) {}
                     }
                     return;
                 }
@@ -150,10 +131,6 @@ final class ScreenController {
             NativeBridge.screenFrame(plane.getBuffer().slice(), plane.getRowStride(), image.getWidth(), image.getHeight(), now);
         } catch (Exception error) {
             if (!stopped && source == reader) { Log.e("ObsScreen", "Projection frame", error); stoppedCallback.run(); }
-        } finally {
-            if (image != null && !transferredOwnership) {
-                try { image.close(); } catch (Throwable ignored) {}
-            }
         }
     }
     private float floatMaxDim() {
@@ -197,8 +174,7 @@ final class ScreenController {
         if (handler != null) {
             CountDownLatch closed = new CountDownLatch(1);
             handler.post(() -> {
-                closeHeldImage();
-                if (display != null) display.release(); display = null;
+                        if (display != null) display.release(); display = null;
                 if (reader != null) reader.close(); reader = null;
                 if (projection != null) projection.stop(); projection = null;
                 closed.countDown();

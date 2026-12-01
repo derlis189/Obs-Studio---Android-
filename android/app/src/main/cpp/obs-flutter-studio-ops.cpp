@@ -16,6 +16,7 @@
 
 #include "android-multistream.h"
 #include "obs-flutter-engine.h"
+#include "android-output-keepalive.h"
 
 extern "C" void obs_android_set_broadcast_keepalive(bool active);
 
@@ -91,21 +92,6 @@ void push_vertical_params_from_cfg(const json &vc)
     int scale = vc.value("scale", 100);
     int blur = vc.value("blur", 40);
     obs_android_vertical_set_transform(cropX, posX, posY, scale, blur);
-}
-
-void refresh_broadcast_keepalive(const json &cfg)
-{
-    bool any = obs_flutter_is_main_stream_active() || obs_android_vertical_is_streaming();
-    if (!any && cfg.contains("targets") && cfg["targets"].is_array()) {
-        for (const auto &t : cfg["targets"]) {
-            std::string id = t.value("id", "");
-            if (!id.empty() && obs_android_multistream_is_active(id.c_str())) {
-                any = true;
-                break;
-            }
-        }
-    }
-    obs_android_set_broadcast_keepalive(any);
 }
 
 std::string build_multistream_state_json()
@@ -382,7 +368,7 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
             }
             cfg["targets"] = next;
             ok = save_multi_config(cfg);
-            refresh_broadcast_keepalive(cfg);
+            android_sync_broadcast_keepalive();
         }
     } else if (act == "start_target") {
         std::string id = req.value("id", "");
@@ -406,7 +392,7 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
                     t.value("vertical", false),
                     vw, vh, curScene.c_str(), fit);
                 if (!ok) err = "No se pudo conectar con " + t.value("name", id);
-                refresh_broadcast_keepalive(cfg);
+                android_sync_broadcast_keepalive();
                 break;
             }
         }
@@ -415,7 +401,7 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
         if (!id.empty()) {
             obs_android_multistream_stop_target(id.c_str());
             ok = true;
-            refresh_broadcast_keepalive(cfg);
+            android_sync_broadcast_keepalive();
         }
     } else if (act == "save_vertical") {
         cfg["vertical"]["server"] = req.value("server", "");
@@ -441,12 +427,12 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
             if (sc.empty()) sc = obs_flutter_active_scene();
             ok = obs_android_vertical_start_stream(srv.c_str(), key.c_str(), vw, vh, br, sc.c_str(), fit);
             if (!ok) err = "No se pudo iniciar la transmisión Vertical 9:16.";
-            refresh_broadcast_keepalive(cfg);
+            android_sync_broadcast_keepalive();
         }
     } else if (act == "stop_vertical") {
         obs_android_vertical_stop_stream();
         ok = true;
-        refresh_broadcast_keepalive(cfg);
+        android_sync_broadcast_keepalive();
     } else if (act == "stop_all") {
         obs_flutter_stop_main_stream_if_active();
         for (const auto &t : cfg["targets"]) {
@@ -458,7 +444,7 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
         if (obs_android_vertical_is_streaming()) {
             obs_android_vertical_stop_stream();
         }
-        obs_android_set_broadcast_keepalive(false);
+        android_sync_broadcast_keepalive();
         ok = true;
     }
 

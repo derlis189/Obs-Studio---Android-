@@ -121,6 +121,8 @@ class ObsAudioLevel {
   });
 }
 
+typedef ObsSceneCollection = ({String id, String name});
+
 class ObsDirectSettings {
   String platform;
   String server;
@@ -140,6 +142,7 @@ class ObsDirectSettings {
   int sampleRate;
   String channels;
   String theme;
+  final String graphicsRenderer;
 
   ObsDirectSettings({
     this.platform = 'custom_rtmp',
@@ -160,6 +163,7 @@ class ObsDirectSettings {
     this.sampleRate = 48000,
     this.channels = 'Stereo',
     this.theme = 'com.obsproject.Yami.Default',
+    this.graphicsRenderer = '',
   });
 
   factory ObsDirectSettings.fromJson(Map<String, dynamic> j) =>
@@ -184,6 +188,7 @@ class ObsDirectSettings {
         sampleRate: (j['sampleRate'] as num?)?.toInt() ?? 48000,
         channels: (j['channels'] as String?) ?? 'Stereo',
         theme: (j['theme'] as String?) ?? 'com.obsproject.Yami.Default',
+        graphicsRenderer: (j['graphicsRenderer'] as String?) ?? '',
       );
 
   Map<String, dynamic> toJson() => {
@@ -775,6 +780,17 @@ class ObsBridge {
     }
   }
 
+  Future<bool> openGraphicsDriverSettings() async {
+    try {
+      return await _channel.invokeMethod<bool>('openGraphicsDriverSettings') ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   Future<int?> attachPreview({int width = 1280, int height = 720}) async {
     try {
       return await _channel.invokeMethod<int>('attachPreview', {
@@ -821,10 +837,11 @@ class ObsBridge {
     } catch (_) {}
   }
 
+  Future<String?> pickRecordingDirectory() =>
+      _channel.invokeMethod<String>('pickRecordingDirectory');
+
   Future<void> switchToDesktop() async {
-    try {
-      await _channel.invokeMethod<void>('switchToQt');
-    } catch (_) {}
+    await _channel.invokeMethod<void>('switchToQt');
   }
 
   Future<String> getDefaultUiMode() async {
@@ -1171,22 +1188,28 @@ class ObsBridge {
     return const {};
   }
 
-  Future<({String current, List<String> collections})> getCollections() async {
+  Future<({String current, List<ObsSceneCollection> collections})>
+  getCollections() async {
     try {
       final raw = await _channel.invokeMethod<String>('getCollections');
       if (raw != null && raw.isNotEmpty) {
         final d = jsonDecode(raw);
         if (d is Map<String, dynamic>) {
           final cur = (d['current'] as String?) ?? '';
-          final list = <String>[];
+          final list = <ObsSceneCollection>[];
           if (d['collections'] is List) {
             for (final e in (d['collections'] as List)) {
               if (e is Map &&
                   e['name'] is String &&
                   (e['name'] as String).isNotEmpty) {
-                list.add(e['name'] as String);
+                final name = e['name'] as String;
+                final id = e['id'];
+                list.add((
+                  id: id is String && id.isNotEmpty ? id : name,
+                  name: name,
+                ));
               } else if (e is String && e.isNotEmpty) {
-                list.add(e);
+                list.add((id: e, name: e));
               }
             }
           }
@@ -1194,6 +1217,6 @@ class ObsBridge {
         }
       }
     } catch (_) {}
-    return (current: '', collections: <String>[]);
+    return (current: '', collections: <ObsSceneCollection>[]);
   }
 }

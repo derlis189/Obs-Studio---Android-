@@ -22,18 +22,103 @@
     "libvmx": "31724bb96530325a989bc157c8e07538d6f1c4db"
   },
   "sources": [
-    { "name": "srt", "url": "https://github.com/Haivision/srt.git", "tag": "v1.5.4", "commit": "a8c6b65520f814c5bd8f801be48c33ceece7c4a6" },
-    { "name": "ffmpeg", "url": "https://github.com/FFmpeg/FFmpeg.git", "tag": "n8.0.1", "commit": "894da5ca7d742e4429ffb2af534fcda0103ef593" },
-    { "name": "jansson", "url": "https://github.com/akheron/jansson.git", "tag": "v2.14", "commit": "684e18c927e89615c2d501737e90018f4930d6c5" },
-    { "name": "simde", "url": "https://github.com/simd-everywhere/simde.git", "tag": "v0.8.2", "commit": "71fd833d9666141edcd1d3c109a80e228303d8d7" },
-    { "name": "uthash", "url": "https://github.com/troydhanson/uthash.git", "tag": "v2.3.0", "commit": "e493aa90a2833b4655927598f169c31cfcdf7861" },
-    { "name": "mbedtls", "url": "https://github.com/Mbed-TLS/mbedtls.git", "tag": "mbedtls-3.6.8", "commit": "82e69999f91126589a28b70dd75b69fbcabe2711", "submodules": [{ "path": "framework", "commit": "ced31491c5ec907a6be533512f19dc1779230ac1" }] },
-    { "name": "curl", "url": "https://github.com/curl/curl.git", "tag": "curl-8_11_1", "commit": "75a2079d5c28debb2eaa848ca9430f1fe0d7844c" },
-    { "name": "nlohmann_json", "url": "https://github.com/nlohmann/json.git", "tag": "v3.11.3", "commit": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03" },
-    { "name": "obs-advanced-masks", "url": "https://github.com/FiniteSingularity/obs-advanced-masks.git", "tag": "v1.6.1", "commit": "8c888208162d9e271b10931ef29e45e871210ec0" },
-    { "name": "obs-stroke-glow-shadow", "url": "https://github.com/FiniteSingularity/obs-stroke-glow-shadow.git", "tag": "v1.6.1", "commit": "6742704be21538a66fe15142162e59dac6eee76e" },
-    { "name": "obs-composite-blur", "url": "https://github.com/FiniteSingularity/obs-composite-blur.git", "tag": "v1.6.1", "commit": "8483ccbf51ef633b59341904be02497a9b07dcef" },
-    { "name": "obs-source-clone", "url": "https://github.com/exeldro/obs-source-clone.git", "tag": "0.2.3", "commit": "e5ca9dd25229fdf1f1b8c6fa83762c0581c18c92" },
-    { "name": "obs-downstream-keyer", "url": "https://github.com/exeldro/obs-downstream-keyer.git", "tag": "0.4.5", "commit": "b3d1a8b337b83dc9d543f77cbffff237c9b429d0" }
-  ]
+    {
+      "name": "srt",
+      "url": "https://github.com/Haivision/srt.git",
+      "tag": "v1.5.4",
+      "commit": "a8c6b65520f814c5bd8f801be48c33ceece7c4a6"
+    },
+    {
+      "name": "ffmpeg",
+      "url": "https://github.com/FFmpeg/FFmpeg.git",
+      "tag": "n8.0.1",
+      "commit": "894da5ca7d742e4429ffb2af534fcda0103ef593"
+    },
+    {
+      "name": "jansson",
+      "url": "https://github.com/akheron/jansson.git",
+      "tag": "v2.14",
+      "commit": "684e18c927e89615c2d501737e90018f4930d6c5"
+    },
+    {
+      "name": "simde",
+      "url": "https://github.com/simd-everywhere/simde.git",
+      "tag": "v0.8.2",
+      "commit": "71fd833d9666141edcd1d3c109a80e228303d8d7"
+    },
+    {
+      "name": "uthash",
+      "url": "https://github.com/troydhanson/uthash.git",
+      "tag": "v2.3.0",
+      "commit": "e493aa90a2833b4655927598f169c31cfcdf7861"
+    },
+    {
+      "name": "mbedtls",
+      "url": "https://github.com/Mbed-TLS/mbedtls.git",
+      "tag": "mbedtls-3.6.8",
+      "commit": "82e69999f91126589a28b70dd75b69fbcabe2711",
+      "submodules": [
+        {
+          "path": "framework",
+          "commit": "ced31491c5ec907a6be533512f19dc1779230ac1"
+        }
+      ]
+    },
+    {
+      "name": "curl",
+      "url": "https://github.com/curl/curl.git",
+      "tag": "curl-8_11_1",
+      "commit": "75a2079d5c28debb2eaa848ca9430f1fe0d7844c"
+    },
+    {
+      "name": "nlohmann_json",
+      "url": "https://github.com/nlohmann/json.git",
+      "tag": "v3.11.3",
+      "commit": "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03"
+    },
+    {
+      "name": "obs-advanced-masks",
+      "url": "https://github.com/FiniteSingularity/obs-advanced-masks.git",
+      "tag": "v1.6.1",
+      "commit": "8c888208162d9e271b10931ef29e45e871210ec0"
+    },
+    {
+      "name": "obs-stroke-glow-shadow",
+      "url": "https://github.com/FiniteSingularity/obs-stroke-glow-shadow.git",
+      "tag": "v1.6.1",
+      "commit": "6742704be21538a66fe15142162e59dac6eee76e"
+    },
+    {
+      "name": "obs-composite-blur",
+      "url": "https://github.com/FiniteSingularity/obs-composite-blur.git",
+      "tag": "v1.6.1",
+      "commit": "8483ccbf51ef633b59341904be02497a9b07dcef"
+    },
+    {
+      "name": "obs-source-clone",
+      "url": "https://github.com/exeldro/obs-source-clone.git",
+      "tag": "0.2.3",
+      "commit": "e5ca9dd25229fdf1f1b8c6fa83762c0581c18c92"
+    },
+    {
+      "name": "obs-downstream-keyer",
+      "url": "https://github.com/exeldro/obs-downstream-keyer.git",
+      "tag": "0.4.5",
+      "commit": "b3d1a8b337b83dc9d543f77cbffff237c9b429d0"
+    },
+    {
+      "name": "advanced-scene-switcher",
+      "url": "https://github.com/WarmUpTill/SceneSwitcher.git",
+      "tag": "1.37.2",
+      "commit": "6b8e666d5826d3c0784d2bd16c1d309b296f1b7b",
+      "license": "GPL-2.0-or-later"
+    }
+  ],
+  "geckoview": {
+    "coordinate": "org.mozilla.geckoview:geckoview-arm64-v8a:148.0.20260309125808",
+    "license": "MPL-2.0",
+    "sourceRevision": "15542f265e9eb232f80e52c0966300225d0b1cb7",
+    "sourceUrl": "https://hg.mozilla.org/releases/mozilla-release/rev/15542f265e9eb232f80e52c0966300225d0b1cb7",
+    "aarSha256": "a4bf87c4ee7e06f9511dbb76efc5302321f480c9662962e74b6d6b68c0040b62"
+  }
 }

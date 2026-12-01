@@ -1,0 +1,184 @@
+diff --git a/libobs/cmake/os-android.cmake b/libobs/cmake/os-android.cmake
+--- a/libobs/cmake/os-android.cmake
++++ b/libobs/cmake/os-android.cmake
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0-or-later
+ target_sources(libobs PRIVATE
+   obs-android.c
++  obs-android-performance.c
+   util/platform-android.c util/platform-android.h
+   util/platform-nix.c util/pipe-posix.c util/threading-posix.c
+   audio-monitoring/null/null-audio-monitoring.c)
+diff --git a/libobs/obs-android-performance.c b/libobs/obs-android-performance.c
+new file mode 100644
+--- /dev/null
++++ b/libobs/obs-android-performance.c
+@@ -0,0 +1,123 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#include "util/platform-android.h"
++#include "util/platform.h"
++#include <dlfcn.h>
++#include <stdatomic.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <unistd.h>
++
++/* Optional API 33 functions, resolved at runtime so Android 10 remains supported.
++ * Only the graphics thread owns/touches its session. Control threads set atomics. */
++struct APerformanceHintManager;
++struct APerformanceHintSession;
++struct hint_state {
++    void *library;
++    struct APerformanceHintManager *(*manager)(void);
++    struct APerformanceHintSession *(*create)(struct APerformanceHintManager *, const int32_t *, size_t, int64_t);
++    void (*close)(struct APerformanceHintSession *);
++    int (*report)(struct APerformanceHintSession *, int64_t);
++    int (*update)(struct APerformanceHintSession *, int64_t);
++    int (*efficient)(struct APerformanceHintSession *, bool);
++    struct APerformanceHintSession *session;
++    uint64_t target;
++    uint64_t retry_after;
++    bool attempted;
++};
++static _Thread_local struct hint_state hints;
++static atomic_bool enabled;
++static atomic_int thermal_tier;
++static atomic_int available;
++static atomic_bool active;
++static atomic_int last_error;
++static atomic_uint_fast64_t reported, created, closed, last_work, last_target;
++
++void obs_android_set_performance_hints_enabled(bool value) { atomic_store(&enabled, value); }
++void obs_android_set_performance_thermal_tier(int tier) { atomic_store(&thermal_tier, tier); }
++
++static void close_session(void)
++{
++    if (hints.session) {
++        hints.close(hints.session);
++        hints.session = NULL;
++        atomic_fetch_add(&closed, 1);
++    }
++    atomic_store(&active, false);
++    hints.retry_after = 0;
++}
++
++static bool load_functions(void)
++{
++    if (!hints.attempted) {
++        hints.attempted = true;
++        hints.library = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
++        if (hints.library) {
++#define LOAD(member, name) *(void **)(&hints.member) = dlsym(hints.library, name)
++            LOAD(manager, "APerformanceHint_getManager");
++            LOAD(create, "APerformanceHint_createSession");
++            LOAD(close, "APerformanceHint_closeSession");
++            LOAD(report, "APerformanceHint_reportActualWorkDuration");
++            LOAD(update, "APerformanceHint_updateTargetWorkDuration");
++            LOAD(efficient, "APerformanceHint_setPreferPowerEfficiency");
++#undef LOAD
++        }
++    }
++    bool ok = hints.manager && hints.create && hints.close && hints.report && hints.update;
++    atomic_store(&available, ok ? 1 : -1);
++    return ok;
++}
++
++void obs_android_performance_frame(uint64_t work_ns, uint64_t target_ns, bool working)
++{
++    if (!atomic_load(&enabled) || atomic_load(&thermal_tier) >= 2 || !working || !target_ns) {
++        close_session();
++        return;
++    }
++    if (!load_functions()) return;
++    uint64_t now = os_gettime_ns();
++    if (!hints.session) {
++        if (now < hints.retry_after) return;
++        hints.retry_after = now + 5000000000ULL;
++        struct APerformanceHintManager *manager = hints.manager();
++        int32_t tid = gettid();
++        if (manager) hints.session = hints.create(manager, &tid, 1, (int64_t)target_ns);
++        if (!hints.session) { atomic_store(&last_error, -1); return; }
++        hints.target = target_ns;
++        if (hints.efficient) hints.efficient(hints.session, true);
++        atomic_fetch_add(&created, 1);
++        atomic_store(&active, true);
++    }
++    int result = 0;
++    if (hints.target != target_ns) {
++        result = hints.update(hints.session, (int64_t)target_ns);
++        if (!result) hints.target = target_ns;
++    }
++    if (!result) result = hints.report(hints.session, (int64_t)(work_ns ? work_ns : 1));
++    atomic_store(&last_error, result);
++    if (result) { close_session(); hints.retry_after = now + 5000000000ULL; return; }
++    atomic_store(&last_work, work_ns);
++    atomic_store(&last_target, target_ns);
++    atomic_fetch_add(&reported, 1);
++}
++
++void obs_android_performance_thread_stop(void)
++{
++    close_session();
++    if (hints.library) dlclose(hints.library);
++    hints = (struct hint_state){0};
++}
++
++bool obs_android_get_performance_hints_stats(char *dst, size_t capacity)
++{
++    if (!dst || !capacity) return false;
++    int len = snprintf(dst, capacity,
++        "{\"enabled\":%s,\"active\":%s,\"availability\":%d,\"thermalSuspended\":%s,"
++        "\"reportedFrames\":%llu,\"sessionsCreated\":%llu,\"sessionsClosed\":%llu,"
++        "\"lastWorkNs\":%llu,\"targetNs\":%llu,\"lastError\":%d}",
++        atomic_load(&enabled) ? "true" : "false", atomic_load(&active) ? "true" : "false",
++        atomic_load(&available), atomic_load(&thermal_tier) >= 2 ? "true" : "false",
++        (unsigned long long)atomic_load(&reported), (unsigned long long)atomic_load(&created),
++        (unsigned long long)atomic_load(&closed), (unsigned long long)atomic_load(&last_work),
++        (unsigned long long)atomic_load(&last_target), atomic_load(&last_error));
++    return len >= 0 && (size_t)len < capacity;
++}
+diff --git a/libobs/obs-video.c b/libobs/obs-video.c
+--- a/libobs/obs-video.c
++++ b/libobs/obs-video.c
+@@ -1230,6 +1230,16 @@
+ 
+ 	frame_time_ns = os_gettime_ns() - frame_start;
+ 
++#ifdef __ANDROID__
++	uint64_t hint_target = context->interval;
++	const int hint_preview_fps = obs_android_get_preview_fps();
++	if (!android_output_active && hint_preview_fps > 0) {
++		const uint64_t preview_target = 1000000000ULL / (uint64_t)hint_preview_fps;
++		if (preview_target > hint_target) hint_target = preview_target;
++	}
++	obs_android_performance_frame(frame_time_ns, hint_target, !android_bg_idle);
++#endif
++
+ 	source_profiler_frame_collect();
+ 	profile_end(context->video_thread_name);
+ 
+@@ -1344,5 +1354,8 @@
+ #endif
+ 
+ 	UNUSED_PARAMETER(param);
++#ifdef __ANDROID__
++	obs_android_performance_thread_stop();
++#endif
+ 	return NULL;
+ }
+diff --git a/libobs/util/platform-android.h b/libobs/util/platform-android.h
+--- a/libobs/util/platform-android.h
++++ b/libobs/util/platform-android.h
+@@ -16,6 +16,12 @@
+ /* Activity foreground state so libobs can pace idle ticks when no outputs are active. */
+ EXPORT void obs_android_set_app_foreground(bool foreground);
+ EXPORT bool obs_android_is_app_foreground(void);
++/* Optional ADPF. Session ownership stays on libobs's graphics thread. */
++EXPORT void obs_android_set_performance_hints_enabled(bool enabled);
++EXPORT void obs_android_set_performance_thermal_tier(int tier);
++EXPORT void obs_android_performance_frame(uint64_t work_ns, uint64_t target_ns, bool working);
++EXPORT void obs_android_performance_thread_stop(void);
++EXPORT bool obs_android_get_performance_hints_stats(char *dst, size_t capacity);
+ #ifdef __cplusplus
+ }
+ #endif

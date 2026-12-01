@@ -1,0 +1,24 @@
+diff --git a/frontend/data/locale/en-US.ini b/frontend/data/locale/en-US.ini
+--- a/frontend/data/locale/en-US.ini
++++ b/frontend/data/locale/en-US.ini
+@@ -1239,7 +1239,7 @@
+ Basic.Settings.Video.Numerator="Numerator"
+ Basic.Settings.Video.Denominator="Denominator"
+ Basic.Settings.Video.Renderer="Renderer"
+-Basic.Settings.Video.Renderer.AndroidSettings="Android graphics settings"
++Basic.Settings.Video.Renderer.AndroidSettings="Change graphics driver"
+ Basic.Settings.Video.Renderer.Experimental="%1 (Experimental)"
+ Basic.Settings.Video.InvalidResolution="Invalid resolution value. Must be [width]x[height] (i.e. 1920x1080)"
+ Basic.Settings.Video.CurrentlyActive="Video output is currently active. Please turn off any outputs to change video settings."
+diff --git a/frontend/data/locale/es-ES.ini b/frontend/data/locale/es-ES.ini
+--- a/frontend/data/locale/es-ES.ini
++++ b/frontend/data/locale/es-ES.ini
+@@ -998,7 +998,7 @@
+ Basic.Settings.Video.Numerator="Numerador"
+ Basic.Settings.Video.Denominator="Denominador"
+ Basic.Settings.Video.Renderer="Renderizador"
+-Basic.Settings.Video.Renderer.AndroidSettings="Ajustes de gráficos de Android"
++Basic.Settings.Video.Renderer.AndroidSettings="Cambiar controlador gráfico"
+ Basic.Settings.Video.InvalidResolution="Valor de la resolución no válido. Debe ser [ancho] x [altura] (por ejemplo, 1920 x 1080)"
+ Basic.Settings.Video.CurrentlyActive="La salida de vídeo está actualmente activa. Por favor apague cualquier salida para cambiar la configuración de vídeo."
+ Basic.Settings.Video.DownscaleFilter.Bilinear="Bilineal (más rápido, pero borroso si se escala la imagen)"

@@ -380,7 +380,8 @@ final class CameraController {
     }
 
     private void frame(ImageReader source) {
-        try (Image image = source.acquireLatestImage()) {
+        try (GpuImageLease lease = GpuImageLease.acquire(source)) {
+            Image image = lease.image;
             if (image == null || stopped) return;
             long timestamp = realtime ? image.getTimestamp() + (System.nanoTime() - SystemClock.elapsedRealtimeNanos()) : System.nanoTime();
             int displayRot = computeDisplayRelativeRotation();
@@ -389,7 +390,7 @@ final class CameraController {
                 android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
                 if (hb != null) {
                     try {
-                        NativeBridge.cameraHardwareBuffer(hb, image.getWidth(), image.getHeight(), timestamp, displayRot, front);
+                        lease.submitted(NativeBridge.cameraHardwareBuffer(hb, image.getWidth(), image.getHeight(), timestamp, displayRot, front, lease.allowAsync()));
                         deliveredZeroCopy = true;
                     } finally {
                         hb.close();

@@ -251,7 +251,8 @@ public final class BrowserSourceManager {
                 displayReader.setOnImageAvailableListener(reader -> {
                     // Always drain the display consumer, including while PixelCopy is busy.
                     // Blocking this queue would stall Android's shared render thread.
-                    try (Image image = reader.acquireLatestImage()) {
+                    try (GpuImageLease lease = GpuImageLease.acquire(reader)) {
+                        Image image = lease.image;
                         if (image == null) return;
                         if (surfaceZeroCopy && !destroyed && captureActive() && !interacting && Build.VERSION.SDK_INT >= 29) {
                             long now = SystemClock.uptimeMillis();
@@ -266,9 +267,9 @@ public final class BrowserSourceManager {
                                 boolean accepted = false;
                                 try {
                                     if (id < 0 && vtuberAlphaPack) {
-                                        accepted = NativeBridge.pushVtuberHardwareBuffer(-id, hb, width, height, true);
+                                        accepted = lease.submitted(NativeBridge.pushVtuberHardwareBuffer(-id, hb, width, height, true, lease.allowAsync()));
                                     } else {
-                                        accepted = NativeBridge.pushBrowserHardwareBuffer(id, hb, image.getWidth(), image.getHeight());
+                                        accepted = lease.submitted(NativeBridge.pushBrowserHardwareBuffer(id, hb, image.getWidth(), image.getHeight(), lease.allowAsync()));
                                     }
                                 } finally {
                                     hb.close();
@@ -532,34 +533,29 @@ public final class BrowserSourceManager {
             @Override
             public void onPermissionRequest(android.webkit.PermissionRequest request) {
                 if (request == null) return;
-                Uri originUri = request.getOrigin();
-                String scheme = originUri != null && originUri.getScheme() != null ? originUri.getScheme().toLowerCase(java.util.Locale.US) : "";
-                String host = originUri != null && originUri.getHost() != null ? originUri.getHost().toLowerCase(java.util.Locale.US) : "";
-                boolean isLoopback = "http".equals(scheme) && ("127.0.0.1".equals(host) || "localhost".equals(host));
-                boolean isTrustedWebRtc = "https".equals(scheme) && (
-                    "vdo.ninja".equals(host) || host.endsWith(".vdo.ninja")
-                    || "obs.ninja".equals(host) || host.endsWith(".obs.ninja")
-                    || "meet.jit.si".equals(host) || host.endsWith(".jitsi.net")
-                    || "127.0.0.1".equals(host) || "localhost".equals(host));
-                if (!isLoopback && !isTrustedWebRtc) {
-                    request.deny();
-                    return;
-                }
+                Uri origin = request.getOrigin();
+                Uri main = Uri.parse(wv.getUrl() == null ? "" : wv.getUrl());
+                if (!sameOrigin(origin, main)) { request.deny(); return; }
                 java.util.List<String> allowed = new java.util.ArrayList<>();
-                String[] reqRes = request.getResources();
-                if (reqRes != null) {
-                    for (String r : reqRes) {
-                        if (android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)
-                                || android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) {
-                            allowed.add(r);
-                        }
-                    }
+                for (String resource : request.getResources()) {
+                    if (android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)
+                            || android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) allowed.add(resource);
                 }
-                if (!allowed.isEmpty()) {
-                    request.grant(allowed.toArray(new String[0]));
-                } else {
-                    request.deny();
+                Activity activity = ObsHost.getActiveActivity();
+                if (allowed.isEmpty() || activity == null || activity.isFinishing() || inst.destroyed) {
+                    request.deny(); return;
                 }
+                new android.app.AlertDialog.Builder(activity)
+                    .setTitle("Permisos de la fuente Navegador " + inst.id)
+                    .setMessage(origin + " solicita cámara o micrófono. ¿Permitir en esta fuente?")
+                    .setPositiveButton("Permitir", (dialog, which) -> {
+                        Uri current = Uri.parse(wv.getUrl() == null ? "" : wv.getUrl());
+                        if (!inst.destroyed && sameOrigin(origin, current)) request.grant(allowed.toArray(new String[0]));
+                        else request.deny();
+                    })
+                    .setNegativeButton("Denegar", (dialog, which) -> request.deny())
+                    .setOnCancelListener(dialog -> request.deny())
+                    .show();
             }
 
             @Override
@@ -572,6 +568,16 @@ public final class BrowserSourceManager {
             }
         });
         return wv;
+    }
+
+    static boolean sameOrigin(Uri a, Uri b) {
+        if (a == null || b == null || a.getHost() == null || b.getHost() == null) return false;
+        String scheme = a.getScheme();
+        boolean secure = "https".equalsIgnoreCase(scheme)
+            || ("http".equalsIgnoreCase(scheme) && ("127.0.0.1".equals(a.getHost()) || "localhost".equals(a.getHost())));
+        int ap = a.getPort() < 0 ? ("https".equalsIgnoreCase(scheme) ? 443 : 80) : a.getPort();
+        int bp = b.getPort() < 0 ? ("https".equalsIgnoreCase(b.getScheme()) ? 443 : 80) : b.getPort();
+        return secure && scheme.equalsIgnoreCase(b.getScheme()) && a.getHost().equalsIgnoreCase(b.getHost()) && ap == bp;
     }
 
     public static void createOrUpdate(long id, String url, int width, int height, int fps,

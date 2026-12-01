@@ -1,0 +1,164 @@
+diff --git a/frontend/widgets/OBSBasic.cpp b/frontend/widgets/OBSBasic.cpp
+--- a/frontend/widgets/OBSBasic.cpp
++++ b/frontend/widgets/OBSBasic.cpp
+@@ -1060,6 +1060,15 @@
+ 			config_get_string(App()->GetUserConfig(), "Basic", "SceneCollection")};
+ 		std::optional<OBS::SceneCollection> configuredCollection =
+ 			GetSceneCollectionByName(sceneCollectionName);
++#ifdef __ANDROID__
++		// The shared configuration may contain a stale display name after a mobile rename.
++		const char *collectionFile = config_get_string(App()->GetUserConfig(), "Basic", "SceneCollectionFile");
++		if (collectionFile && *collectionFile) {
++			if (auto collectionByFile = GetSceneCollectionByFileName(collectionFile)) {
++				configuredCollection = std::move(collectionByFile);
++			}
++		}
++#endif
+ 		std::optional<OBS::SceneCollection> foundCollection = GetSceneCollectionByName(opt_starting_collection);
+ 
+ 		if (foundCollection) {
+diff --git a/frontend/widgets/OBSBasic_SceneCollections.cpp b/frontend/widgets/OBSBasic_SceneCollections.cpp
+--- a/frontend/widgets/OBSBasic_SceneCollections.cpp
++++ b/frontend/widgets/OBSBasic_SceneCollections.cpp
+@@ -58,6 +58,16 @@
+ namespace {
+ QList<QString> sortedSceneCollections{};
+ 
++#ifdef __ANDROID__
++std::string normalizeCollectionFilename(std::string fileName)
++{
++	if (!fileName.empty() && std::filesystem::u8path(fileName).extension() != ".json") {
++		fileName += ".json";
++	}
++	return fileName;
++}
++#endif
++
+ void updateSortedSceneCollections(const OBSSceneCollectionCache &collections)
+ {
+ 	const QLocale locale = QLocale::system();
+@@ -159,22 +169,15 @@
+ void OBSBasic::SetupDuplicateSceneCollection(const std::string &collectionName)
+ {
+ 	const SceneCollection &currentCollection = GetCurrentSceneCollection();
++	SaveProjectNow();
++
++	OBSDataAutoRelease collection = obs_data_create_from_json_file(currentCollection.getFilePathString().c_str());
++	if (!collection) {
++		throw std::logic_error("Failed to read scene collection for duplication: " + currentCollection.getName());
++	}
++
+ 	SceneCollection &newCollection = CreateSceneCollection(collectionName);
+-
+-	SaveProjectNow();
+-
+-	const auto copyOptions = std::filesystem::copy_options::overwrite_existing;
+-
+-	try {
+-		std::filesystem::copy(currentCollection.getFilePath(), newCollection.getFilePath(), copyOptions);
+-	} catch (const std::filesystem::filesystem_error &error) {
+-		blog(LOG_DEBUG, "%s", error.what());
+-		throw std::logic_error("Failed to copy file for cloned scene collection: " + newCollection.getName());
+-	}
+-
+-	OBSDataAutoRelease collection = obs_data_create_from_json_file(newCollection.getFileName().c_str());
+-
+-	obs_data_set_string(collection, "name", newCollection.getName().c_str());
++	obs_data_set_string(collection, "name", collectionName.c_str());
+ 
+ 	OBSDataArrayAutoRelease sources = obs_data_get_array(collection, "sources");
+ 
+@@ -195,7 +198,10 @@
+ 		obs_data_set_array(collection, "sources", sources);
+ 	}
+ 
+-	obs_data_save_json_safe(collection, newCollection.getFileName().c_str(), "tmp", nullptr);
++	if (!obs_data_save_json_safe(collection, newCollection.getFilePathString().c_str(), "tmp", nullptr)) {
++		collections.erase(collectionName);
++		throw std::logic_error("Failed to save duplicate scene collection: " + collectionName);
++	}
+ 
+ 	cleanBackupCollision(newCollection);
+ 	ActivateSceneCollection(newCollection);
+@@ -208,27 +214,22 @@
+ void OBSBasic::SetupRenameSceneCollection(const std::string &collectionName)
+ {
+ 	const SceneCollection currentCollection = GetCurrentSceneCollection();
++	SaveProjectNow();
++
++	OBSDataAutoRelease collection = obs_data_create_from_json_file(currentCollection.getFilePathString().c_str());
++	if (!collection) {
++		throw std::logic_error("Failed to read scene collection for rename: " + currentCollection.getName());
++	}
++
+ 	SceneCollection &newCollection = CreateSceneCollection(collectionName);
+-
+-	SaveProjectNow();
+-
+-	const auto copyOptions = std::filesystem::copy_options::overwrite_existing;
+-
+-	try {
+-		std::filesystem::copy(currentCollection.getFilePath(), newCollection.getFilePath(), copyOptions);
+-	} catch (const std::filesystem::filesystem_error &error) {
+-		blog(LOG_DEBUG, "%s", error.what());
+-		throw std::logic_error("Failed to copy file for scene collection: " + currentCollection.getName());
+-	}
+-
++	obs_data_set_string(collection, "name", collectionName.c_str());
++	if (!obs_data_save_json_safe(collection, newCollection.getFilePathString().c_str(), "tmp", nullptr)) {
++		collections.erase(collectionName);
++		throw std::logic_error("Failed to save renamed scene collection: " + collectionName);
++	}
++
++	cleanBackupCollision(newCollection);
+ 	collections.erase(currentCollection.getName());
+-
+-	OBSDataAutoRelease collection = obs_data_create_from_json_file(newCollection.getFileName().c_str());
+-	obs_data_set_string(collection, "name", newCollection.getName().c_str());
+-
+-	obs_data_save_json_safe(collection, newCollection.getFileName().c_str(), "tmp", nullptr);
+-
+-	cleanBackupCollision(newCollection);
+ 	ActivateSceneCollection(newCollection);
+ 	RemoveSceneCollection(currentCollection);
+ 
+@@ -428,6 +429,10 @@
+ void OBSBasic::RefreshSceneCollectionCache()
+ {
+ 	OBSSceneCollectionCache foundCollections{};
++#ifdef __ANDROID__
++	const char *configuredFile = config_get_string(App()->GetUserConfig(), "Basic", "SceneCollectionFile");
++	const std::string selectedFile = normalizeCollectionFilename(configuredFile ? configuredFile : "");
++#endif
+ 
+ 	const std::filesystem::path collectionsPath =
+ 		App()->userScenesLocation / std::filesystem::u8path(SceneCollectionPath.substr(1));
+@@ -458,6 +463,13 @@
+ 			candidateName = std::move(collectionName);
+ 		}
+ 
++#ifdef __ANDROID__
++		// Old collections can share a display name. Keep the file explicitly selected by the user.
++		if (entry.path().filename().u8string() == selectedFile) {
++			foundCollections.insert_or_assign(candidateName, SceneCollection{candidateName, entry.path()});
++			continue;
++		}
++#endif
+ 		foundCollections.try_emplace(candidateName, candidateName, entry.path());
+ 	}
+ 
+@@ -494,8 +506,13 @@
+ 
+ std::optional<SceneCollection> OBSBasic::GetSceneCollectionByFileName(const std::string &fileName) const
+ {
++#ifdef __ANDROID__
++	const std::string normalizedFileName = normalizeCollectionFilename(fileName);
++#else
++	const std::string &normalizedFileName = fileName;
++#endif
+ 	for (auto &[iterator, collection] : collections) {
+-		if (collection.getFileName() == fileName) {
++		if (collection.getFileName() == normalizedFileName) {
+ 			return collection;
+ 		}
+ 	}

@@ -4,6 +4,9 @@
 #include <jni.h>
 #include <linux/usbdevice_fs.h>
 #include <sys/ioctl.h>
+#include <poll.h>
+#include <chrono>
+#include "android-session-gate.h"
 #include <unistd.h>
 #include <errno.h>
 #include <time.h>
@@ -342,6 +345,17 @@ struct UvcSession {
         }
     }
 
+    static void drain_cancelled_urbs(int fd) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (std::chrono::steady_clock::now() < deadline) {
+            usbdevfs_urb *completed = nullptr;
+            if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &completed) == 0) continue;
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == ENODEV || errno == EBADF) return;
+            break;
+        }
+    }
+
     void run_loop() {
         // Probe/Commit: try 34 bytes for UVC 1.1+, fallback to 26 bytes
         uint8_t probe[34]{};
@@ -422,6 +436,7 @@ struct UvcSession {
                     } else if (errno == ENOSPC) {
                         UVC_LOGW("SUBMITURB ENOSPC on alt=%u mps=%u, stepping down", active_alt.alt_num, active_alt.max_packet_size);
                         for (int j = 0; j < i; ++j) ioctl(fd, USBDEVFS_DISCARDURB, urb_mem[j].data());
+                        drain_cancelled_urbs(fd);
                         submitted = 0;
                         break;
                     }
@@ -432,9 +447,11 @@ struct UvcSession {
             const size_t pkt_sz = active_alt.max_packet_size;
             while (running.load() && submitted > 0) {
                 usbdevfs_urb *reaped = nullptr;
-                if (ioctl(fd, USBDEVFS_REAPURB, &reaped) < 0) {
+                if (ioctl(fd, USBDEVFS_REAPURBNDELAY, &reaped) < 0) {
                     if (errno == EINTR) continue;
                     if (errno == ENODEV || errno == EBADF) break;
+                    if (errno == EAGAIN) { pollfd wait{fd, POLLOUT | POLLERR, 0}; poll(&wait, 1, 50); }
+                    else break;
                     continue;
                 }
                 if (!reaped) continue;
@@ -459,6 +476,7 @@ struct UvcSession {
             for (size_t i = 0; i < urb_mem.size(); ++i) {
                 ioctl(fd, USBDEVFS_DISCARDURB, urb_mem[i].data());
             }
+            drain_cancelled_urbs(fd);
         } else {
             const auto &bulk_alt = cfg.alts.front();
             usbdevfs_setinterface set_if{unsigned(cfg.vs_interface), unsigned(bulk_alt.alt_num)};
@@ -493,23 +511,29 @@ UvcSession *g_uvc_session = nullptr;
 
 } // namespace
 
-void android_uvc_stop_all() {
-    UvcSession *old = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_uvc_mutex);
-        old = g_uvc_session;
-        g_uvc_session = nullptr;
-    }
+namespace {
+void stop_uvc_locked() {
+    auto *old = g_uvc_session;
+    g_uvc_session = nullptr;
     if (old) {
         old->running.store(false);
         if (old->worker.joinable()) old->worker.join();
         delete old;
     }
 }
+}
+
+void android_uvc_stop_all() {
+    std::lock_guard<std::mutex> lock(g_uvc_mutex);
+    stop_uvc_locked();
+}
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_obsandroid_port_NativeBridge_startUvcCapture(JNIEnv *env, jclass, jint fd, jbyteArray rawDescriptors, jint targetHeight) {
-    android_uvc_stop_all();
+    AndroidCallbackScope callback;
+    if (!callback) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(g_uvc_mutex);
+    stop_uvc_locked();
     if (fd < 0 || !rawDescriptors) return JNI_FALSE;
     jsize len = env->GetArrayLength(rawDescriptors);
     if (len <= 0) return JNI_FALSE;
@@ -524,10 +548,7 @@ Java_org_obsandroid_port_NativeBridge_startUvcCapture(JNIEnv *env, jclass, jint 
     sess->cfg = cfg;
     sess->running.store(true);
     sess->worker = std::thread([sess]() { sess->run_loop(); });
-    {
-        std::lock_guard<std::mutex> lock(g_uvc_mutex);
-        g_uvc_session = sess;
-    }
+    g_uvc_session = sess;
     return JNI_TRUE;
 }
 

@@ -1,0 +1,13 @@
+diff --git a/frontend/settings/OBSBasicSettings.cpp b/frontend/settings/OBSBasicSettings.cpp
+--- a/frontend/settings/OBSBasicSettings.cpp
++++ b/frontend/settings/OBSBasicSettings.cpp
+@@ -702,6 +702,9 @@
+ 						   QTStr("Basic.Settings.Video.CurrentlyActive"));
+ 			return;
+ 		}
++		if (Changed() && !QueryChanges())
++			return;
++		QDialog::reject();
+ 		QJniObject::callStaticMethod<void>("org/obsandroid/port/ObsHost", "openGraphicsDriverSettings");
+ 	});
+ #endif

@@ -143,7 +143,8 @@ final class UsbUvcController {
         }
     }
 
-    private void openAndStream(UsbManager mgr, UsbDevice dev) {
+    private synchronized void openAndStream(UsbManager mgr, UsbDevice dev) {
+        if (stopped) return;
         try {
             connection = mgr.openDevice(dev);
             if (connection == null) {
@@ -186,6 +187,12 @@ final class UsbUvcController {
 
     void stop() {
         stopped = true;
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            new Thread(this::stopInternal, "obs-uvc-stop").start();
+        } else stopInternal();
+    }
+
+    private synchronized void stopInternal() {
         try { NativeBridge.stopUvcCapture(); } catch (Throwable ignored) {}
         if (connection != null) {
             for (UsbInterface intf : claimedInterfaces) {

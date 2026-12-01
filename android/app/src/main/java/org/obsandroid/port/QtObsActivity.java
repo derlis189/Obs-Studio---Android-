@@ -144,155 +144,7 @@ public final class QtObsActivity extends QtActivity {
         }
     }
 
-    public static String resolveContentUri(String uriStr) {
-        QtObsActivity activity = sInstance;
-        if (activity == null || uriStr == null || !uriStr.startsWith("content://")) {
-            return uriStr != null ? uriStr : "";
-        }
-        try {
-            Uri uri = Uri.parse(uriStr);
-            if ("com.android.externalstorage.documents".equals(uri.getAuthority())) {
-                try {
-                    String docId = DocumentsContract.getDocumentId(uri);
-                    if (docId != null && docId.startsWith("primary:")) {
-                        File direct = new File(Environment.getExternalStorageDirectory(), docId.substring("primary:".length()));
-                        if (direct.isFile() && direct.canRead()) {
-                            Log.i("QtObsActivity", "Resolved external storage URI directly -> " + direct.getAbsolutePath());
-                            return direct.getAbsolutePath();
-                        }
-                    }
-                } catch (Exception ignored) {}
-            }
-            ContentResolver cr = activity.getContentResolver();
-            String displayName = null;
-            long expectedSize = -1;
-            try (Cursor cursor = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
-                if (cursor != null && cursor.moveToFirst()) {
-                    int nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx);
-                    int sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE);
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) expectedSize = cursor.getLong(sizeIdx);
-                }
-            } catch (Exception ignored) {}
-
-            if (displayName == null || displayName.isEmpty()) {
-                String last = uri.getLastPathSegment();
-                displayName = (last != null && !last.isEmpty()) ? last : "media";
-            }
-            displayName = displayName.replaceAll("[^a-zA-Z0-9._-]", "_");
-            if (!displayName.contains(".")) {
-                String mime = cr.getType(uri);
-                String ext = mime != null ? MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) : null;
-                if (ext != null && !ext.isEmpty()) displayName = displayName + "." + ext;
-            }
-
-            MessageDigest md = MessageDigest.getInstance("SHA-1");
-            byte[] digest = md.digest(uriStr.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder();
-            for (int i = 0; i < 6; ++i) hex.append(String.format(Locale.US, "%02x", digest[i]));
-
-            File cacheDir = new File(activity.getFilesDir(), "obs-media-cache");
-            if (!cacheDir.isDirectory()) cacheDir.mkdirs();
-            File dst = new File(cacheDir, hex + "_" + displayName);
-            if (dst.exists() && dst.length() > 0 && (expectedSize <= 0 || dst.length() == expectedSize)) {
-                try { dst.setLastModified(System.currentTimeMillis()); } catch (Throwable ignored) {}
-                return dst.getAbsolutePath();
-            }
-
-            File tmp = new File(cacheDir, hex + "_" + displayName + ".part");
-            try (InputStream in = cr.openInputStream(uri);
-                 FileOutputStream out = new FileOutputStream(tmp)) {
-                if (in == null) return "";
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    out.write(buf, 0, n);
-                }
-            }
-            if (dst.exists()) dst.delete();
-            if (!tmp.renameTo(dst)) return tmp.getAbsolutePath();
-            trimMediaCacheLru(activity.getFilesDir(), cacheDir, 512L * 1024L * 1024L, dst);
-            Log.i("QtObsActivity", "Resolved content URI -> " + dst.getAbsolutePath() + " (" + dst.length() + " bytes)");
-            return dst.getAbsolutePath();
-        } catch (Exception e) {
-            Log.e("QtObsActivity", "resolveContentUri failed for " + uriStr, e);
-            return "";
-        }
-    }
-
-    private static java.util.Set<String> collectReferencedCacheNames(File filesDir) {
-        java.util.Set<String> refs = new java.util.HashSet<>();
-        File obsRoot = new File(filesDir, "obs-studio");
-        if (!obsRoot.isDirectory()) return refs;
-        java.util.List<File> configDirs = java.util.Arrays.asList(
-            new File(obsRoot, "basic/scenes"),
-            new File(obsRoot, "vertical"),
-            obsRoot
-        );
-        final String marker = "obs-media-cache/";
-        for (File dir : configDirs) {
-            if (!dir.isDirectory()) continue;
-            File[] entries = dir.listFiles();
-            if (entries == null) continue;
-            for (File cfg : entries) {
-                if (!cfg.isFile()) continue;
-                String nm = cfg.getName().toLowerCase(Locale.US);
-                if (!nm.endsWith(".json") && !nm.endsWith(".json.bak") && !nm.endsWith(".ini")) continue;
-                if (cfg.length() <= 0 || cfg.length() > 16L * 1024L * 1024L) continue;
-                try {
-                    byte[] raw = java.nio.file.Files.readAllBytes(cfg.toPath());
-                    String text = new String(raw, StandardCharsets.UTF_8);
-                    int idx = 0;
-                    while ((idx = text.indexOf(marker, idx)) >= 0) {
-                        int start = idx + marker.length();
-                        int end = start;
-                        while (end < text.length()) {
-                            char c = text.charAt(end);
-                            if (c == '"' || c == '\'' || c == '\n' || c == '\r' || c == '\\' || c == '/') break;
-                            end++;
-                        }
-                        if (end > start) refs.add(text.substring(start, end));
-                        idx = end;
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
-        return refs;
-    }
-
-    private static void trimMediaCacheLru(File filesDir, File cacheDir, long maxOrphanBytes, File keepFile) {
-        try {
-            File[] files = cacheDir.listFiles();
-            if (files == null || files.length == 0) return;
-            long now = System.currentTimeMillis();
-            // Always clean stale incomplete .part files older than 5 minutes
-            for (File f : files) {
-                if (f.isFile() && f.getName().endsWith(".part") && (now - f.lastModified()) > 300_000L) {
-                    f.delete();
-                }
-            }
-            // Protect EVERY media file still referenced by any OBS scene, Stinger transition, bug, or vertical config
-            java.util.Set<String> referenced = collectReferencedCacheNames(filesDir);
-            java.util.List<File> orphans = new java.util.ArrayList<>();
-            long orphanTotal = 0L;
-            for (File f : files) {
-                if (!f.isFile() || f.equals(keepFile)) continue;
-                if (referenced.contains(f.getName())) continue;
-                orphans.add(f);
-                orphanTotal += f.length();
-            }
-            if (orphanTotal <= maxOrphanBytes) return;
-            orphans.sort((a, b) -> Long.compare(a.lastModified(), b.lastModified()));
-            for (File f : orphans) {
-                if (orphanTotal <= maxOrphanBytes) break;
-                long len = f.length();
-                if (f.delete()) {
-                    orphanTotal -= len;
-                    Log.i("QtObsActivity", "Evicted unreferenced media cache file: " + f.getName());
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
+    public static String resolveContentUri(String uri) { return ObsHost.resolveContentUri(uri); }
 
     public static String enumerateDevices(int kind) {
         QtObsActivity activity = sInstance;
@@ -456,62 +308,9 @@ public final class QtObsActivity extends QtActivity {
         return DeviceHardwareProfiler.collectJson(ctx);
     }
 
-    public static String getDeviceHealthJson() {
-        Context ctx = sAppCtx != null ? sAppCtx : sInstance;
-        int thermal = 0;
-        int battery = -1;
-        float tempC = 0.0f;
-        boolean charging = false;
-        if (ctx != null) {
-            try {
-                if (android.os.Build.VERSION.SDK_INT >= 29) {
-                    android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
-                    if (pm != null) thermal = pm.getCurrentThermalStatus();
-                }
-            } catch (Throwable ignored) {}
-            try {
-                Intent bi = ctx.registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-                if (bi != null) {
-                    int lvl = bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
-                    int scale = bi.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
-                    if (lvl >= 0 && scale > 0) battery = Math.round(lvl * 100f / scale);
-                    int t = bi.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0);
-                    if (t > 0) tempC = t / 10.0f;
-                    int st = bi.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1);
-                    charging = (st == android.os.BatteryManager.BATTERY_STATUS_CHARGING
-                        || st == android.os.BatteryManager.BATTERY_STATUS_FULL);
-                }
-            } catch (Throwable ignored) {}
-        }
-        org.json.JSONObject result = new org.json.JSONObject();
-        try {
-            result.put("thermal", thermal); result.put("temp_c", tempC);
-            result.put("battery", battery); result.put("charging", charging);
-            result.put("preview_fps_limit", ThermalController.previewFpsLimit());
-            result.put("browser_fps_limit", ThermalController.browserFpsLimit());
-            float headroom = ThermalController.thermalHeadroom();
-            if (Float.isFinite(headroom)) result.put("thermal_headroom", headroom);
-            result.put("java_heap_mb", (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576);
-            result.put("native_heap_mb", android.os.Debug.getNativeHeapAllocatedSize() / 1048576);
-        } catch (org.json.JSONException ignored) { }
-        return result.toString();
-    }
+    public static String getDeviceHealthJson() { return ObsHost.getDeviceHealthJson(); }
 
-    public static void pickNdiLibrary() {
-        QtObsActivity activity = sInstance;
-        if (activity == null) return;
-        activity.runOnUiThread(() -> {
-            try {
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("*/*");
-                activity.startActivityForResult(intent, 206);
-            } catch (Exception e) {
-                Log.e("QtObsActivity", "pickNdiLibrary failed", e);
-                Toast.makeText(activity, "No se pudo abrir el selector de archivos.", Toast.LENGTH_SHORT).show();
-            }
-        });
-    }
+    public static void pickNdiLibrary() { ObsHost.pickNdiLibrary(); }
 
     public static void openWebRemoteQr() {
         QtObsActivity activity = sInstance;
@@ -669,135 +468,7 @@ public final class QtObsActivity extends QtActivity {
         return getSafStagingDir(this);
     }
 
-    public static void onRecordingFinished(String filePath) {
-        final Context appCtx = sAppCtx != null ? sAppCtx : (sInstance != null ? sInstance.getApplicationContext() : null);
-        if (appCtx == null || filePath == null || filePath.isEmpty()) return;
-        ObsHost.recordingExportStarted();
-        new Thread(() -> {
-            try {
-                File src = new File(filePath);
-                if (!src.isFile()) return;
-                File baseExt = appCtx.getExternalFilesDir(Environment.DIRECTORY_MOVIES);
-                File stagingDir = new File(baseExt != null ? baseExt : appCtx.getFilesDir(), "saf-staging");
-                SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                String safTreeStr = prefs.getString(KEY_SAF_TREE_URI, "");
-                if (!safTreeStr.isEmpty() && src.getAbsolutePath().startsWith(stagingDir.getAbsolutePath())) {
-                    Uri treeUri = Uri.parse(safTreeStr);
-                    String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
-                    Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
-                    String ext = "";
-                    int dot = src.getName().lastIndexOf('.');
-                    if (dot >= 0) ext = src.getName().substring(dot + 1).toLowerCase(Locale.US);
-                    String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-                    if (mime == null || mime.isEmpty()) mime = "video/mp4";
-
-                    ContentResolver cr = appCtx.getContentResolver();
-                    Uri created = DocumentsContract.createDocument(cr, parentDocUri, mime, src.getName());
-                    if (created != null) {
-                        long copied = 0;
-                        try (InputStream in = new FileInputStream(src);
-                             OutputStream out = cr.openOutputStream(created, "w")) {
-                            if (out != null) {
-                                byte[] buf = new byte[131072];
-                                int n;
-                                while ((n = in.read(buf)) != -1) {
-                                    out.write(buf, 0, n);
-                                    copied += n;
-                                }
-                            }
-                        }
-                        if (copied == src.length()) {
-                            src.delete();
-                            Log.i("QtObsActivity", "Exported recording to SAF folder: " + created + " (" + copied + " bytes)");
-                            QtObsActivity act = sInstance;
-                            if (act != null && !act.isFinishing()) {
-                                act.runOnUiThread(() -> Toast.makeText(
-                                    appCtx, "Grabación guardada en carpeta seleccionada", Toast.LENGTH_SHORT).show());
-                            }
-                            String posixTarget = translateTreeUriToPosix(treeUri);
-                            if (posixTarget != null) {
-                                MediaScannerConnection.scanFile(
-                                    appCtx, new String[]{posixTarget + "/" + src.getName()}, new String[]{mime}, null);
-                            }
-                            return;
-                        }
-                    }
-                }
-                String ext = "";
-                int dot = src.getName().lastIndexOf('.');
-                if (dot >= 0) ext = src.getName().substring(dot + 1).toLowerCase(Locale.US);
-                String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-                if (mime == null || mime.isEmpty()) mime = "video/mp4";
-
-                String absPath = src.getAbsolutePath();
-                boolean isReplayClip = absPath.contains("/Replays/") || src.getName().startsWith("Replay_");
-                boolean inPublicGallery = absPath.startsWith("/storage/emulated/0/Movies/")
-                    || absPath.startsWith("/storage/emulated/0/DCIM/")
-                    || absPath.startsWith("/storage/emulated/0/Download/");
-                if (!inPublicGallery && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ContentValues cv = new ContentValues();
-                    cv.put(MediaStore.Video.Media.DISPLAY_NAME, src.getName());
-                    cv.put(MediaStore.Video.Media.MIME_TYPE, mime);
-                    cv.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/OBS Studio");
-                    cv.put(MediaStore.Video.Media.IS_PENDING, 1);
-                    ContentResolver cr = appCtx.getContentResolver();
-                    Uri item = cr.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv);
-                    if (item != null) {
-                        long copied = 0;
-                        boolean copyOk = false;
-                        try (InputStream in = new FileInputStream(src);
-                             OutputStream out = cr.openOutputStream(item, "w")) {
-                            if (out != null) {
-                                byte[] buf = new byte[131072];
-                                int n;
-                                while ((n = in.read(buf)) != -1) {
-                                    out.write(buf, 0, n);
-                                    copied += n;
-                                }
-                                copyOk = (copied > 0 && copied == src.length());
-                            }
-                        } catch (Throwable copyErr) {
-                            copyOk = false;
-                            Log.e("QtObsActivity", "MediaStore copy failed", copyErr);
-                        }
-                        if (copyOk) {
-                            ContentValues done = new ContentValues();
-                            done.put(MediaStore.Video.Media.IS_PENDING, 0);
-                            try {
-                                if (cr.update(item, done, null, null) != 1) {
-                                    copyOk = false;
-                                }
-                            } catch (RuntimeException publishError) {
-                                copyOk = false;
-                                Log.e("QtObsActivity", "MediaStore publish failed", publishError);
-                            }
-                        }
-                        if (copyOk) {
-                            // Keep Instant Replay clips in place so LaunchReplayFileOnAir and the clip list stay intact
-                            if (!isReplayClip) {
-                                src.delete();
-                            }
-                            Log.i("QtObsActivity", "Published recording to Movies/OBS Studio: " + item);
-                            QtObsActivity act = sInstance;
-                            if (act != null && !act.isFinishing()) {
-                                act.runOnUiThread(() -> Toast.makeText(
-                                    appCtx, "Grabación guardada en Movies/OBS Studio", Toast.LENGTH_SHORT).show());
-                            }
-                            return;
-                        } else {
-                            try { cr.delete(item, null, null); } catch (Throwable ignored) {}
-                        }
-                    }
-                }
-                MediaScannerConnection.scanFile(appCtx, new String[]{absPath}, new String[]{mime}, null);
-                Log.i("QtObsActivity", "MediaScanner indexed recording: " + absPath);
-            } catch (Throwable t) {
-                Log.e("QtObsActivity", "onRecordingFinished post-process error", t);
-            } finally {
-                ObsHost.recordingExportFinished();
-            }
-        }, "obs-rec-post").start();
-    }
+    public static void onRecordingFinished(String filePath) { ObsHost.onRecordingFinished(filePath); }
 
     public static void onNativeCaptureConfigured(int kind, boolean enabled, String deviceId, float zoom, int exposure) {
         QtObsActivity activity = sInstance;
@@ -1084,39 +755,8 @@ public final class QtObsActivity extends QtActivity {
             if (reqId != 0) {
                 NativeBridge.onDirectoryPicked(reqId, chosenPath);
             }
-        } else if (requestCode == 206 && resultCode == RESULT_OK && data != null && data.getData() != null) {
-            final Uri pickedUri = data.getData();
-            new Thread(() -> {
-                String localPath = resolveContentUri(pickedUri.toString());
-                String res = NdiDiscoveryManager.installNdiLibrary(this, localPath);
-                String[] parts = res.split("\t", 3);
-                if (parts.length >= 2 && "OK".equals(parts[0])) {
-                    boolean loaded = NativeBridge.reloadNdiRuntime(parts[1]);
-                    final String msg = loaded
-                        ? "Biblioteca NDI (libndi.so) instalada y cargada correctamente. Cierra y reabre Propiedades para conectar."
-                        : "libndi.so copiado, pero no se pudo cargar (verifica que sea una biblioteca Android ARM64 válida de NDI).";
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) {
-                            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                                .setTitle("Runtime NDI")
-                                .setMessage(msg)
-                                .setPositiveButton("Aceptar", null)
-                                .show();
-                        }
-                    });
-                } else {
-                    final String err = parts.length >= 2 ? parts[1] : "No se pudo instalar libndi.so.";
-                    runOnUiThread(() -> {
-                        if (!isFinishing() && !isDestroyed()) {
-                            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                                .setTitle("Error instalando libndi.so")
-                                .setMessage(err)
-                                .setPositiveButton("Aceptar", null)
-                                .show();
-                        }
-                    });
-                }
-            }, "obs-ndi-install").start();
+        } else if (requestCode == 206) {
+            ObsHost.handleActivityResult(this, requestCode, resultCode, data);
         } else if (requestCode == 207 && resultCode == RESULT_OK && data != null && data.getData() != null) {
             final Uri pickedUri = data.getData();
             new Thread(() -> {
@@ -1198,6 +838,8 @@ public final class QtObsActivity extends QtActivity {
             }
             Os.setenv("OBS_ANDROID_DATA_PATH", data.getAbsolutePath(), true);
             Os.setenv("OBS_ANDROID_LIBRARIES_PATH", libs, true);
+            Os.setenv("OBS_ANDROID_UI_HANDOFF",
+                getIntent().getBooleanExtra(ModeSwitchActivity.EXTRA_UI_HANDOFF, false) ? "1" : "0", true);
             Os.setenv("QT_QPA_PLATFORM", "android", true);
             Os.setenv("QT_SCALE_FACTOR", String.format(Locale.US, "%.3f", qtScaleFactor), true);
         } catch (Exception e) {
@@ -1254,11 +896,48 @@ public final class QtObsActivity extends QtActivity {
                     "Detené las salidas y esperá las operaciones pendientes antes de cambiar de interfaz.", Toast.LENGTH_LONG).show());
                 return;
             }
-            runOnUiThread(this::completeFlutterStudioSwitch);
+            runOnUiThread(() -> completeProcessSwitch("flutter"));
         }, "obs-ui-switch").start();
     }
 
-    private void completeFlutterStudioSwitch() {
+    void applyGraphicsDriverAndRestart(String driverChoice) {
+        if (!ObsHost.reserveUiSwitch()) {
+            Toast.makeText(this, "Esperá a que terminen las grabaciones o exportaciones antes de cambiar el controlador gráfico.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        new Thread(() -> {
+            boolean ready = false;
+            try { ready = NativeBridge.beginUiSwitch(); }
+            catch (Throwable error) { Log.e("QtObsActivity", "Driver restart preflight failed", error); }
+            if (!ready) {
+                ObsHost.cancelUiSwitch();
+                runOnUiThread(() -> Toast.makeText(this,
+                    "Detené las salidas y esperá las operaciones pendientes antes de cambiar el controlador gráfico.", Toast.LENGTH_LONG).show());
+                return;
+            }
+            String previousChoice = GraphicsDriverSelector.currentChoice(getApplicationContext());
+            String applyError = previousChoice == null ? "No se pudo leer el controlador anterior."
+                : GraphicsDriverSelector.applyChoice(getApplicationContext(), driverChoice);
+            if (applyError == null) {
+                applyError = GraphicsDiagnostics.validateBlocking(getApplicationContext(), driverChoice);
+                if (applyError != null) {
+                    String rollback = GraphicsDriverSelector.applyChoice(getApplicationContext(), previousChoice);
+                    if (rollback != null) applyError += " No se pudo restaurar la selección anterior: " + rollback;
+                }
+            }
+            final String applyFailure = applyError;
+            if (applyFailure != null) {
+                NativeBridge.reopenSession();
+                ObsHost.cancelUiSwitch();
+                Log.e("QtObsActivity", "Graphics driver preflight failed: " + applyFailure);
+                runOnUiThread(() -> Toast.makeText(this, applyFailure, Toast.LENGTH_LONG).show());
+                return;
+            }
+            runOnUiThread(() -> completeProcessSwitch("qt"));
+        }, "obs-driver-restart").start();
+    }
+
+    private void completeProcessSwitch(String targetMode) {
         try {
             LiveGraphicsManager.saveState();
             NativeBridge.quiesceCallbacks();
@@ -1277,10 +956,10 @@ public final class QtObsActivity extends QtActivity {
             ThermalController.stop();
             stopService(new Intent(this, CaptureService.class));
             NativeBridge.prepareUiSwitch();
-            ObsHost.switchUiProcess(this, "flutter");
+            ObsHost.switchUiProcess(this, targetMode);
         } catch (Throwable t) {
-            Log.e("QtObsActivity", "Failed to switch to FlutterStudioActivity", t);
-            Toast.makeText(this, "No se pudo cambiar a Modo Móvil: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            Log.e("QtObsActivity", "Failed to restart into " + targetMode, t);
+            Toast.makeText(this, "No se pudo reiniciar OBS: " + t.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 

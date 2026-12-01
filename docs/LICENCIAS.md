@@ -24,6 +24,7 @@ El APK final deberá ir acompañado de su código fuente correspondiente, parche
 | curl 8.11.1 | Licencia curl |
 | omtplugin, libomtnet y libvmx, cuando se incluye OMT | MIT. Revisiones fijadas en `dependencies-lock.json`, avisos en `android/app/src/main/assets/licenses/omt/` (empaquetados en `assets/licenses/omt/` del APK) |
 | nlohmann/json 3.11.3 | MIT |
+| GeckoView ARM64 148.0.20260309125808 | MPL-2.0 según su POM; revisión Mozilla `15542f265e9eb232f80e52c0966300225d0b1cb7`, SHA-256 del AAR en `dependencies-lock.json`, avisos en `assets/licenses/geckoview/` |
 | androidx.webkit:webkit 1.14.0 | Apache-2.0 (`android/app/build.gradle.kts`) |
 | obs-advanced-masks v1.6.1 | GPL-2.0-or-later (revisión fijada en `dependencies-lock.json`) |
 | obs-stroke-glow-shadow v1.6.1 | GPL-2.0-or-later (revisión fijada en `dependencies-lock.json`) |

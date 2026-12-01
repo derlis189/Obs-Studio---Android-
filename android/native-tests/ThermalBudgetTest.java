@@ -15,7 +15,7 @@ public final class ThermalBudgetTest {
         for (int status = 0; status <= 6; ++status) {
             int preview = ThermalBudget.previewFps(status), browser = ThermalBudget.browserFpsCap(status);
             check(preview <= previousPreview && browser <= previousBrowser, "Hotter must not raise limits");
-            check(preview >= 5 && preview <= 15, "Preview budget bounds");
+            check(preview >= 10 && preview <= 30, "Preview budget bounds");
             for (int requested : new int[]{1, 15, 24, 30, 60}) {
                 int interval = ThermalBudget.captureIntervalMs(requested, browser);
                 check(interval * Math.min(requested, browser) >= 1000, "Capture exceeds requested/capped FPS");
@@ -23,7 +23,7 @@ public final class ThermalBudgetTest {
             previousPreview = preview;
             previousBrowser = browser;
         }
-        check(ThermalBudget.previewFps(0) == 15 && ThermalBudget.previewFps(3) == 10, "Baseline/severe preview");
+        check(ThermalBudget.previewFps(0) == 30 && ThermalBudget.previewFps(3) == 15, "Baseline/severe preview");
         check(ThermalBudget.browserFpsCap(3) == 15, "Severe browser");
         check(ThermalBudget.captureIntervalMs(0, 0) == 1000, "Invalid FPS clamped");
 

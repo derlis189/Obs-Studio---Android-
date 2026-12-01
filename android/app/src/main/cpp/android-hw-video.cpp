@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "android-gpu-sync.h"
 #include "android-hw-video.h"
 #include <obs.h>
 #include <graphics/graphics.h>
@@ -157,6 +158,7 @@ struct HwVideoSource {
     // Frame handoff to OBS graphics thread
     std::mutex frame_mutex;
     AHardwareBuffer *pending_ahb{};
+    AImage *pending_image{};
     int pending_w{0};
     int pending_h{0};
     int pending_rot{0}; // 0, 1 (90), 2 (180), 3 (270)
@@ -176,30 +178,38 @@ struct HwVideoSource {
     uint64_t cached_gen{0};
     std::unordered_map<AHardwareBuffer *, EGLImageKHR> img_cache;
 
-    void set_pending_ahb(AHardwareBuffer *hb, int w, int h, int rot_q, uint64_t gen) {
+    void set_pending_ahb(AHardwareBuffer *hb, AImage *image, int w, int h, int rot_q, uint64_t gen) {
         AHardwareBuffer *old = nullptr;
+        AImage *old_image = nullptr;
         {
             std::lock_guard<std::mutex> lock(frame_mutex);
             old = pending_ahb;
+            old_image = pending_image;
             pending_ahb = hb;
+            pending_image = image;
             pending_w = w;
             pending_h = h;
             pending_rot = rot_q;
             pending_gen = gen;
         }
         if (old) AHardwareBuffer_release(old);
+        if (old_image) AImage_delete(old_image);
         reported_w.store(uint32_t(w), std::memory_order_relaxed);
         reported_h.store(uint32_t(h), std::memory_order_relaxed);
     }
 
     void clear_pending_ahb() {
         AHardwareBuffer *old = nullptr;
+        AImage *old_image = nullptr;
         {
             std::lock_guard<std::mutex> lock(frame_mutex);
             old = pending_ahb;
+            old_image = pending_image;
             pending_ahb = nullptr;
+            pending_image = nullptr;
         }
         if (old) AHardwareBuffer_release(old);
+        if (old_image) AImage_delete(old_image);
     }
 
     void clear_img_cache() {
@@ -532,9 +542,10 @@ void decode_loop(HwVideoSource *self)
                         AHardwareBuffer *hb = nullptr;
                         if (AImage_getHardwareBuffer(img, &hb) == AMEDIA_OK && hb) {
                             AHardwareBuffer_acquire(hb);
-                            self->set_pending_ahb(hb, out_w, out_h, rot_q, session_gen);
+                            self->set_pending_ahb(hb, img, out_w, out_h, rot_q, session_gen);
+                            img = nullptr;
                         }
-                        AImage_delete(img);
+                        if (img) AImage_delete(img);
                     }
                 }
             }
@@ -573,11 +584,14 @@ void hw_video_render(void *data, gs_effect_t *effect)
     auto *self = static_cast<HwVideoSource *>(data);
     if (!self) return;
 
+    // Prevent reader deletion until the acquired image has finished its GPU copy.
+    std::lock_guard<std::mutex> frame_lock(self->frame_mutex);
+    AImage *image = self->pending_image;
+    self->pending_image = nullptr;
     AHardwareBuffer *ahb = nullptr;
     int w = 0, h = 0, rot_q = 0;
     uint64_t gen = 0;
     {
-        std::lock_guard<std::mutex> lock(self->frame_mutex);
         if (self->pending_ahb) {
             ahb = self->pending_ahb;
             w = self->pending_w;
@@ -621,6 +635,7 @@ void hw_video_render(void *data, gs_effect_t *effect)
                 const auto *dst_tex_ptr = self->obs_tex ? static_cast<const GLuint *>(gs_texture_get_obj(self->obs_tex)) : nullptr;
                 if (dst_tex_ptr && *dst_tex_ptr) {
                     if (!self->fbo) { glGenFramebuffers(1, &self->fbo); self->fbo_ready = false; }
+                    const bool init_oes_params = (self->oes_tex == 0);
                     if (!self->oes_tex) glGenTextures(1, &self->oes_tex);
 
                     GLint prev_draw_fbo = 0, prev_read_fbo = 0, prev_prog = 0, prev_vao = 0, prev_active = GL_TEXTURE0, prev_oes = 0;
@@ -640,10 +655,12 @@ void hw_video_render(void *data, gs_effect_t *effect)
                     glActiveTexture(GL_TEXTURE0);
                     glGetIntegerv(GL_TEXTURE_BINDING_EXTERNAL_OES, &prev_oes);
                     glBindTexture(GL_TEXTURE_EXTERNAL_OES, self->oes_tex);
-                    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                    if (init_oes_params) {
+                        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                    }
                     g_hw_oes.target_tex(GL_TEXTURE_EXTERNAL_OES, img);
 
                     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, self->fbo);
@@ -652,6 +669,8 @@ void hw_video_render(void *data, gs_effect_t *effect)
                         self->fbo_ready = (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
                     }
                     if (self->fbo_ready) {
+                        const GLenum color_att = GL_COLOR_ATTACHMENT0;
+                        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &color_att);
                         if (prev_blend) glDisable(GL_BLEND);
                         if (prev_scissor) glDisable(GL_SCISSOR_TEST);
                         if (prev_depth) glDisable(GL_DEPTH_TEST);
@@ -680,8 +699,13 @@ void hw_video_render(void *data, gs_effect_t *effect)
                 }
             }
         }
-        AHardwareBuffer_release(ahb);
     }
+    if (image) {
+        const int fd = android_gpu_release_fence();
+        if (fd >= 0) AImage_deleteAsync(image, fd);
+        else AImage_delete(image);
+    }
+    if (ahb) AHardwareBuffer_release(ahb);
 
     if (!self->obs_tex || self->tex_w == 0 || self->tex_h == 0) return;
     gs_effect_t *eff = effect ? effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);

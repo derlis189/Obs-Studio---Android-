@@ -77,9 +77,9 @@ struct AndroidRgbaFrame::State {
         }
         if (slot.texture && slot.imported_revision == slot.revision) return true;
         release_graphics(slot);
-        slot.texture = gs_texture_create(slot.width, slot.height, GS_RGBA, 1, nullptr, GS_DYNAMIC);
-        if (!slot.texture) return false;
         if (!slot.fallback.empty()) {
+            slot.texture = gs_texture_create(slot.width, slot.height, GS_RGBA, 1, nullptr, GS_DYNAMIC);
+            if (!slot.texture) return false;
             gs_texture_set_image(slot.texture, slot.fallback.data(), slot.width * 4, false);
             ++upload_fallbacks;
         } else {
@@ -90,20 +90,30 @@ struct AndroidRgbaFrame::State {
                 bind_image = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
             }
             if (get_buffer && create_image && destroy_image && bind_image) {
-            slot.display = eglGetCurrentDisplay();
-            const EGLint attrs[]{EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
-            slot.image = create_image(slot.display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, get_buffer(slot.buffer), attrs);
-            if (slot.image != EGL_NO_IMAGE_KHR) {
-            GLint old = 0;
-            glGetIntegerv(GL_TEXTURE_BINDING_2D, &old);
-            auto *texture_id = static_cast<const GLuint *>(gs_texture_get_obj(slot.texture));
-            glBindTexture(GL_TEXTURE_2D, *texture_id);
-            bind_image(GL_TEXTURE_2D, slot.image);
-            glBindTexture(GL_TEXTURE_2D, GLuint(old));
-            ++gpu_imports;
-            }
+                slot.display = eglGetCurrentDisplay();
+                const EGLint attrs[]{EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
+                slot.image = create_image(slot.display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, get_buffer(slot.buffer), attrs);
+                if (slot.image != EGL_NO_IMAGE_KHR) {
+                    /* Use GS_GL_DUMMYTEX so libobs does not allocate a wasted PBO + VkImage
+                     * that glEGLImageTargetTexture2DOES would immediately replace. */
+                    slot.texture = gs_texture_create(slot.width, slot.height, GS_RGBA, 1, nullptr, GS_GL_DUMMYTEX);
+                    if (!slot.texture) {
+                        destroy_image(slot.display, slot.image);
+                        slot.image = EGL_NO_IMAGE_KHR;
+                        return false;
+                    }
+                    GLint old = 0;
+                    glGetIntegerv(GL_TEXTURE_BINDING_2D, &old);
+                    auto *texture_id = static_cast<const GLuint *>(gs_texture_get_obj(slot.texture));
+                    glBindTexture(GL_TEXTURE_2D, *texture_id);
+                    bind_image(GL_TEXTURE_2D, slot.image);
+                    glBindTexture(GL_TEXTURE_2D, GLuint(old));
+                    ++gpu_imports;
+                }
             }
             if (slot.image == EGL_NO_IMAGE_KHR) {
+                slot.texture = gs_texture_create(slot.width, slot.height, GS_RGBA, 1, nullptr, GS_DYNAMIC);
+                if (!slot.texture) return false;
                 void *pixels = nullptr;
                 if (AHardwareBuffer_lock(slot.buffer, AHARDWAREBUFFER_USAGE_CPU_READ_RARELY, -1, nullptr, &pixels) != 0) return false;
                 gs_texture_set_image(slot.texture, static_cast<const uint8_t *>(pixels), slot.desc.stride * 4, false);
@@ -191,8 +201,13 @@ void AndroidRgbaFrame::render()
     std::lock_guard<std::mutex> lock(s.mutex);
     for (auto &slot : s.slots) {
         if (!slot.in_flight || !slot.fence) continue;
-        const GLenum wait = glClientWaitSync(slot.fence, 0, 0);
-        if (wait == GL_ALREADY_SIGNALED || wait == GL_CONDITION_SATISFIED) {
+        const GLenum wait = glClientWaitSync(slot.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0);
+        if (wait == GL_WAIT_FAILED) {
+            // Complete prior reads before recycling a slot whose fence cannot be queried.
+            glFinish();
+            blog(LOG_WARNING, "[android-rgba] Fence wait failed; recovered slot synchronously");
+        }
+        if (wait == GL_ALREADY_SIGNALED || wait == GL_CONDITION_SATISFIED || wait == GL_WAIT_FAILED) {
             glDeleteSync(slot.fence); slot.fence = nullptr; slot.in_flight = false;
         }
     }
@@ -225,7 +240,9 @@ void AndroidRgbaFrame::render()
     if (slot.fence) glDeleteSync(slot.fence);
     slot.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     slot.in_flight = true;
-    glFlush();
+    /* Do not call glFlush() mid-scene: on ANGLE Vulkan it splits the active
+     * render pass and forces an extra vkQueueSubmit + GMEM store/load per source.
+     * OBS's end-of-frame gs_flush()/eglSwapBuffers submits the fence cleanly. */
 }
 
 uint32_t AndroidRgbaFrame::width() const { return state->width.load(); }

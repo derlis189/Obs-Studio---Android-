@@ -20,6 +20,11 @@ if ($LASTEXITCODE -or -not ($taskBadging -match "package: name='org.obsandroid.p
 if ($LASTEXITCODE) { throw 'Could not install isolated regression app.' }
 $taskClear = & $taskAdb -s $Serial shell pm clear org.obsandroid.port.egmtest
 if ($LASTEXITCODE -or $taskClear -notmatch 'Success') { throw 'Could not reset isolated EGM test data.' }
+# pm clear resets runtime grants; grant only the isolated package afterward.
+& $taskAdb -s $Serial shell pm grant org.obsandroid.port.egmtest android.permission.CAMERA
+if ($LASTEXITCODE) { throw 'Could not grant camera permission to the isolated regression app.' }
+& $taskAdb -s $Serial shell pm grant org.obsandroid.port.egmtest android.permission.WRITE_SECURE_SETTINGS
+if ($LASTEXITCODE) { throw 'Could not grant temporary settings permission to the isolated regression app.' }
 $taskRunId = [guid]::NewGuid().ToString('N')
 & $taskAdb -s $Serial shell am start -S -W -f 0x10008000 -n org.obsandroid.port.egmtest/org.obsandroid.port.EgmRegressionActivity --es run_id $taskRunId
 if ($LASTEXITCODE) { throw 'Could not launch regression activity.' }
@@ -32,6 +37,10 @@ do {
     if ($taskReport -and $taskReport.PSObject.Properties['run_id'] -and $taskReport.run_id -eq $taskRunId) {
         $taskRaw | Set-Content -LiteralPath (Join-Path $taskResults 'device-regression.json') -Encoding utf8
         if (-not $taskReport.pass) { throw "EGM regression failed: $taskRaw" }
+        & python (Join-Path $PSScriptRoot 'verify-egm-recordings.py') --adb $taskAdb --serial $Serial --report (Join-Path $taskResults 'device-regression.json')
+        if ($LASTEXITCODE) { throw 'MP4 stop/restart validation failed.' }
+        & $taskAdb -s $Serial shell pm revoke org.obsandroid.port.egmtest android.permission.CAMERA
+        & $taskAdb -s $Serial shell pm revoke org.obsandroid.port.egmtest android.permission.WRITE_SECURE_SETTINGS
         Write-Host "EGM_DEVICE_PASS: $taskRaw"
         return
     }

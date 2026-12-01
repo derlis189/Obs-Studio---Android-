@@ -20,6 +20,7 @@ public final class ModeSwitchActivity extends Activity {
     static final String EXTRA_TARGET = "target_mode";
     static final String EXTRA_OLD_PID = "old_pid";
     static final String EXTRA_READY = "shutdown_ready";
+    static final String EXTRA_UI_HANDOFF = "ui_handoff";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -64,6 +65,7 @@ public final class ModeSwitchActivity extends Activity {
             }
             Class<?> cls = "qt".equals(target) ? QtObsActivity.class : FlutterStudioActivity.class;
             Intent launch = new Intent(this, cls);
+            launch.putExtra(EXTRA_UI_HANDOFF, true);
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             startActivity(launch);
             finish();

@@ -1,0 +1,9 @@
+Mozilla GeckoView ARM64 148.0.20260309125808
+Coordinate: org.mozilla.geckoview:geckoview-arm64-v8a:148.0.20260309125808
+Copyright Mozilla and contributors. License: Mozilla Public License 2.0.
+https://www.mozilla.org/MPL/2.0/
+Source corresponding to the distributed AAR (SCM revision in the upstream POM):
+https://hg.mozilla.org/releases/mozilla-release/rev/15542f265e9eb232f80e52c0966300225d0b1cb7
+Repository: https://maven.mozilla.org/maven2/org/mozilla/geckoview/
+Gecko third-party notices are also available in the engine's about:license page.
+The pinned AAR checksum is recorded in dependencies-lock.json.

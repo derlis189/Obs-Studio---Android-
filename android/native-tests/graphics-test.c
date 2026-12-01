@@ -53,7 +53,15 @@ int main(int argc, char **argv)
     int result = obs_reset_video(&info);
     printf("VIDEO_RESET_RESULT=%d\n", result);
     REQUIRE(result == OBS_VIDEO_SUCCESS);
-    REQUIRE(obs_load_core_modules());
+    for (int i = 0; i < 2; ++i) {
+        const char *name = i == 0 ? "image-source" : "obs-transitions";
+        char module_path[1024], data_path[1024];
+        snprintf(module_path, sizeof(module_path), "%s/lib%s.so", argv[3], name);
+        snprintf(data_path, sizeof(data_path), "%s/obs-modules/core/%s", argv[1], name);
+        obs_module_t *plugin = NULL;
+        REQUIRE(obs_open_module(&plugin, module_path, data_path) == MODULE_SUCCESS && obs_init_module(plugin));
+    }
+    obs_post_load_modules();
     obs_data_t *private_data = obs_get_private_data();
     obs_data_set_bool(private_data, "AbsoluteCoordinates", true);
     obs_data_release(private_data);
@@ -67,6 +75,24 @@ int main(int argc, char **argv)
     struct vec2 position;
     vec2_set(&position, 160.0f, 90.0f);
     obs_sceneitem_set_pos(inset, &position);
+    obs_enter_graphics();
+    gs_texture_t *mapped_bgra = gs_texture_create(2, 2, GS_BGRA, 1, NULL, GS_DYNAMIC);
+    gs_stagesurf_t *mapped_stage = gs_stagesurface_create(2, 2, GS_BGRA);
+    uint8_t *mapped_pixels = NULL; uint32_t mapped_stride = 0;
+    REQUIRE(mapped_bgra && mapped_stage && gs_texture_map(mapped_bgra, &mapped_pixels, &mapped_stride));
+    for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+        uint8_t *pixel = mapped_pixels + y * mapped_stride + x * 4;
+        pixel[0] = 0; pixel[1] = 0; pixel[2] = 255; pixel[3] = 255;
+    }
+    gs_texture_unmap(mapped_bgra);
+    gs_stage_texture(mapped_stage, mapped_bgra);
+    REQUIRE(gs_stagesurface_map(mapped_stage, &mapped_pixels, &mapped_stride));
+    REQUIRE(mapped_pixels[0] == 0 && mapped_pixels[1] == 0 && mapped_pixels[2] == 255 && mapped_pixels[3] == 255);
+    gs_stagesurface_unmap(mapped_stage);
+    gs_stagesurface_destroy(mapped_stage); gs_texture_destroy(mapped_bgra);
+    obs_leave_graphics();
+    puts("BGRA_DYNAMIC_UPLOAD_PASS map=read-write channels=verified");
+
     obs_data_t *image_settings = obs_data_create();
     char image_path[1024];
     snprintf(image_path, sizeof(image_path), "%s/android-test.png", argv[2]);
@@ -108,6 +134,11 @@ int main(int argc, char **argv)
     printf("GPU_FRAMES=%d CORRECT_COMPOSITE=%d\n", atomic_load(&frames), atomic_load(&correct));
     REQUIRE(atomic_load(&frames) > 0 && atomic_load(&correct));
     obs_set_output_source(0, NULL);
+    obs_transition_set(fade, NULL);
+    obs_source_remove(fade);
+    obs_source_remove(obs_scene_get_source(scene));
+    obs_source_remove(obs_scene_get_source(green_scene));
+    obs_source_remove(red); obs_source_remove(blue); obs_source_remove(green); obs_source_remove(image_source);
     obs_source_release(fade);
     obs_source_release(red);
     obs_source_release(blue);
@@ -115,6 +146,7 @@ int main(int argc, char **argv)
     obs_source_release(image_source);
     obs_scene_release(green_scene);
     obs_scene_release(scene);
+    while (obs_wait_for_destroy_queue()) {}
     obs_shutdown();
     puts("GRAPHICS_TEST_PASS real_obs_scene=2_sources EGL=android GLES=3.2 pixels=verified");
     return 0;

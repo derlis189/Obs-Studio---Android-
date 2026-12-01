@@ -24,11 +24,8 @@ public final class CaptureService extends Service {
         SCREEN_AUDIO = "org.obsandroid.port.SCREEN_AUDIO", STREAM_KEEPALIVE = "org.obsandroid.port.STREAM_KEEPALIVE",
         SESSION_KEEPALIVE = "org.obsandroid.port.SESSION_KEEPALIVE";
     static volatile boolean cameraActive, microphoneActive, screenActive, uvcActive, qtBroadcastActive, sessionBgActive;
-    static volatile boolean streamRequested;
     private static volatile boolean nativeShutdownRequested;
-    static volatile String streamError = "";
     private static volatile CaptureService instance;
-    static final String STREAM_START = "org.obsandroid.port.STREAM_START", STREAM_STOP = "org.obsandroid.port.STREAM_STOP";
     private CameraController camera;
     private final java.util.Map<String, AudioCaptureController> microphones = new java.util.LinkedHashMap<>();
     private ScreenController screen;
@@ -129,23 +126,7 @@ public final class CaptureService extends Service {
     private static void stopUvcAsync(UsbUvcController u) {
         if (u != null) STOP_EXECUTOR.execute(() -> { try { u.stop(); } catch (Throwable ignored) {} });
     }
-    private final Runnable streamMonitor = new Runnable() {
-        @Override public void run() {
-            if (!streamRequested) return;
-            EngineRuntime.EXECUTOR.execute(() -> {
-                try {
-                    org.json.JSONObject output = new org.json.JSONObject(NativeBridge.state()).getJSONObject("stream");
-                    if (output.optBoolean("finished")) main.post(() -> {
-                        streamError = "Transmisión detenida (" + output.optInt("stop_code") + "): " + output.optString("error");
-                        streamRequested = false;
-                        EngineRuntime.EXECUTOR.execute(() -> NativeBridge.stopStream()); foreground();
-                    });
-                } catch (Exception error) { Log.e("ObsCaptureService", "Output state", error); }
-            });
-            main.postDelayed(this, 1500);
-        }
-    };
-    static boolean isCapturing() { return cameraActive || microphoneActive || screenActive || uvcActive || streamRequested || qtBroadcastActive || sessionBgActive; }
+    static boolean isCapturing() { return cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive || sessionBgActive; }
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
@@ -219,7 +200,7 @@ public final class CaptureService extends Service {
         int types = (cameraActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0) |
             (microphoneActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0) |
             (screenActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0) |
-            ((streamRequested || uvcActive || qtBroadcastActive || sessionBgActive) ? specialFlag : 0);
+            ((uvcActive || qtBroadcastActive || sessionBgActive) ? specialFlag : 0);
         boolean anyWork = isCapturing();
         if (!anyWork) {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
@@ -229,7 +210,7 @@ public final class CaptureService extends Service {
         }
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, LauncherActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, CaptureService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        String statusText = (streamRequested || qtBroadcastActive)
+        String statusText = (qtBroadcastActive)
             ? "Transmisión / grabación OBS activa"
             : (cameraActive || microphoneActive || screenActive || uvcActive)
                 ? "Captura activa · cámara, micrófono, USB o pantalla"
@@ -241,7 +222,7 @@ public final class CaptureService extends Service {
             .setContentText(statusText)
             .setOngoing(true)
             .setContentIntent(open);
-        if (cameraActive || microphoneActive || screenActive || uvcActive || streamRequested) {
+        if (cameraActive || microphoneActive || screenActive || uvcActive) {
             nb.addAction(android.R.drawable.ic_media_pause, "Detener captura", stop);
         }
         Notification notification = nb.build();
@@ -265,7 +246,7 @@ public final class CaptureService extends Service {
                 return;
             }
         }
-        if (wakeLock != null && (cameraActive || microphoneActive || screenActive || uvcActive || streamRequested || qtBroadcastActive)) {
+        if (wakeLock != null && (cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive)) {
             try { if (!wakeLock.isHeld()) wakeLock.acquire(); } catch (Throwable ignored) {}
         } else if (wakeLock != null && wakeLock.isHeld()) {
             try { wakeLock.release(); } catch (Throwable ignored) {}
@@ -326,23 +307,7 @@ public final class CaptureService extends Service {
                 foreground();
                 return START_NOT_STICKY;
             }
-            if (STREAM_START.equals(action)) {
-                if (streamRequested) return START_NOT_STICKY;
-                streamRequested = true; streamError = ""; foreground();
-                main.removeCallbacks(streamMonitor); main.postDelayed(streamMonitor, 1500);
-                String settings = intent.getStringExtra("settings");
-                EngineRuntime.EXECUTOR.execute(() -> {
-                    String error;
-                    try { error = NativeBridge.startStream(settings); } catch (Exception failure) { error = failure.toString(); }
-                    if (!error.isEmpty()) {
-                        streamError = error;
-                        main.post(() -> { streamRequested = false; foreground(); });
-                    }
-                });
-            } else if (STREAM_STOP.equals(action)) {
-                streamRequested = false;
-                EngineRuntime.EXECUTOR.execute(() -> NativeBridge.stopStream()); foreground();
-            } else if (CAMERA_CONFIG.equals(action)) {
+            if (CAMERA_CONFIG.equals(action)) {
                 boolean enabled = intent.getBooleanExtra("enabled", true);
                 String devId = intent.getStringExtra("deviceId");
                 if (devId == null || devId.isEmpty()) devId = "default";
@@ -517,7 +482,7 @@ public final class CaptureService extends Service {
     @Override public void onTimeout(int startId) {
         Log.w("ObsCaptureService", "Foreground service timeout (startId=" + startId + "), stopping service cleanly");
         sessionBgActive = false;
-        if (!cameraActive && !microphoneActive && !screenActive && !uvcActive && !streamRequested && !qtBroadcastActive) {
+        if (!cameraActive && !microphoneActive && !screenActive && !uvcActive && !qtBroadcastActive) {
             stopSelf(startId);
         } else {
             foreground();
@@ -542,7 +507,7 @@ public final class CaptureService extends Service {
         if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) != 0) {
             sessionBgActive = false;
         }
-        if (!cameraActive && !microphoneActive && !screenActive && !uvcActive && !streamRequested && !qtBroadcastActive && !sessionBgActive) {
+        if (!cameraActive && !microphoneActive && !screenActive && !uvcActive && !qtBroadcastActive && !sessionBgActive) {
             stopSelf(startId);
         } else {
             foreground();
@@ -550,10 +515,8 @@ public final class CaptureService extends Service {
     }
     @Override public void onDestroy() {
         cameraActive = microphoneActive = screenActive = uvcActive = false;
-        streamRequested = false;
         qtBroadcastActive = false;
         sessionBgActive = false;
-        main.removeCallbacks(streamMonitor);
         try {
             AudioManager am = getSystemService(AudioManager.class);
             if (am != null && audioHotplugCb != null) {
@@ -568,7 +531,7 @@ public final class CaptureService extends Service {
         stopUvcAsync(oldUvc);
         try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-        // NEVER call EngineRuntime.releaseIfIdle() / obs_shutdown() here: Qt OBS owns libobs lifecycle!
+        // The Qt and Flutter controllers own libobs lifecycle; capture service never shuts it down.
         if (instance == this) instance = null;
         super.onDestroy();
     }

@@ -18,7 +18,12 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -37,6 +42,7 @@ public final class VtsApiServer {
     private static Thread sAcceptThread;
     private static ExecutorService sWorkers;
     private static volatile boolean sRunning = false;
+    private static final Set<Socket> sClients = ConcurrentHashMap.newKeySet();
     private static final Set<String> sValidTokens = ConcurrentHashMap.newKeySet();
 
     private static final String[][] HOTKEYS = {
@@ -52,24 +58,31 @@ public final class VtsApiServer {
         {"reset", "Pose neutral"}
     };
 
-    public static synchronized void ensureStarted() {
-        if (sRunning) return;
+    public static void ensureStarted() { ensureStarted(DEFAULT_PORT); }
+
+    static synchronized int ensureStarted(int port) {
+        if (sRunning) return sServer.getLocalPort();
         try {
-            ServerSocket srv = new ServerSocket(DEFAULT_PORT, 8, InetAddress.getByName("127.0.0.1"));
+            ServerSocket srv = new ServerSocket();
+            srv.setReuseAddress(true);
+            try { srv.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 8); }
+            catch (IOException error) { srv.close(); throw error; }
             sServer = srv;
             sRunning = true;
-            ExecutorService pool = Executors.newCachedThreadPool(r -> {
+            ExecutorService pool = new ThreadPoolExecutor(0, 4, 30L, TimeUnit.SECONDS, new SynchronousQueue<>(), r -> {
                 Thread t = new Thread(r, "OBS-VtsApiClient");
                 t.setDaemon(true);
                 return t;
             });
             sWorkers = pool;
             sAcceptThread = new Thread(() -> {
-                Log.i(TAG, "VTube Studio compatible WebSocket API listening on ws://127.0.0.1:" + DEFAULT_PORT);
+                Log.i(TAG, "VTube Studio compatible WebSocket API listening on ws://127.0.0.1:" + srv.getLocalPort());
                 while (sRunning && !srv.isClosed()) {
                     try {
                         Socket client = srv.accept();
-                        pool.execute(() -> handleClient(client));
+                        sClients.add(client);
+                        try { pool.execute(() -> handleClient(client)); }
+                        catch (RejectedExecutionException full) { sClients.remove(client); client.close(); }
                     } catch (IOException e) {
                         if (sRunning && !srv.isClosed()) Log.w(TAG, "Accept error: " + e.getMessage());
                     }
@@ -81,6 +94,7 @@ public final class VtsApiServer {
             Log.w(TAG, "VTS API server could not bind port " + DEFAULT_PORT + ": " + e.getMessage());
             sRunning = false;
         }
+        return sRunning ? sServer.getLocalPort() : -1;
     }
 
     public static synchronized void stop() {
@@ -93,6 +107,8 @@ public final class VtsApiServer {
             sWorkers.shutdownNow();
             sWorkers = null;
         }
+        for (Socket client : sClients) { try { client.close(); } catch (IOException ignored) {} }
+        sClients.clear();
         sValidTokens.clear();
     }
 
@@ -120,11 +136,18 @@ public final class VtsApiServer {
             }
             String req = new String(hdr.toByteArray(), StandardCharsets.UTF_8);
             String wsKey = null;
+            boolean hasOrigin = false;
             for (String line : req.split("\r\n")) {
                 int idx = line.indexOf(':');
+                if (idx > 0 && "origin".equalsIgnoreCase(line.substring(0, idx).trim())) hasOrigin = true;
                 if (idx > 0 && "sec-websocket-key".equalsIgnoreCase(line.substring(0, idx).trim())) {
                     wsKey = line.substring(idx + 1).trim();
                 }
+            }
+            // Native plugins omit Origin. Web pages (including null/file origins) cannot opt out.
+            if (hasOrigin) {
+                out.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                out.flush(); return;
             }
             if (wsKey == null || wsKey.isEmpty()) {
                 out.write("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.UTF_8));
@@ -142,6 +165,7 @@ public final class VtsApiServer {
             out.flush();
 
             boolean authed = false;
+            boolean tokenRequested = false;
             // 2. WebSocket frame loop
             while (sRunning && !s.isClosed()) {
                 int b0 = in.read();
@@ -163,7 +187,7 @@ public final class VtsApiServer {
                         payloadLen = (payloadLen << 8) | (x & 0xFF);
                     }
                 }
-                if (payloadLen < 0 || payloadLen > 262144) break;
+                if (!masked || (b0 & 0x80) == 0 || (b0 & 0x70) != 0 || payloadLen < 0 || payloadLen > 262144) break;
                 byte[] mask = new byte[4];
                 if (masked) {
                     if (readFully(in, mask, 4) < 4) break;
@@ -200,9 +224,23 @@ public final class VtsApiServer {
                         respData.put("vTubeStudioVersion", "1.30.0-obs-android");
                         respData.put("currentSessionAuthenticated", authed);
                     } else if ("AuthenticationTokenRequest".equals(type)) {
-                        String tok = randomToken();
-                        sValidTokens.add(tok);
-                        respData.put("authenticationToken", tok);
+                        String plugin = data.optString("pluginName", "");
+                        String developer = data.optString("pluginDeveloper", "");
+                        boolean approved = !tokenRequested && !plugin.isEmpty() && plugin.length() <= 128
+                            && developer.length() <= 128 && sValidTokens.size() < 32 && approvePlugin(plugin, developer);
+                        tokenRequested = true;
+                        if (!approved || !sRunning || s.isClosed()) {
+                            respType = "APIError";
+                            respData.put("errorID", 50);
+                            respData.put("message", "Autorización denegada o límite de plugins alcanzado");
+                        } else {
+                            synchronized (sValidTokens) {
+                                if (sValidTokens.size() >= 32) throw new IOException("Plugin token limit reached");
+                                String tok = randomToken();
+                                sValidTokens.add(tok);
+                                respData.put("authenticationToken", tok);
+                            }
+                        }
                     } else if ("AuthenticationRequest".equals(type)) {
                         String tok = data.optString("authenticationToken", "");
                         authed = !tok.isEmpty() && sValidTokens.contains(tok);
@@ -275,6 +313,30 @@ public final class VtsApiServer {
                 } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
+        finally { sClients.remove(sock); }
+    }
+
+    private static boolean approvePlugin(String plugin, String developer) throws InterruptedException {
+        android.app.Activity activity = ObsHost.getActiveActivity();
+        if (activity == null || activity.isFinishing()) return false;
+        CountDownLatch done = new CountDownLatch(1);
+        AtomicBoolean approved = new AtomicBoolean(false);
+        AtomicBoolean expired = new AtomicBoolean(false);
+        activity.runOnUiThread(() -> {
+            if (activity.isFinishing() || !sRunning || expired.get()) { done.countDown(); return; }
+            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(activity)
+                .setTitle("Autorizar plugin VTuber")
+                .setMessage(plugin + " (" + developer + ") solicita controlar el avatar y el seguimiento.")
+                .setPositiveButton("Permitir", (d, which) -> { if (!expired.get()) approved.set(true); done.countDown(); })
+                .setNegativeButton("Denegar", (d, which) -> done.countDown())
+                .setOnCancelListener(d -> done.countDown()).create();
+            dialog.show();
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                expired.set(true); if (dialog.isShowing()) dialog.dismiss(); done.countDown();
+            }, 30000);
+        });
+        if (!done.await(30, TimeUnit.SECONDS)) expired.set(true);
+        return !expired.get() && approved.get();
     }
 
     private static int readFully(InputStream in, byte[] buf, int len) throws IOException {

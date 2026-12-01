@@ -1,0 +1,34 @@
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -1176,10 +1176,8 @@
+ 	if (App()) {
+ 		if (config_t *ac = App()->GetAppConfig())
+ 			config_save_safe(ac, "tmp", nullptr);
+-		if (config_t *uc = App()->GetUserConfig()) {
+-			config_set_bool(uc, "General", "FirstRun", false);
++		if (config_t *uc = App()->GetUserConfig())
+ 			config_save_safe(uc, "tmp", nullptr);
+-		}
+ 	}
+ }
+ 
+diff --git a/frontend/widgets/OBSBasic.cpp b/frontend/widgets/OBSBasic.cpp
+--- a/frontend/widgets/OBSBasic.cpp
++++ b/frontend/widgets/OBSBasic.cpp
+@@ -1232,7 +1232,14 @@
+ 		config_save_safe(App()->GetUserConfig(), "tmp", nullptr);
+ 	}
+ 
+-	if (!first_run && !has_last_version && !Active()) {
++	bool showFirstRunWizard = !first_run && !has_last_version && !Active();
++#ifdef __ANDROID__
++	if (showFirstRunWizard && qEnvironmentVariableIntValue("OBS_ANDROID_UI_HANDOFF") == 1) {
++		blog(LOG_INFO, "Android UI handoff: skipping automatic setup wizard");
++		showFirstRunWizard = false;
++	}
++#endif
++	if (showFirstRunWizard) {
+ 		QMetaObject::invokeMethod(this, &OBSBasic::on_autoConfigure_triggered, Qt::QueuedConnection);
+ 	}
+ 

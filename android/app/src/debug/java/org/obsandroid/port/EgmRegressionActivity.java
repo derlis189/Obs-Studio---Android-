@@ -19,15 +19,44 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Debug-only isolated libobs regression. Never registers camera/microphone hosts. */
 public final class EgmRegressionActivity extends Activity {
     private static native String runProbe(String files, String data, String libs, Surface surface);
+    private static EgmRegressionActivity regressionActivity;
     private final AtomicBoolean completed = new AtomicBoolean();
     private static final AtomicInteger recordingFinishedCallbacks = new AtomicInteger();
+    private static final AtomicInteger blueFrames = new AtomicInteger();
+    static int bluePreviewFrames() { return blueFrames.get(); }
+
+    private static final AtomicBoolean broadcastKeepalive = new AtomicBoolean();
+    private static final AtomicBoolean invalidRecordingCallback = new AtomicBoolean();
+    public static String getVideoCodecConfigJson(String request) { return CodecSelector.videoConfig(request); }
+    public static void setBroadcastKeepalive(boolean active) { broadcastKeepalive.set(active); }
+    public static boolean isBroadcastKeepaliveActive() { return broadcastKeepalive.get(); }
 
     public static void onRecordingFinished(String path) {
-        if (path != null && !path.isEmpty()) recordingFinishedCallbacks.incrementAndGet();
+        if (path != null && !path.isEmpty()) {
+            recordingFinishedCallbacks.incrementAndGet();
+            if (new File(path).getName().startsWith("OBS_")) {
+                android.media.MediaExtractor extractor = new android.media.MediaExtractor();
+                try {
+                    extractor.setDataSource(path);
+                    if (extractor.getTrackCount() != 3) invalidRecordingCallback.set(true);
+                } catch (Exception error) { invalidRecordingCallback.set(true); }
+                finally { extractor.release(); }
+            }
+        }
+    }
+
+    public static boolean diagnosticRejectsActiveOutputs() throws InterruptedException {
+        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        AtomicBoolean rejected = new AtomicBoolean();
+        GraphicsDiagnostics.run(regressionActivity, result -> {
+            rejected.set("outputsActive".equals(result.optString("failedStage"))); done.countDown();
+        });
+        return done.await(2, java.util.concurrent.TimeUnit.SECONDS) && rejected.get();
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        regressionActivity = this;
         recordingFinishedCallbacks.set(0);
         NativeBridge.registerActivityHost(EgmRegressionActivity.class);
         final String runId = getIntent().getStringExtra("run_id");
@@ -48,7 +77,14 @@ public final class EgmRegressionActivity extends Activity {
             consumer.start();
             ImageReader reader = ImageReader.newInstance(320, 240, PixelFormat.RGBA_8888, 3);
             reader.setOnImageAvailableListener(r -> {
-                try (Image frame = r.acquireLatestImage()) {} catch (Throwable ignored) {}
+                try (Image frame = r.acquireLatestImage()) {
+                    if (frame == null) return;
+                    Image.Plane plane = frame.getPlanes()[0];
+                    java.nio.ByteBuffer pixels = plane.getBuffer();
+                    int offset = frame.getHeight() / 2 * plane.getRowStride() + frame.getWidth() / 2 * plane.getPixelStride();
+                    if ((pixels.get(offset) & 255) < 50 && (pixels.get(offset + 1) & 255) < 50 && (pixels.get(offset + 2) & 255) > 180)
+                        blueFrames.incrementAndGet();
+                } catch (Throwable ignored) {}
             }, new Handler(consumer.getLooper()));
             String report;
             try {
@@ -72,6 +108,12 @@ public final class EgmRegressionActivity extends Activity {
                 report = runProbe(isolated.getAbsolutePath(), new File(getFilesDir(), "obs-data").getAbsolutePath(),
                     getApplicationInfo().nativeLibraryDir, reader.getSurface());
                 org.json.JSONObject result = new org.json.JSONObject(report);
+                if (result.optBoolean("pass")) GpuCaptureRegression.run(this, isolated.getAbsolutePath(),
+                    new File(getFilesDir(), "obs-data").getAbsolutePath(), reader.getSurface(), result);
+                GraphicsFeatureRegression.run(this, result);
+                VtsApiRegression.run(result);
+                if (invalidRecordingCallback.get()) result.put("pass", false).put("error", "recording callback ran before MP4 tracks were readable");
+                result.put("mp4_tracks_readable_in_finished_callback", !invalidRecordingCallback.get());
                 boolean handoffTestRan = result.optBoolean("mode_switch_waits_for_recording_finished_callback", false);
                 boolean callbackReachedJava = recordingFinishedCallbacks.get() > 0;
                 result.put("java_recording_finished_callback", callbackReachedJava);

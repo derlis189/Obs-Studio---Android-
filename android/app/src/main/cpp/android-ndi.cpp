@@ -12,6 +12,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -163,6 +164,7 @@ void *g_finder = nullptr;
 bool g_registered = false;
 bool g_output_registered = false;
 struct NdiOutputInstance {
+    obs_output_t *output{};
     std::mutex sender_mutex;
     void *sender{};
     void (*send_destroy)(void *){};
@@ -175,7 +177,8 @@ struct NdiOutputInstance {
 };
 std::mutex g_ndi_output_mutex;
 obs_output_t *g_ndi_tool_output{};
-std::vector<struct NdiSourceInstance *> g_active_ndi_instances;
+std::recursive_mutex g_ndi_lifecycle_mutex;
+std::vector<std::shared_ptr<struct NdiSourceInstance>> g_active_ndi_instances;
 
 JavaVM *g_ndi_jvm = nullptr;
 jclass g_ndi_host_class = nullptr;
@@ -613,10 +616,11 @@ obs_properties_t *ndi_get_properties(void *)
 
 void ndi_update(void *data, obs_data_t *settings)
 {
-    auto *inst = static_cast<NdiSourceInstance *>(data);
+    auto inst = *static_cast<std::shared_ptr<NdiSourceInstance> *>(data);
+    std::lock_guard<std::recursive_mutex> lifecycle(g_ndi_lifecycle_mutex);
     if (!inst) return;
     // Always stop running worker BEFORE mutating strings/config read by worker_loop
-    stop_worker(inst);
+    stop_worker(inst.get());
 
     const char *name = obs_data_get_string(settings, "ndi_source_name");
     inst->source_name = name ? name : "";
@@ -628,33 +632,36 @@ void ndi_update(void *data, obs_data_t *settings)
     auto it = mdns.find(inst->source_name);
     inst->url_address = (it != mdns.end()) ? it->second : "";
 
-    start_worker(inst);
+    start_worker(inst.get());
 }
 
 void *ndi_create(obs_data_t *settings, obs_source_t *source)
 {
-    auto *inst = new NdiSourceInstance{};
+    std::lock_guard<std::recursive_mutex> lifecycle(g_ndi_lifecycle_mutex);
+    auto inst = std::make_shared<NdiSourceInstance>();
     inst->source = source;
     {
         std::lock_guard<std::mutex> lock(g_ndi_mutex);
         g_active_ndi_instances.push_back(inst);
     }
     obs_source_set_async_unbuffered(source, true);
-    ndi_update(inst, settings);
-    return inst;
+    auto *holder = new std::shared_ptr<NdiSourceInstance>(inst);
+    ndi_update(holder, settings);
+    return holder;
 }
 
 void ndi_destroy(void *data)
 {
-    auto *inst = static_cast<NdiSourceInstance *>(data);
+    auto inst = *static_cast<std::shared_ptr<NdiSourceInstance> *>(data);
+    std::lock_guard<std::recursive_mutex> lifecycle(g_ndi_lifecycle_mutex);
     if (!inst) return;
     {
         std::lock_guard<std::mutex> lock(g_ndi_mutex);
         auto it = std::find(g_active_ndi_instances.begin(), g_active_ndi_instances.end(), inst);
         if (it != g_active_ndi_instances.end()) g_active_ndi_instances.erase(it);
     }
-    stop_worker(inst);
-    delete inst;
+    stop_worker(inst.get());
+    delete static_cast<std::shared_ptr<NdiSourceInstance> *>(data);
 }
 } // namespace
 
@@ -663,6 +670,7 @@ const char *ndi_output_name(void *) { return "Salida NDI™"; }
 void *ndi_output_create(obs_data_t *settings, obs_output_t *output)
 {
     auto *inst = new NdiOutputInstance{};
+    inst->output = output;
     const char *name = obs_data_get_string(settings, "ndi_name");
     inst->name = name && *name ? name : "OBS Android";
     obs_video_info vi{};
@@ -709,7 +717,11 @@ bool ndi_output_start(void *data)
     inst->send_audio_v2 = audio_fn;
     NDIlib_send_create_t cfg{inst->name.c_str(), nullptr, false, false};
     inst->sender = create_fn(&cfg);
-    return inst->sender != nullptr;
+    if (!inst->sender) return false;
+    if (!obs_output_begin_data_capture(inst->output, 0)) {
+        inst->send_destroy(inst->sender); inst->sender = nullptr; return false;
+    }
+    return true;
 }
 void ndi_output_stop(void *data, uint64_t)
 {
@@ -718,6 +730,7 @@ void ndi_output_stop(void *data, uint64_t)
     std::lock_guard<std::mutex> slock(inst->sender_mutex);
     if (inst->sender && inst->send_destroy) inst->send_destroy(inst->sender);
     inst->sender = nullptr;
+    obs_output_end_data_capture(inst->output);
 }
 void ndi_output_video(void *data, video_data *frame)
 {
@@ -729,7 +742,7 @@ void ndi_output_video(void *data, video_data *frame)
     v.FourCC = MakeFourCC('R','G','B','A'); v.frame_rate_N = inst->fps_n; v.frame_rate_D = inst->fps_d;
     v.picture_aspect_ratio = float(inst->width) / float(inst->height); v.frame_format_type = 1;
     v.timecode = int64_t(frame->timestamp / 100); v.p_data = frame->data[0];
-    v.line_stride_in_bytes = int32_t(inst->width * 4);
+    v.line_stride_in_bytes = int32_t(frame->linesize[0]);
     inst->send_video_v2(inst->sender, &v);
 }
 void ndi_output_audio(void *data, audio_data *frames)
@@ -761,6 +774,7 @@ void register_ndi_output()
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_ndi_output_start(const char *name)
 {
+    std::lock_guard<std::recursive_mutex> lifecycle(g_ndi_lifecycle_mutex);
     obs_android_ndi_output_stop();
     std::lock_guard<std::mutex> lock(g_ndi_output_mutex);
     if (!obs_initialized()) return false;
@@ -774,9 +788,11 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_ndi_output_st
 }
 extern "C" __attribute__((visibility("default"))) void obs_android_ndi_output_stop()
 {
+    std::lock_guard<std::recursive_mutex> lifecycle(g_ndi_lifecycle_mutex);
     std::lock_guard<std::mutex> lock(g_ndi_output_mutex);
     if (g_ndi_tool_output) {
         if (obs_output_active(g_ndi_tool_output)) obs_output_stop(g_ndi_tool_output);
+        while (obs_output_active(g_ndi_tool_output)) os_sleep_ms(5);
         obs_output_release(g_ndi_tool_output); g_ndi_tool_output = nullptr;
     }
 }
@@ -813,15 +829,16 @@ void android_ndi_register()
 
 void android_ndi_shutdown()
 {
+    std::lock_guard<std::recursive_mutex> lifecycle(g_ndi_lifecycle_mutex);
     obs_android_ndi_output_stop();
-    std::vector<NdiSourceInstance *> active;
+    std::vector<std::shared_ptr<NdiSourceInstance>> active;
     {
         std::lock_guard<std::mutex> lock(g_ndi_mutex);
         active = g_active_ndi_instances;
     }
     // Stop every active worker thread BEFORE destroying NDI runtime or calling dlclose()
-    for (NdiSourceInstance *inst : active) {
-        if (inst) stop_worker(inst);
+    for (const auto &inst : active) {
+        if (inst) stop_worker(inst.get());
     }
     std::lock_guard<std::mutex> lock(g_ndi_mutex);
     if (g_finder && g_rt.find_destroy) {
@@ -835,7 +852,7 @@ void android_ndi_shutdown()
         dlclose(g_rt.handle);
         g_rt.handle = nullptr;
     }
-    g_rt.initialized = false;
+    g_rt = NdiRuntime{};
 }
 
 extern "C" JNIEXPORT void JNICALL

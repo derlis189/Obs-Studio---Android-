@@ -1,3 +1,4 @@
+#include "android-gpu-sync.h"
 #include "android-session-gate.h"
 #include "android-rgba-frame.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
@@ -1008,34 +1009,27 @@ Java_org_obsandroid_port_NativeBridge_pushVtuberArray(JNIEnv *env, jclass, jlong
     return accepted;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
+extern "C" JNIEXPORT jint JNICALL
 Java_org_obsandroid_port_NativeBridge_pushVtuberHardwareBuffer(
-    JNIEnv *env, jclass, jlong id, jobject hwBuf, jint width, jint height, jboolean sideBySideAlpha)
+    JNIEnv *env, jclass, jlong id, jobject hwBuf, jint width, jint height, jboolean sideBySideAlpha, jboolean allowAsync)
 {
     AndroidCallbackScope callback;
-    if (!callback || !hwBuf || width <= 0 || height <= 0 || width > 2048 || height > 2048) return JNI_FALSE;
+    if (!callback || !hwBuf || width <= 0 || height <= 0 || width > 2048 || height > 2048) return -2;
     std::shared_ptr<VtuberInstance> inst;
     {
         std::lock_guard<std::mutex> lock(g_vt_mutex);
         auto it = g_vt_instances.find(int64_t(id));
         if (it != g_vt_instances.end()) inst = it->second;
     }
-    if (!inst) return JNI_FALSE;
+    if (!inst) return -2;
     AHardwareBuffer *ahb = AHardwareBuffer_fromHardwareBuffer(env, hwBuf);
-    if (!ahb) return JNI_FALSE;
-    AHardwareBuffer_acquire(ahb);
-    AHardwareBuffer *old = nullptr;
-    {
-        std::lock_guard<std::mutex> lock(inst->hw.mutex);
-        old = inst->hw.pending_ahb;
-        inst->hw.pending_ahb = ahb;
-        inst->hw.pending_w = int(width);
-        inst->hw.pending_h = int(height);
-        inst->hw.pending_sbs = (sideBySideAlpha == JNI_TRUE);
-    }
+    if (!ahb) return -2;
+    obs_enter_graphics();
+    blit_vtuber_ahb(inst->hw, ahb, int(width), int(height), sideBySideAlpha == JNI_TRUE, inst->id);
+    int release_fd = android_gpu_release_fence(allowAsync == JNI_TRUE);
+    obs_leave_graphics();
     inst->hw.reported_w.store(uint32_t(width), std::memory_order_relaxed);
     inst->hw.reported_h.store(uint32_t(height), std::memory_order_relaxed);
     inst->hw.active.store(true, std::memory_order_release);
-    if (old) AHardwareBuffer_release(old);
-    return JNI_TRUE;
+    return release_fd;
 }

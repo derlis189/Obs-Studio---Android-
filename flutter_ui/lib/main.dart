@@ -3,90 +3,17 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'services/obs_bridge.dart';
+import 'services/stream_platforms.dart';
 import 'theme/obs_theme.dart';
 import 'widgets/studio_pro_widgets.dart';
 import 'widgets/studio_sheets.dart';
+import 'widgets/text_prompt_dialog.dart';
 import 'widgets/live_graphics_panel.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   runApp(const ObsMobileStudioApp());
-}
-
-class StreamPlatformPreset {
-  final String id;
-  final String label;
-  final String defaultServer;
-  final Color accent;
-  final IconData icon;
-
-  const StreamPlatformPreset({
-    required this.id,
-    required this.label,
-    required this.defaultServer,
-    required this.accent,
-    required this.icon,
-  });
-}
-
-const List<StreamPlatformPreset> kStreamPlatforms = [
-  StreamPlatformPreset(
-    id: 'youtube',
-    label: 'YouTube Live',
-    defaultServer: 'rtmps://a.rtmp.youtube.com/live2',
-    accent: Color(0xFFFF0000),
-    icon: Icons.play_circle_filled_rounded,
-  ),
-  StreamPlatformPreset(
-    id: 'facebook',
-    label: 'Facebook Live',
-    defaultServer: 'rtmps://live-api-s.facebook.com:443/rtmp/',
-    accent: Color(0xFF1877F2),
-    icon: Icons.public_rounded,
-  ),
-  StreamPlatformPreset(
-    id: 'twitch',
-    label: 'Twitch',
-    defaultServer: 'rtmps://live.twitch.tv/app',
-    accent: Color(0xFF9146FF),
-    icon: Icons.live_tv_rounded,
-  ),
-  StreamPlatformPreset(
-    id: 'kick',
-    label: 'Kick',
-    defaultServer: 'rtmps://fa723fc1b171.global-contribute.live-video.net/app',
-    accent: Color(0xFF53FC18),
-    icon: Icons.bolt_rounded,
-  ),
-  StreamPlatformPreset(
-    id: 'tiktok',
-    label: 'TikTok Live',
-    defaultServer: 'rtmps://push-rtmp-l11-us.tiktokv.com/game',
-    accent: Color(0xFFFE2C55),
-    icon: Icons.music_video_rounded,
-  ),
-  StreamPlatformPreset(
-    id: 'custom_rtmp',
-    label: 'RTMP / RTMPS',
-    defaultServer: 'rtmp://',
-    accent: Color(0xFF38BDF8),
-    icon: Icons.dns_rounded,
-  ),
-  StreamPlatformPreset(
-    id: 'srt',
-    label: 'SRT',
-    defaultServer: 'srt://',
-    accent: Color(0xFFF59E0B),
-    icon: Icons.router_rounded,
-  ),
-];
-
-StreamPlatformPreset presetForId(String id) {
-  return kStreamPlatforms.firstWhere(
-    (p) => p.id == id,
-    orElse: () => kStreamPlatforms[5],
-  );
 }
 
 class ObsTransitionPreset {
@@ -464,7 +391,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _confirmAndSwitchToDesktop() async {
-    if (_state.streaming || _state.recording) {
+    final outputs = await _bridge.getMultistream();
+    if (!mounted) return;
+    if (_state.streaming ||
+        _state.recording ||
+        outputs.extraActiveCount > 0 ||
+        outputs.vertical.active) {
       final go = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -497,8 +429,21 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       );
       if (go != true) return;
     }
-    await _detachPreview();
-    await _bridge.switchToDesktop();
+    try {
+      final stopped = await _bridge.multistreamAction({'action': 'stop_all'});
+      if (!stopped.ok) throw StateError(stopped.error);
+      final state = await _bridge.getState();
+      if (state.recording) {
+        final recording = await _bridge.executeAction({
+          'action': 'stop_record',
+        });
+        if (!recording.ok) throw StateError(recording.error);
+      }
+      await _bridge.switchToDesktop();
+    } catch (error) {
+      _showSnack('No se pudo abrir Escritorio: $error', isError: true);
+      await _ensurePreviewAttached();
+    }
   }
 
   Future<void> _handleLiveButtonTap() async {
@@ -522,7 +467,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }) {
     return showDialog<String>(
       context: context,
-      builder: (_) => _ObsTextPromptDialog(
+      builder: (_) => ObsTextPromptDialog(
         title: title,
         labelText: labelText,
         initialValue: initialValue,
@@ -3306,69 +3251,6 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 }
 
-class _ObsTextPromptDialog extends StatefulWidget {
-  final String title;
-  final String labelText;
-  final String initialValue;
-  final String confirmLabel;
-
-  const _ObsTextPromptDialog({
-    required this.title,
-    required this.labelText,
-    required this.initialValue,
-    required this.confirmLabel,
-  });
-
-  @override
-  State<_ObsTextPromptDialog> createState() => _ObsTextPromptDialogState();
-}
-
-class _ObsTextPromptDialogState extends State<_ObsTextPromptDialog> {
-  late final TextEditingController _ctrl;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = TextEditingController(text: widget.initialValue);
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    Navigator.pop(context, _ctrl.text.trim());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      scrollable: true,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      title: Text(
-        widget.title,
-        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-      ),
-      content: TextField(
-        controller: _ctrl,
-        autofocus: true,
-        textInputAction: TextInputAction.done,
-        onSubmitted: (_) => _submit(),
-        decoration: InputDecoration(labelText: widget.labelText),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancelar'),
-        ),
-        FilledButton(onPressed: _submit, child: Text(widget.confirmLabel)),
-      ],
-    );
-  }
-}
-
 /// Full OBS Studio Settings screen (shared directly with OBS basic.ini & service.json).
 class ObsSettingsScreen extends StatefulWidget {
   final ObsBridge bridge;
@@ -3729,7 +3611,7 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
               FilterChip(
                 visualDensity: VisualDensity.compact,
                 label: Text(
-                  'Pista \${i + 1}',
+                  'Pista ${i + 1}',
                   style: const TextStyle(fontSize: 11),
                 ),
                 selected: (_cfg.recTracks & (1 << i)) != 0,
@@ -3758,6 +3640,16 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           controller: _recPathCtrl,
           decoration: InputDecoration(
             labelText: 'Carpeta de grabaciones',
+            suffixIcon: IconButton(
+              tooltip: 'Elegir carpeta',
+              icon: const Icon(Icons.folder_open),
+              onPressed: () async {
+                final path = await widget.bridge.pickRecordingDirectory();
+                if (mounted && path != null && path.isNotEmpty) {
+                  _recPathCtrl.text = path;
+                }
+              },
+            ),
             filled: true,
             fillColor: const Color(0xFF131B2B),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -3775,10 +3667,49 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
       (720, 1280, '720p Vertical (720×1280)'),
     ];
     final locked = widget.state.streaming || widget.state.recording;
+    final renderer = _cfg.graphicsRenderer.trim();
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (Theme.of(context).platform == TargetPlatform.android) ...[
+          const Text(
+            'Controlador gráfico activo',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF94A3B8),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(renderer.isEmpty ? 'Sin datos del motor gráfico' : renderer),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: locked
+                  ? null
+                  : () async {
+                      final opened = await widget.bridge
+                          .openGraphicsDriverSettings();
+                      if (opened || !mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'No se pudo abrir el selector de controlador gráfico.',
+                          ),
+                        ),
+                      );
+                    },
+              icon: const Icon(Icons.settings_rounded, size: 17),
+              label: const Text('Cambiar controlador gráfico'),
+            ),
+          ),
+          const Text(
+            'OBS se reinicia para aplicar el controlador seleccionado.',
+            style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+          ),
+          const Divider(height: 24),
+        ],
         if (locked)
           Container(
             margin: const EdgeInsets.only(bottom: 12),

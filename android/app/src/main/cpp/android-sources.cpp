@@ -1,3 +1,4 @@
+#include "android-gpu-sync.h"
 #include "android-session-gate.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-sources.h"
@@ -801,6 +802,7 @@ void blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, 
         glGenFramebuffers(1, &gpu.fbo);
         gpu.fbo_ready = false;
     }
+    const bool init_oes_params = (gpu.oes_tex == 0);
     if (!gpu.oes_tex) {
         glGenTextures(1, &gpu.oes_tex);
     }
@@ -823,10 +825,12 @@ void blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, 
     glActiveTexture(GL_TEXTURE0);
     glGetIntegerv(GL_TEXTURE_BINDING_EXTERNAL_OES, &prev_oes);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, gpu.oes_tex);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (init_oes_params) {
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
     g_oes.image_target_tex2d(GL_TEXTURE_EXTERNAL_OES, img);
 
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, gpu.fbo);
@@ -835,6 +839,8 @@ void blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, 
         gpu.fbo_ready = (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
     }
     if (gpu.fbo_ready) {
+        const GLenum color_att = GL_COLOR_ATTACHMENT0;
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &color_att);
         if (prev_blend) glDisable(GL_BLEND);
         if (prev_scissor) glDisable(GL_SCISSOR_TEST);
         if (prev_depth) glDisable(GL_DEPTH_TEST);
@@ -931,20 +937,20 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
 
 void fit(Capture &capture, int kind, int width, int height, int rotation, bool mirror);
 
-void push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::VideoFrameMetadata &frame)
+int push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::VideoFrameMetadata &frame, bool allow_async = false)
 {
 	const int width = int(frame.width);
 	const int height = int(frame.height);
 	const int rotation = int(frame.rotation_degrees);
 	const bool mirror = frame.mirrored;
 	const uint64_t timestamp = frame.presentation_time_ns;
-    if (!ahb || width <= 0 || height <= 0 || width > 4096 || height > 4096 || (kind != 0 && kind != 2)) return;
+    if (!ahb || width <= 0 || height <= 0 || width > 4096 || height > 4096 || (kind != 0 && kind != 2)) return -2;
     std::vector<std::pair<obs_source_t *, int>> to_autofit;
     bool has_consumers = false;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         auto &capture = captures[kind];
-        if (capture.active_sources.empty() && !capture.source) return;
+        if (capture.active_sources.empty() && !capture.source) return -2;
         has_consumers = true;
         fit(capture, kind, width, height, rotation, mirror);
         for (SourceInstance *inst : capture.active_instances) {
@@ -960,26 +966,22 @@ void push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::Vi
         capture.frames++;
         capture.timestamp = timestamp;
     }
+    int release_fd = -1;
     if (has_consumers) {
-        AHardwareBuffer_acquire(ahb);
-        AHardwareBuffer *old = nullptr;
+        // The Java Image still owns the BufferQueue slot for this call. Copy before returning.
+        obs_enter_graphics();
         auto &gpu = captures[kind].gpu;
-        {
-            std::lock_guard<std::mutex> lock(gpu.mutex);
-            old = gpu.pending_ahb;
-            gpu.pending_ahb = ahb;
-            gpu.pending_w = width;
-            gpu.pending_h = height;
-            gpu.has_cpu_pending = false;
-        }
+        blit_ahb_to_gpu_texture(gpu, ahb, width, height, kind);
+        release_fd = android_gpu_release_fence(allow_async);
         gpu.reported_w.store(uint32_t(width), std::memory_order_relaxed);
         gpu.reported_h.store(uint32_t(height), std::memory_order_relaxed);
-        if (old) AHardwareBuffer_release(old);
+        obs_leave_graphics();
     }
     for (auto &item : to_autofit) {
         apply_auto_fit_to_source(item.first, kind == 0 ? rotation : 0, item.second);
         obs_source_release(item.first);
     }
+    return release_fd;
 }
 
 void on_mixed_audio(void *, size_t, audio_data *audio)
@@ -1342,15 +1344,15 @@ obs_android_test_push_ahb(int kind, AHardwareBuffer *ahb, int width, int height)
 	push_ahb_capture_frame(kind, ahb, frame);
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jint JNICALL
 Java_org_obsandroid_port_NativeBridge_cameraHardwareBuffer(JNIEnv *env, jclass, jobject buffer,
-    jint width, jint height, jlong timestamp, jint rotation, jboolean mirror)
+    jint width, jint height, jlong timestamp, jint rotation, jboolean mirror, jboolean allowAsync)
 {
     AndroidCallbackScope callback;
-    if (!callback) return ;
-    if (!buffer) return;
+    if (!callback) return -2;
+    if (!buffer) return -2;
     AHardwareBuffer *ahb = AHardwareBuffer_fromHardwareBuffer(env, buffer);
-    if (!ahb) return;
+    if (!ahb) return -2;
 	obs_mobile::VideoFrameMetadata frame{};
 	frame.width = uint32_t(std::max(jint(0), width));
 	frame.height = uint32_t(std::max(jint(0), height));
@@ -1358,24 +1360,24 @@ Java_org_obsandroid_port_NativeBridge_cameraHardwareBuffer(JNIEnv *env, jclass, 
 	frame.pixel_format = obs_mobile::VideoPixelFormat::OpaqueNative;
 	frame.rotation_degrees = uint16_t(((rotation % 360) + 360) % 360);
 	frame.mirrored = mirror == JNI_TRUE;
-	push_ahb_capture_frame(0, ahb, frame);
+	return push_ahb_capture_frame(0, ahb, frame, allowAsync == JNI_TRUE);
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jint JNICALL
 Java_org_obsandroid_port_NativeBridge_screenHardwareBuffer(JNIEnv *env, jclass, jobject buffer,
-    jint width, jint height, jlong timestamp)
+    jint width, jint height, jlong timestamp, jboolean allowAsync)
 {
     AndroidCallbackScope callback;
-    if (!callback) return ;
-    if (!buffer) return;
+    if (!callback) return -2;
+    if (!buffer) return -2;
     AHardwareBuffer *ahb = AHardwareBuffer_fromHardwareBuffer(env, buffer);
-    if (!ahb) return;
+    if (!ahb) return -2;
 	obs_mobile::VideoFrameMetadata frame{};
 	frame.width = uint32_t(std::max(jint(0), width));
 	frame.height = uint32_t(std::max(jint(0), height));
 	frame.presentation_time_ns = uint64_t(timestamp);
 	frame.pixel_format = obs_mobile::VideoPixelFormat::OpaqueNative;
-	push_ahb_capture_frame(2, ahb, frame);
+	return push_ahb_capture_frame(2, ahb, frame, allowAsync == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT void JNICALL

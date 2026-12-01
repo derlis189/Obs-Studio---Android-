@@ -255,6 +255,10 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 });
                 break;
 
+            case "openGraphicsDriverSettings":
+                result.success(ObsHost.openGraphicsDriverSettings(this));
+                break;
+
             case "saveSettings": {
                 final String settingsJson = call.argument("json");
                 mEngineExec.execute(() -> {
@@ -467,12 +471,12 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 break;
             }
 
+            case "pickRecordingDirectory":
+                ObsHost.pickRecordingDirectory(path -> result.success(path));
+                break;
+
             case "switchToQt":
-                if (!ObsHost.reserveUiSwitch()) {
-                    android.widget.Toast.makeText(this, "Esperá a que terminen las exportaciones antes de cambiar de interfaz.", android.widget.Toast.LENGTH_LONG).show();
-                    result.error("busy", "Esperá a que terminen las exportaciones antes de cambiar de interfaz.", null);
-                    break;
-                }
+                if (mSwitchingMode) { result.error("busy", "Ya se está cambiando la interfaz", null); break; }
                 mSwitchingMode = true;
                 shutdownAndSwitchToDesktop(result);
                 break;
@@ -778,10 +782,58 @@ public final class FlutterStudioActivity extends FlutterActivity {
         });
     }
 
-    private void shutdownAndSwitchToDesktop(MethodChannel.Result result) {
+    void applyGraphicsDriverAndRestart(String driverChoice) {
+        if (!ObsHost.reserveUiSwitch()) {
+            Toast.makeText(this, "Esperá a que terminen las exportaciones antes de cambiar el controlador gráfico.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        mSwitchingMode = true;
         mEngineExec.execute(() -> {
             boolean ready = false;
             try { ready = NativeBridge.beginUiSwitch(); }
+            catch (Throwable error) { Log.e(TAG, "Driver restart preflight failed", error); }
+            if (!ready) {
+                ObsHost.cancelUiSwitch();
+                mMainHandler.post(() -> {
+                    mSwitchingMode = false;
+                    Toast.makeText(this, "Detené las salidas y esperá las operaciones pendientes antes de cambiar el controlador gráfico.", Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            String previousChoice = GraphicsDriverSelector.currentChoice(getApplicationContext());
+            String applyError = previousChoice == null ? "No se pudo leer el controlador anterior."
+                : GraphicsDriverSelector.applyChoice(getApplicationContext(), driverChoice);
+            if (applyError == null) {
+                applyError = GraphicsDiagnostics.validateBlocking(getApplicationContext(), driverChoice);
+                if (applyError != null) {
+                    String rollback = GraphicsDriverSelector.applyChoice(getApplicationContext(), previousChoice);
+                    if (rollback != null) applyError += " No se pudo restaurar la selección anterior: " + rollback;
+                }
+            }
+            final String applyFailure = applyError;
+            if (applyFailure != null) {
+                NativeBridge.reopenSession();
+                ObsHost.cancelUiSwitch();
+                Log.e(TAG, "Graphics driver preflight failed: " + applyFailure);
+                mMainHandler.post(() -> {
+                    mSwitchingMode = false;
+                    Toast.makeText(this, applyFailure, Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
+            shutdownDirectRuntimeLocked();
+            NativeBridge.prepareUiSwitch();
+            mMainHandler.post(() -> {
+                releasePreviewLocked();
+                ObsHost.switchUiProcess(FlutterStudioActivity.this, "flutter");
+            });
+        });
+    }
+
+    private void shutdownAndSwitchToDesktop(MethodChannel.Result result) {
+        mEngineExec.execute(() -> {
+            boolean ready = false;
+            try { ready = ObsHost.reserveUiSwitchAfterExports() && NativeBridge.beginUiSwitch(); }
             catch (Throwable error) { Log.e(TAG, "UI switch preflight failed", error); }
             if (!ready) {
                 ObsHost.cancelUiSwitch();
@@ -1111,8 +1163,15 @@ public final class FlutterStudioActivity extends FlutterActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        NativeBridge.setAppForeground(true);
+    }
+
+    @Override
     protected void onStop() {
         sForeground = false;
+        NativeBridge.setAppForeground(false);
         CustomBrowserDockManager.onActivityPaused(true);
         releasePreviewLocked();
         if (!mSwitchingMode && !isFinishing()) {
@@ -1143,6 +1202,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         }
         mEngineExec.shutdown();
         mMeterExec.shutdown();
+        mImportExec.shutdown();
         super.onDestroy();
     }
 

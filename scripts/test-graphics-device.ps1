@@ -5,7 +5,7 @@ param([Parameter(Mandatory=$true)][string]$Serial, [string]$SdkRoot)
 $SdkRoot = Resolve-AndroidSdk $SdkRoot
 $adb = Join-Path $SdkRoot 'platform-tools/adb.exe'
 $logs = Join-Path $ProjectRoot 'out/phase3/logs'
-$remote = '/data/local/tmp/obs-android-port'
+$remote = "/data/local/tmp/obs-android-graphics-$([guid]::NewGuid().ToString('N'))"
 $build = Join-Path $ProjectRoot 'out/libobs-arm64'
 $source = Join-Path $ProjectRoot 'out/src/obs-studio'
 $pushes = @(
@@ -62,5 +62,11 @@ $nativeResult = $result.exitCode
 $runtimeLog = Join-Path $logs 'device-graphics-test.log'
 if (Test-Path -LiteralPath $runtimeLog) { Move-Item -LiteralPath $runtimeLog -Destination "$runtimeLog.previous-$(Get-Date -Format yyyyMMdd-HHmmss-fff)" }
 $pull = Invoke-Recorded $adb @('-s', $Serial, 'pull', "$remote/graphics-runtime.log", $runtimeLog) (Join-Path $logs 'device-graphics-pull.log')
+if ($pull.exitCode -eq 0) {
+    if ($remote -notmatch '^/data/local/tmp/obs-android-graphics-[0-9a-f]{32}$') { throw 'Unexpected graphics test directory; refusing cleanup.' }
+    $cleanup = Invoke-Recorded $adb @('-s', $Serial, 'shell', 'rm', '-rf', $remote) (Join-Path $logs 'device-graphics-cleanup.log')
+    if ($cleanup.exitCode) { throw 'Could not remove graphics test files after retrieving the log.' }
+}
 if ($nativeResult -or $pull.exitCode -or (Get-Content -LiteralPath $runtimeLog -Raw) -notmatch 'GRAPHICS_TEST_PASS') { throw "Graphics runtime test failed: $runtimeLog" }
+if ((Get-Content -LiteralPath $runtimeLog -Raw) -match 'Double destroy|GRAPHICS_TEST_FAIL') { throw 'Graphics test reported a cleanup or rendering failure.' }
 Write-Host 'Native GPU composition/readback passed; window/UI validation remains separate'

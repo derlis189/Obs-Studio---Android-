@@ -2,8 +2,5 @@
     <application>
         <activity android:name=".EgmRegressionActivity" android:process=":egmtest" android:exported="true" android:label="OBS EGM regression" />
         <activity android:name=".PerformanceProbeActivity" android:exported="true" android:label="OBS performance verification" />
-        <activity android:name=".CaptureProbeActivity" android:exported="true" android:label="OBS capture verification" />
-        <activity android:name=".StreamProbeActivity" android:exported="true" android:label="OBS stream verification" />
-        <activity android:name=".EditorProbeActivity" android:exported="true" android:label="OBS editor verification" />
     </application>
 </manifest>
