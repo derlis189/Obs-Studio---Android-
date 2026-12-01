@@ -57,7 +57,13 @@ function Resolve-FlutterSdk {
         }
         $versionText = @(& $executable --version --machine)
         if ($LASTEXITCODE) { throw "Could not inspect Flutter SDK: $executable" }
-        $version = ($versionText -join "`n") | ConvertFrom-Json
+        $rawVersion = ($versionText -join "`n")
+        $jsonStart = $rawVersion.IndexOf('{')
+        $jsonEnd = $rawVersion.LastIndexOf('}')
+        if ($jsonStart -lt 0 -or $jsonEnd -lt $jsonStart) {
+            throw "Could not parse Flutter version JSON from: $executable"
+        }
+        $version = $rawVersion.Substring($jsonStart, $jsonEnd - $jsonStart + 1) | ConvertFrom-Json
         if ($version.frameworkRevision -ne $lock.revision -or $version.frameworkVersion -ne $lock.version -or
             $version.dartSdkVersion -ne $lock.dartVersion) {
             throw "Flutter SDK mismatch: need $($lock.version) / $($lock.revision), Dart $($lock.dartVersion). Use FLUTTER_ROOT or -FlutterPath to select the pinned SDK."
