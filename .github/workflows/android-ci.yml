@@ -42,9 +42,9 @@ jobs:
       - name: Install Qt Android and host tools
         run: |
           python -m pip install aqtinstall==3.3.0
-          python -m aqt install-qt windows desktop 6.9.3 win64_mingw -O tools/qt6 -m qtsvg
+          python -m aqt install-qt windows desktop 6.9.3 win64_mingw -O tools/qt6
           if ($LASTEXITCODE) { throw 'Qt host installation failed' }
-          python -m aqt install-qt windows android 6.9.3 android_arm64_v8a -O tools/qt6 -m qtsvg
+          python -m aqt install-qt windows android 6.9.3 android_arm64_v8a -O tools/qt6
           if ($LASTEXITCODE) { throw 'Qt Android installation failed' }
       - name: Install and verify pinned Flutter
         run: |
