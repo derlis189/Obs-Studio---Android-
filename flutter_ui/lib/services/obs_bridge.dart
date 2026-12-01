@@ -52,29 +52,29 @@ class ObsSourceItem {
   });
 
   factory ObsSourceItem.fromJson(Map<String, dynamic> j) => ObsSourceItem(
-        id: (j['id'] as num?)?.toInt() ?? -1,
-        name: (j['name'] as String?) ?? '',
-        visible: (j['visible'] as bool?) ?? true,
-        locked: (j['locked'] as bool?) ?? false,
-        x: (j['x'] as num?)?.toDouble() ?? 0.0,
-        y: (j['y'] as num?)?.toDouble() ?? 0.0,
-        w: (j['w'] as num?)?.toDouble() ?? 0.0,
-        h: (j['h'] as num?)?.toDouble() ?? 0.0,
-        posX: (j['posX'] as num?)?.toDouble() ?? 0.0,
-        posY: (j['posY'] as num?)?.toDouble() ?? 0.0,
-        scaleX: (j['scaleX'] as num?)?.toDouble() ?? 1.0,
-        scaleY: (j['scaleY'] as num?)?.toDouble() ?? 1.0,
-        rot: (j['rot'] as num?)?.toDouble() ?? 0.0,
-        boundsType: (j['boundsType'] as num?)?.toInt() ?? 0,
-        boundsW: (j['boundsW'] as num?)?.toDouble() ?? 0.0,
-        boundsH: (j['boundsH'] as num?)?.toDouble() ?? 0.0,
-        cropLeft: (j['cropLeft'] as num?)?.toInt() ?? 0,
-        cropTop: (j['cropTop'] as num?)?.toInt() ?? 0,
-        cropRight: (j['cropRight'] as num?)?.toInt() ?? 0,
-        cropBottom: (j['cropBottom'] as num?)?.toInt() ?? 0,
-        srcW: (j['srcW'] as num?)?.toInt() ?? 0,
-        srcH: (j['srcH'] as num?)?.toInt() ?? 0,
-      );
+    id: (j['id'] as num?)?.toInt() ?? -1,
+    name: (j['name'] as String?) ?? '',
+    visible: (j['visible'] as bool?) ?? true,
+    locked: (j['locked'] as bool?) ?? false,
+    x: (j['x'] as num?)?.toDouble() ?? 0.0,
+    y: (j['y'] as num?)?.toDouble() ?? 0.0,
+    w: (j['w'] as num?)?.toDouble() ?? 0.0,
+    h: (j['h'] as num?)?.toDouble() ?? 0.0,
+    posX: (j['posX'] as num?)?.toDouble() ?? 0.0,
+    posY: (j['posY'] as num?)?.toDouble() ?? 0.0,
+    scaleX: (j['scaleX'] as num?)?.toDouble() ?? 1.0,
+    scaleY: (j['scaleY'] as num?)?.toDouble() ?? 1.0,
+    rot: (j['rot'] as num?)?.toDouble() ?? 0.0,
+    boundsType: (j['boundsType'] as num?)?.toInt() ?? 0,
+    boundsW: (j['boundsW'] as num?)?.toDouble() ?? 0.0,
+    boundsH: (j['boundsH'] as num?)?.toDouble() ?? 0.0,
+    cropLeft: (j['cropLeft'] as num?)?.toInt() ?? 0,
+    cropTop: (j['cropTop'] as num?)?.toInt() ?? 0,
+    cropRight: (j['cropRight'] as num?)?.toInt() ?? 0,
+    cropBottom: (j['cropBottom'] as num?)?.toInt() ?? 0,
+    srcW: (j['srcW'] as num?)?.toInt() ?? 0,
+    srcH: (j['srcH'] as num?)?.toInt() ?? 0,
+  );
 }
 
 class ObsAudioChannel {
@@ -84,6 +84,7 @@ class ObsAudioChannel {
   final double balance;
   final int syncOffsetMs;
   final int monitoring;
+  final int audioMixers;
 
   const ObsAudioChannel({
     required this.name,
@@ -92,16 +93,18 @@ class ObsAudioChannel {
     this.balance = 0.5,
     this.syncOffsetMs = 0,
     this.monitoring = 0,
+    this.audioMixers = 1,
   });
 
   factory ObsAudioChannel.fromJson(Map<String, dynamic> j) => ObsAudioChannel(
-        name: (j['name'] as String?) ?? '',
-        volume: ((j['volume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
-        muted: (j['muted'] as bool?) ?? false,
-        balance: ((j['balance'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
-        syncOffsetMs: (j['syncOffsetMs'] as num?)?.toInt() ?? 0,
-        monitoring: (j['monitoring'] as num?)?.toInt() ?? 0,
-      );
+    name: (j['name'] as String?) ?? '',
+    volume: ((j['volume'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0),
+    muted: (j['muted'] as bool?) ?? false,
+    balance: ((j['balance'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+    syncOffsetMs: (j['syncOffsetMs'] as num?)?.toInt() ?? 0,
+    monitoring: (j['monitoring'] as num?)?.toInt() ?? 0,
+    audioMixers: (j['audioMixers'] as num?)?.toInt() ?? 1,
+  );
 }
 
 class ObsAudioLevel {
@@ -128,6 +131,7 @@ class ObsDirectSettings {
   String encoder;
   String recFormat;
   String recPath;
+  int recTracks;
   int baseW;
   int baseH;
   int outW;
@@ -147,6 +151,7 @@ class ObsDirectSettings {
     this.encoder = 'android_mediacodec_h264',
     this.recFormat = 'mp4',
     this.recPath = '/storage/emulated/0/Movies/OBS Studio',
+    this.recTracks = 1,
     this.baseW = 1280,
     this.baseH = 720,
     this.outW = 1280,
@@ -157,7 +162,8 @@ class ObsDirectSettings {
     this.theme = 'com.obsproject.Yami.Default',
   });
 
-  factory ObsDirectSettings.fromJson(Map<String, dynamic> j) => ObsDirectSettings(
+  factory ObsDirectSettings.fromJson(Map<String, dynamic> j) =>
+      ObsDirectSettings(
         platform: (j['platform'] as String?) ?? 'custom_rtmp',
         server: (j['server'] as String?) ?? '',
         key: (j['key'] as String?) ?? '',
@@ -166,7 +172,10 @@ class ObsDirectSettings {
         aBitrate: (j['aBitrate'] as num?)?.toInt() ?? 160,
         encoder: (j['encoder'] as String?) ?? 'android_mediacodec_h264',
         recFormat: (j['recFormat'] as String?) ?? 'mp4',
-        recPath: (j['recPath'] as String?) ?? '/storage/emulated/0/Movies/OBS Studio',
+        recPath:
+            (j['recPath'] as String?) ??
+            '/storage/emulated/0/Movies/OBS Studio',
+        recTracks: (j['recTracks'] as num?)?.toInt() ?? 1,
         baseW: (j['baseW'] as num?)?.toInt() ?? 1280,
         baseH: (j['baseH'] as num?)?.toInt() ?? 720,
         outW: (j['outW'] as num?)?.toInt() ?? 1280,
@@ -178,24 +187,25 @@ class ObsDirectSettings {
       );
 
   Map<String, dynamic> toJson() => {
-        'platform': platform,
-        'server': server,
-        'key': key,
-        'reconnect': reconnect,
-        'vBitrate': vBitrate,
-        'aBitrate': aBitrate,
-        'encoder': encoder,
-        'recFormat': recFormat,
-        'recPath': recPath,
-        'baseW': baseW,
-        'baseH': baseH,
-        'outW': outW,
-        'outH': outH,
-        'fps': fps,
-        'sampleRate': sampleRate,
-        'channels': channels,
-        'theme': theme,
-      };
+    'platform': platform,
+    'server': server,
+    'key': key,
+    'reconnect': reconnect,
+    'vBitrate': vBitrate,
+    'aBitrate': aBitrate,
+    'encoder': encoder,
+    'recFormat': recFormat,
+    'recPath': recPath,
+    'recTracks': recTracks,
+    'baseW': baseW,
+    'baseH': baseH,
+    'outW': outW,
+    'outH': outH,
+    'fps': fps,
+    'sampleRate': sampleRate,
+    'channels': channels,
+    'theme': theme,
+  };
 }
 
 class ObsBugSlot {
@@ -228,19 +238,19 @@ class ObsBugSlot {
   });
 
   factory ObsBugSlot.fromJson(Map<String, dynamic> j) => ObsBugSlot(
-        index: (j['index'] as num?)?.toInt() ?? 0,
-        assigned: (j['assigned'] as bool?) ?? false,
-        visible: (j['visible'] as bool?) ?? false,
-        label: (j['label'] as String?) ?? 'Sin asignar',
-        uuid: (j['uuid'] as String?) ?? '',
-        sourceName: (j['sourceName'] as String?) ?? '',
-        filePath: (j['filePath'] as String?) ?? '',
-        isVideo: (j['isVideo'] as bool?) ?? false,
-        x: (j['x'] as num?)?.toInt() ?? 86,
-        y: (j['y'] as num?)?.toInt() ?? 12,
-        width: (j['width'] as num?)?.toInt() ?? 20,
-        height: (j['height'] as num?)?.toInt() ?? 20,
-      );
+    index: (j['index'] as num?)?.toInt() ?? 0,
+    assigned: (j['assigned'] as bool?) ?? false,
+    visible: (j['visible'] as bool?) ?? false,
+    label: (j['label'] as String?) ?? 'Sin asignar',
+    uuid: (j['uuid'] as String?) ?? '',
+    sourceName: (j['sourceName'] as String?) ?? '',
+    filePath: (j['filePath'] as String?) ?? '',
+    isVideo: (j['isVideo'] as bool?) ?? false,
+    x: (j['x'] as num?)?.toInt() ?? 86,
+    y: (j['y'] as num?)?.toInt() ?? 12,
+    width: (j['width'] as num?)?.toInt() ?? 20,
+    height: (j['height'] as num?)?.toInt() ?? 20,
+  );
 }
 
 class ObsVideoSourceRef {
@@ -248,7 +258,8 @@ class ObsVideoSourceRef {
   final String uuid;
   const ObsVideoSourceRef({required this.name, required this.uuid});
 
-  factory ObsVideoSourceRef.fromJson(Map<String, dynamic> j) => ObsVideoSourceRef(
+  factory ObsVideoSourceRef.fromJson(Map<String, dynamic> j) =>
+      ObsVideoSourceRef(
         name: (j['name'] as String?) ?? '',
         uuid: (j['uuid'] as String?) ?? '',
       );
@@ -355,7 +366,9 @@ class ObsStudioState {
       }
     } else if (j['sceneObjs'] is List) {
       for (final e in (j['sceneObjs'] as List)) {
-        if (e is Map && e['name'] is String && (e['name'] as String).isNotEmpty) {
+        if (e is Map &&
+            e['name'] is String &&
+            (e['name'] as String).isNotEmpty) {
           parsedScenes.add(e['name'] as String);
         }
       }
@@ -395,7 +408,8 @@ class ObsStudioState {
       sceneCollection: (j['sceneCollection'] as String?) ?? 'Sin_título',
       tempC: (health['temp_c'] as num?)?.toDouble() ?? 0.0,
       battery: (health['battery'] as num?)?.toInt() ?? -1,
-      ramMb: ((health['java_heap_mb'] as num?)?.toInt() ?? 0) +
+      ramMb:
+          ((health['java_heap_mb'] as num?)?.toInt() ?? 0) +
           ((health['native_heap_mb'] as num?)?.toInt() ?? 0),
       activeScene: (j['activeScene'] as String?) ?? '',
       previewScene: (j['previewScene'] as String?) ?? '',
@@ -449,18 +463,18 @@ class ObsBrowserDock {
   }
 
   factory ObsBrowserDock.fromJson(Map<String, dynamic> j) => ObsBrowserDock(
-        uuid: (j['uuid'] as String?) ?? '${DateTime.now().microsecondsSinceEpoch}',
-        title: (j['title'] as String?) ?? 'Panel',
-        url: (j['url'] as String?) ?? '',
-        desktop: (j['desktop'] as bool?) ?? true,
-      );
+    uuid: (j['uuid'] as String?) ?? '${DateTime.now().microsecondsSinceEpoch}',
+    title: (j['title'] as String?) ?? 'Panel',
+    url: (j['url'] as String?) ?? '',
+    desktop: (j['desktop'] as bool?) ?? true,
+  );
 
   Map<String, dynamic> toJson() => {
-        'uuid': uuid,
-        'title': title,
-        'url': url,
-        'desktop': desktop,
-      };
+    'uuid': uuid,
+    'title': title,
+    'url': url,
+    'desktop': desktop,
+  };
 }
 
 class ObsMultistreamTarget {
@@ -484,7 +498,8 @@ class ObsMultistreamTarget {
     this.reconnecting = false,
   });
 
-  factory ObsMultistreamTarget.fromJson(Map<String, dynamic> j) => ObsMultistreamTarget(
+  factory ObsMultistreamTarget.fromJson(Map<String, dynamic> j) =>
+      ObsMultistreamTarget(
         id: (j['id'] as String?) ?? '',
         name: (j['name'] as String?) ?? 'Destino',
         server: (j['server'] as String?) ?? '',
@@ -515,7 +530,8 @@ class ObsVerticalStreamState {
     this.reconnecting = false,
   });
 
-  factory ObsVerticalStreamState.fromJson(Map<String, dynamic> j) => ObsVerticalStreamState(
+  factory ObsVerticalStreamState.fromJson(Map<String, dynamic> j) =>
+      ObsVerticalStreamState(
         configured: (j['configured'] as bool?) ?? false,
         server: (j['server'] as String?) ?? '',
         key: (j['key'] as String?) ?? '',
@@ -537,13 +553,16 @@ class ObsMultistreamState {
     this.extraActiveCount = 0,
   });
 
-  factory ObsMultistreamState.fromJson(Map<String, dynamic> j) => ObsMultistreamState(
+  factory ObsMultistreamState.fromJson(Map<String, dynamic> j) =>
+      ObsMultistreamState(
         targets: ((j['targets'] as List?) ?? const [])
             .whereType<Map<String, dynamic>>()
             .map(ObsMultistreamTarget.fromJson)
             .toList(),
         vertical: (j['vertical'] is Map<String, dynamic>)
-            ? ObsVerticalStreamState.fromJson(j['vertical'] as Map<String, dynamic>)
+            ? ObsVerticalStreamState.fromJson(
+                j['vertical'] as Map<String, dynamic>,
+              )
             : const ObsVerticalStreamState(),
         extraActiveCount: (j['extraActiveCount'] as num?)?.toInt() ?? 0,
       );
@@ -563,25 +582,35 @@ class ObsTypeEntry {
   });
 
   factory ObsTypeEntry.fromJson(Map<String, dynamic> j) => ObsTypeEntry(
-        id: (j['id'] as String?) ?? '',
-        name: (j['name'] as String?) ?? '',
-        video: (j['video'] as bool?) ?? false,
-        audio: (j['audio'] as bool?) ?? false,
-      );
+    id: (j['id'] as String?) ?? '',
+    name: (j['name'] as String?) ?? '',
+    video: (j['video'] as bool?) ?? false,
+    audio: (j['audio'] as bool?) ?? false,
+  );
 }
 
 class ObsFilterItem {
   final String name;
   final String id;
+  final bool video;
+  final bool audio;
   final bool enabled;
 
-  const ObsFilterItem({required this.name, required this.id, required this.enabled});
+  const ObsFilterItem({
+    required this.name,
+    required this.id,
+    this.video = false,
+    this.audio = false,
+    required this.enabled,
+  });
 
   factory ObsFilterItem.fromJson(Map<String, dynamic> j) => ObsFilterItem(
-        name: (j['name'] as String?) ?? '',
-        id: (j['id'] as String?) ?? '',
-        enabled: (j['enabled'] as bool?) ?? true,
-      );
+    name: (j['name'] as String?) ?? '',
+    id: (j['id'] as String?) ?? '',
+    video: (j['video'] as bool?) ?? false,
+    audio: (j['audio'] as bool?) ?? false,
+    enabled: (j['enabled'] as bool?) ?? true,
+  );
 }
 
 class ObsActionResult {
@@ -592,7 +621,9 @@ class ObsActionResult {
 
 /// Platform-agnostic bridge for direct libobs on Android & iOS.
 class ObsBridge {
-  static const MethodChannel _channel = MethodChannel('org.obsandroid.port/studio');
+  static const MethodChannel _channel = MethodChannel(
+    'org.obsandroid.port/studio',
+  );
 
   Future<ObsStudioState> getState() async {
     try {
@@ -610,10 +641,9 @@ class ObsBridge {
 
   Future<ObsActionResult> executeAction(Map<String, dynamic> action) async {
     try {
-      final raw = await _channel.invokeMethod<String>(
-        'executeAction',
-        {'json': jsonEncode(action)},
-      );
+      final raw = await _channel.invokeMethod<String>('executeAction', {
+        'json': jsonEncode(action),
+      });
       if (raw == null || raw.isEmpty) return const ObsActionResult(ok: false);
       final decoded = jsonDecode(raw);
       if (decoded is Map<String, dynamic>) {
@@ -624,6 +654,99 @@ class ObsBridge {
       }
     } catch (_) {}
     return const ObsActionResult(ok: false);
+  }
+
+  Future<Map<String, dynamic>> getGraphicsState() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('graphicsGetState');
+      if (raw == null || raw.isEmpty) return const {};
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<Map<String, dynamic>> executeGraphicsAction(
+    Map<String, dynamic> action,
+  ) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('graphicsExecuteAction', {
+        'json': jsonEncode(action),
+      });
+      if (raw == null || raw.isEmpty) return const {'ok': false};
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
+    } catch (_) {}
+    return const {'ok': false};
+  }
+
+  Future<String?> pickGraphicsLogo() async {
+    try {
+      return await _channel.invokeMethod<String>('pickGraphicsLogo');
+    } catch (_) {}
+    return null;
+  }
+
+  Future<({String path, String name})?> pickFile({
+    List<String> extensions = const [],
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('pickFile', {
+        'extensions': extensions,
+      });
+      if (raw is Map &&
+          raw['path'] is String &&
+          (raw['path'] as String).isNotEmpty) {
+        return (
+          path: raw['path'] as String,
+          name: (raw['name'] as String?) ?? '',
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<({bool ok, String message})> installNdiRuntime(String path) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('installNdiRuntime', {
+        'path': path,
+      });
+      if (raw is Map) {
+        return (
+          ok: raw['ok'] == true,
+          message: (raw['message'] as String?) ?? '',
+        );
+      }
+    } catch (_) {}
+    return (ok: false, message: 'No se pudo instalar el runtime NDI.');
+  }
+
+  Future<List<String>> getGraphicsBibleBooks() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('graphicsGetBibleBooks');
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded.map((value) => value.toString()).toList(growable: false);
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<List<Map<String, dynamic>>> searchGraphicsBible(String query) async {
+    try {
+      final raw = await _channel.invokeMethod<String>('graphicsSearchBible', {
+        'query': query,
+      });
+      if (raw == null || raw.isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded.whereType<Map<String, dynamic>>().toList(
+          growable: false,
+        );
+      }
+    } catch (_) {}
+    return const [];
   }
 
   Future<ObsDirectSettings> getSettings() async {
@@ -641,10 +764,9 @@ class ObsBridge {
 
   Future<bool> saveSettings(ObsDirectSettings settings) async {
     try {
-      final raw = await _channel.invokeMethod<String>(
-        'saveSettings',
-        {'json': jsonEncode(settings.toJson())},
-      );
+      final raw = await _channel.invokeMethod<String>('saveSettings', {
+        'json': jsonEncode(settings.toJson()),
+      });
       if (raw == null || raw.isEmpty) return false;
       final decoded = jsonDecode(raw);
       return decoded is Map<String, dynamic> && decoded['ok'] == true;
@@ -670,7 +792,10 @@ class ObsBridge {
     } catch (_) {}
   }
 
-  Future<void> triggerVtuberGesture(String gestureId, {int durationMs = 4500}) async {
+  Future<void> triggerVtuberGesture(
+    String gestureId, {
+    int durationMs = 4500,
+  }) async {
     try {
       await _channel.invokeMethod<void>('triggerVtuberGesture', {
         'id': gestureId,
@@ -731,7 +856,9 @@ class ObsBridge {
   Future<({String path, bool isVideo})?> pickBugMedia() async {
     try {
       final raw = await _channel.invokeMethod<dynamic>('pickBugMedia');
-      if (raw is Map && raw['path'] is String && (raw['path'] as String).isNotEmpty) {
+      if (raw is Map &&
+          raw['path'] is String &&
+          (raw['path'] as String).isNotEmpty) {
         return (
           path: raw['path'] as String,
           isVideo: (raw['isVideo'] as bool?) ?? false,
@@ -768,7 +895,10 @@ class ObsBridge {
   Future<bool> saveBrowserDocks(List<ObsBrowserDock> docks) async {
     try {
       final encoded = jsonEncode(docks.map((d) => d.toJson()).toList());
-      return (await _channel.invokeMethod<bool>('saveBrowserDocks', {'json': encoded})) ?? false;
+      return (await _channel.invokeMethod<bool>('saveBrowserDocks', {
+            'json': encoded,
+          })) ??
+          false;
     } catch (_) {
       return false;
     }
@@ -784,7 +914,14 @@ class ObsBridge {
     } catch (_) {}
   }
 
-  Future<void> browserDockBounds(int id, int x, int y, int w, int h, bool visible) async {
+  Future<void> browserDockBounds(
+    int id,
+    int x,
+    int y,
+    int w,
+    int h,
+    bool visible,
+  ) async {
     try {
       await _channel.invokeMethod<void>('browserDockBounds', {
         'id': id,
@@ -814,7 +951,9 @@ class ObsBridge {
 
   Future<void> browserDockSuspend(bool suspended) async {
     try {
-      await _channel.invokeMethod<void>('browserDockSuspend', {'suspended': suspended});
+      await _channel.invokeMethod<void>('browserDockSuspend', {
+        'suspended': suspended,
+      });
     } catch (_) {}
   }
 
@@ -831,12 +970,13 @@ class ObsBridge {
     return const ObsMultistreamState();
   }
 
-  Future<ObsActionResult> multistreamAction(Map<String, dynamic> payload) async {
+  Future<ObsActionResult> multistreamAction(
+    Map<String, dynamic> payload,
+  ) async {
     try {
-      final raw = await _channel.invokeMethod<String>(
-        'multistreamAction',
-        {'json': jsonEncode(payload)},
-      );
+      final raw = await _channel.invokeMethod<String>('multistreamAction', {
+        'json': jsonEncode(payload),
+      });
       if (raw != null && raw.isNotEmpty) {
         final d = jsonDecode(raw);
         if (d is Map<String, dynamic>) {
@@ -850,7 +990,8 @@ class ObsBridge {
     return const ObsActionResult(ok: false);
   }
 
-  Future<({List<ObsTypeEntry> sources, List<ObsTypeEntry> filters})> getCatalog() async {
+  Future<({List<ObsTypeEntry> sources, List<ObsTypeEntry> filters})>
+  getCatalog() async {
     try {
       final raw = await _channel.invokeMethod<String>('getCatalog');
       if (raw != null && raw.isNotEmpty) {
@@ -872,12 +1013,13 @@ class ObsBridge {
     return (sources: <ObsTypeEntry>[], filters: <ObsTypeEntry>[]);
   }
 
-  Future<Map<String, dynamic>> sceneSourceAction(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> sceneSourceAction(
+    Map<String, dynamic> payload,
+  ) async {
     try {
-      final raw = await _channel.invokeMethod<String>(
-        'sceneSourceAction',
-        {'json': jsonEncode(payload)},
-      );
+      final raw = await _channel.invokeMethod<String>('sceneSourceAction', {
+        'json': jsonEncode(payload),
+      });
       if (raw != null && raw.isNotEmpty) {
         final d = jsonDecode(raw);
         if (d is Map<String, dynamic>) return d;
@@ -886,7 +1028,10 @@ class ObsBridge {
     return {'ok': false};
   }
 
-  Future<List<Map<String, dynamic>>> getProperties(String sourceName, {String filterName = ''}) async {
+  Future<List<Map<String, dynamic>>> getProperties(
+    String sourceName, {
+    String filterName = '',
+  }) async {
     try {
       final raw = await _channel.invokeMethod<String>('getProperties', {
         'source': sourceName,
@@ -895,7 +1040,9 @@ class ObsBridge {
       if (raw != null && raw.isNotEmpty) {
         final d = jsonDecode(raw);
         if (d is Map<String, dynamic> && d['properties'] is List) {
-          return (d['properties'] as List).whereType<Map<String, dynamic>>().toList();
+          return (d['properties'] as List)
+              .whereType<Map<String, dynamic>>()
+              .toList();
         }
       }
     } catch (_) {}
@@ -915,8 +1062,12 @@ class ObsBridge {
       });
       if (raw != null && raw.isNotEmpty) {
         final d = jsonDecode(raw);
-        if (d is Map<String, dynamic> && d['ok'] == true && d['properties'] is List) {
-          return (d['properties'] as List).whereType<Map<String, dynamic>>().toList();
+        if (d is Map<String, dynamic> &&
+            d['ok'] == true &&
+            d['properties'] is List) {
+          return (d['properties'] as List)
+              .whereType<Map<String, dynamic>>()
+              .toList();
         }
       }
     } catch (_) {}
@@ -937,7 +1088,9 @@ class ObsBridge {
       if (raw != null && raw.isNotEmpty) {
         final d = jsonDecode(raw);
         if (d is Map<String, dynamic> && d['properties'] is List) {
-          return (d['properties'] as List).whereType<Map<String, dynamic>>().toList();
+          return (d['properties'] as List)
+              .whereType<Map<String, dynamic>>()
+              .toList();
         }
       }
     } catch (_) {}
@@ -946,23 +1099,29 @@ class ObsBridge {
 
   Future<List<ObsFilterItem>> getFilters(String sourceName) async {
     try {
-      final raw = await _channel.invokeMethod<String>('getFilters', {'source': sourceName});
+      final raw = await _channel.invokeMethod<String>('getFilters', {
+        'source': sourceName,
+      });
       if (raw != null && raw.isNotEmpty) {
         final d = jsonDecode(raw);
         if (d is List) {
-          return d.whereType<Map<String, dynamic>>().map(ObsFilterItem.fromJson).toList();
+          return d
+              .whereType<Map<String, dynamic>>()
+              .map(ObsFilterItem.fromJson)
+              .toList();
         }
       }
     } catch (_) {}
     return [];
   }
 
-  Future<Map<String, dynamic>> filterAction(Map<String, dynamic> payload) async {
+  Future<Map<String, dynamic>> filterAction(
+    Map<String, dynamic> payload,
+  ) async {
     try {
-      final raw = await _channel.invokeMethod<String>(
-        'filterAction',
-        {'json': jsonEncode(payload)},
-      );
+      final raw = await _channel.invokeMethod<String>('filterAction', {
+        'json': jsonEncode(payload),
+      });
       if (raw != null && raw.isNotEmpty) {
         final d = jsonDecode(raw);
         if (d is Map<String, dynamic>) return d;
@@ -1022,7 +1181,9 @@ class ObsBridge {
           final list = <String>[];
           if (d['collections'] is List) {
             for (final e in (d['collections'] as List)) {
-              if (e is Map && e['name'] is String && (e['name'] as String).isNotEmpty) {
+              if (e is Map &&
+                  e['name'] is String &&
+                  (e['name'] as String).isNotEmpty) {
                 list.add(e['name'] as String);
               } else if (e is String && e.isNotEmpty) {
                 list.add(e);

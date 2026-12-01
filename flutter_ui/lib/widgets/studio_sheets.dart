@@ -12,8 +12,10 @@ Widget _keyboardSafeSheetFrame(
 }) {
   final mq = MediaQuery.of(ctx);
   final kb = mq.viewInsets.bottom;
-  final double maxH = (mq.size.height - kb - mq.viewPadding.top - 12)
-      .clamp(80.0, mq.size.height * maxFraction);
+  final double maxH = (mq.size.height - kb - mq.viewPadding.top - 12).clamp(
+    80.0,
+    mq.size.height * maxFraction,
+  );
   return Padding(
     padding: EdgeInsets.only(bottom: kb),
     child: SafeArea(
@@ -44,11 +46,36 @@ class _PlatformQuickPreset {
 }
 
 const List<_PlatformQuickPreset> _kQuickPlatforms = [
-  _PlatformQuickPreset('youtube', 'YouTube', 'rtmps://a.rtmp.youtube.com/live2', Color(0xFFFF0000)),
-  _PlatformQuickPreset('facebook', 'Facebook', 'rtmps://live-api-s.facebook.com:443/rtmp/', Color(0xFF1877F2)),
-  _PlatformQuickPreset('twitch', 'Twitch', 'rtmps://live.twitch.tv/app', Color(0xFF9146FF)),
-  _PlatformQuickPreset('kick', 'Kick', 'rtmps://fa723fc1b171.global-contribute.live-video.net/app', Color(0xFF53FC18)),
-  _PlatformQuickPreset('tiktok', 'TikTok', 'rtmps://push-rtmp-l11-us.tiktokv.com/game', Color(0xFFFE2C55)),
+  _PlatformQuickPreset(
+    'youtube',
+    'YouTube',
+    'rtmps://a.rtmp.youtube.com/live2',
+    Color(0xFFFF0000),
+  ),
+  _PlatformQuickPreset(
+    'facebook',
+    'Facebook',
+    'rtmps://live-api-s.facebook.com:443/rtmp/',
+    Color(0xFF1877F2),
+  ),
+  _PlatformQuickPreset(
+    'twitch',
+    'Twitch',
+    'rtmps://live.twitch.tv/app',
+    Color(0xFF9146FF),
+  ),
+  _PlatformQuickPreset(
+    'kick',
+    'Kick',
+    'rtmps://fa723fc1b171.global-contribute.live-video.net/app',
+    Color(0xFF53FC18),
+  ),
+  _PlatformQuickPreset(
+    'tiktok',
+    'TikTok',
+    'rtmps://push-rtmp-l11-us.tiktokv.com/game',
+    Color(0xFFFE2C55),
+  ),
   _PlatformQuickPreset('custom_rtmp', 'RTMP', 'rtmp://', Color(0xFF38BDF8)),
   _PlatformQuickPreset('srt', 'SRT', 'srt://', Color(0xFFE5AF24)),
 ];
@@ -90,12 +117,16 @@ Future<void> showMultistreamGoLiveSheet({
             cfg = await bridge.getSettings();
             ms = await bridge.getMultistream();
             for (final t in ms.targets) {
-              checkTargets.putIfAbsent(t.id, () => t.active || t.server.isNotEmpty);
+              checkTargets.putIfAbsent(
+                t.id,
+                () => t.active || t.server.isNotEmpty,
+              );
             }
             if (ctx.mounted) setSheet(() {});
           }
 
-          final bool anyLive = studioState.streaming ||
+          final bool anyLive =
+              studioState.streaming ||
               ms.targets.any((t) => t.active) ||
               ms.vertical.active;
 
@@ -105,148 +136,130 @@ Future<void> showMultistreamGoLiveSheet({
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
               child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(Icons.sensors_rounded, color: palette.liveRed, size: 20),
-                        const SizedBox(width: 8),
-                        Text(
-                          'Transmitir / Multistreaming',
-                          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w800, color: palette.text),
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.sensors_rounded,
+                        color: palette.liveRed,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        'Transmitir / Multistreaming',
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                          color: palette.text,
                         ),
-                        const Spacer(),
-                        OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            minimumSize: const Size(0, 30),
+                      ),
+                      const Spacer(),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
                           ),
-                          onPressed: busy
-                              ? null
-                              : () async {
-                                  await _showEditTargetDialog(
-                                    context: ctx,
-                                    bridge: bridge,
-                                    palette: palette,
-                                    existing: null,
-                                  );
-                                  await reload();
-                                },
-                          icon: const Icon(Icons.add_rounded, size: 15),
-                          label: const Text('Destino', style: TextStyle(fontSize: 11.5)),
+                          minimumSize: const Size(0, 30),
                         ),
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          onPressed: () => Navigator.pop(ctx),
-                          icon: Icon(Icons.close_rounded, color: palette.textMuted),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      'Seleccioná una o varias plataformas para transmitir en simultáneo (sincronizado con Escritorio):',
-                      style: TextStyle(fontSize: 11.5, color: palette.textMuted),
-                    ),
-                    const SizedBox(height: 10),
-
-                    // --- PRINCIPAL (service.json) ---
-                    _destinationCard(
-                      palette: palette,
-                      checked: checkMain,
-                      active: studioState.streaming,
-                      reconnecting: studioState.reconnecting,
-                      title: 'Principal · ${_friendlyPlatform(cfg.platform)}',
-                      subtitle: cfg.server.isNotEmpty
-                          ? '${cfg.server} · ${cfg.vBitrate} kbps'
-                          : 'Sin servidor configurado (toca editar)',
-                      badge: '16:9',
-                      onCheck: (v) => setSheet(() => checkMain = v),
-                      onEdit: () async {
-                        await _showEditMainStreamDialog(
-                          context: ctx,
-                          bridge: bridge,
-                          palette: palette,
-                          cfg: cfg,
-                        );
-                        await reload();
-                      },
-                      onToggleSingle: busy
-                          ? null
-                          : () async {
-                              setSheet(() => busy = true);
-                              final res = await bridge.executeAction(
-                                studioState.streaming
-                                    ? {'action': 'stop_stream'}
-                                    : {
-                                        'action': 'start_stream',
-                                        'platform': cfg.platform,
-                                        'server': cfg.server,
-                                        'key': cfg.key,
-                                      },
-                              );
-                              await onStateChanged();
-                              await reload();
-                              setSheet(() => busy = false);
-                              if (!res.ok && res.error.isNotEmpty) onSnack(res.error, isError: true);
-                            },
-                    ),
-
-                    // --- EXTRA MULTISTREAM TARGETS (android-multistream.json) ---
-                    for (final target in ms.targets)
-                      _destinationCard(
-                        palette: palette,
-                        checked: checkTargets[target.id] ?? false,
-                        active: target.active,
-                        reconnecting: target.reconnecting,
-                        title: target.name,
-                        subtitle: '${target.server} · ${target.bitrate} kbps',
-                        badge: target.vertical ? '9:16' : '16:9',
-                        onCheck: (v) => setSheet(() => checkTargets[target.id] = v),
-                        onEdit: () async {
-                          await _showEditTargetDialog(
-                            context: ctx,
-                            bridge: bridge,
-                            palette: palette,
-                            existing: target,
-                          );
-                          await reload();
-                        },
-                        onToggleSingle: busy
+                        onPressed: busy
                             ? null
                             : () async {
-                                setSheet(() => busy = true);
-                                final res = await bridge.multistreamAction({
-                                  'action': target.active ? 'stop_target' : 'start_target',
-                                  'id': target.id,
-                                });
-                                await onStateChanged();
+                                await _showEditTargetDialog(
+                                  context: ctx,
+                                  bridge: bridge,
+                                  palette: palette,
+                                  existing: null,
+                                );
                                 await reload();
-                                setSheet(() => busy = false);
-                                if (!res.ok && res.error.isNotEmpty) {
-                                  onSnack(res.error, isError: true);
-                                }
                               },
+                        icon: const Icon(Icons.add_rounded, size: 15),
+                        label: const Text(
+                          'Destino',
+                          style: TextStyle(fontSize: 11.5),
+                        ),
                       ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => Navigator.pop(ctx),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          color: palette.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Seleccioná una o varias plataformas para transmitir en simultáneo (sincronizado con Escritorio):',
+                    style: TextStyle(fontSize: 11.5, color: palette.textMuted),
+                  ),
+                  const SizedBox(height: 10),
 
-                    // --- VERTICAL 9:16 ---
+                  // --- PRINCIPAL (service.json) ---
+                  _destinationCard(
+                    palette: palette,
+                    checked: checkMain,
+                    active: studioState.streaming,
+                    reconnecting: studioState.reconnecting,
+                    title: 'Principal · ${_friendlyPlatform(cfg.platform)}',
+                    subtitle: cfg.server.isNotEmpty
+                        ? '${cfg.server} · ${cfg.vBitrate} kbps'
+                        : 'Sin servidor configurado (toca editar)',
+                    badge: '16:9',
+                    onCheck: (v) => setSheet(() => checkMain = v),
+                    onEdit: () async {
+                      await _showEditMainStreamDialog(
+                        context: ctx,
+                        bridge: bridge,
+                        palette: palette,
+                        cfg: cfg,
+                      );
+                      await reload();
+                    },
+                    onToggleSingle: busy
+                        ? null
+                        : () async {
+                            setSheet(() => busy = true);
+                            final res = await bridge.executeAction(
+                              studioState.streaming
+                                  ? {'action': 'stop_stream'}
+                                  : {
+                                      'action': 'start_stream',
+                                      'platform': cfg.platform,
+                                      'server': cfg.server,
+                                      'key': cfg.key,
+                                    },
+                            );
+                            await onStateChanged();
+                            await reload();
+                            setSheet(() => busy = false);
+                            if (!res.ok && res.error.isNotEmpty) {
+                              onSnack(res.error, isError: true);
+                            }
+                          },
+                  ),
+
+                  // --- EXTRA MULTISTREAM TARGETS (android-multistream.json) ---
+                  for (final target in ms.targets)
                     _destinationCard(
                       palette: palette,
-                      checked: checkVertical,
-                      active: ms.vertical.active,
-                      reconnecting: ms.vertical.reconnecting,
-                      title: 'Salida Vertical (Reels / TikTok / Shorts)',
-                      subtitle: ms.vertical.configured
-                          ? '${ms.vertical.server} · ${ms.vertical.bitrate} kbps'
-                          : 'No configurada (toca editar para configurar)',
-                      badge: '9:16',
-                      onCheck: (v) => setSheet(() => checkVertical = v),
+                      checked: checkTargets[target.id] ?? false,
+                      active: target.active,
+                      reconnecting: target.reconnecting,
+                      title: target.name,
+                      subtitle: '${target.server} · ${target.bitrate} kbps',
+                      badge: target.vertical ? '9:16' : '16:9',
+                      onCheck: (v) =>
+                          setSheet(() => checkTargets[target.id] = v),
                       onEdit: () async {
-                        await _showEditVerticalDialog(
+                        await _showEditTargetDialog(
                           context: ctx,
                           bridge: bridge,
                           palette: palette,
-                          vert: ms.vertical,
+                          existing: target,
                         );
                         await reload();
                       },
@@ -255,7 +268,10 @@ Future<void> showMultistreamGoLiveSheet({
                           : () async {
                               setSheet(() => busy = true);
                               final res = await bridge.multistreamAction({
-                                'action': ms.vertical.active ? 'stop_vertical' : 'start_vertical',
+                                'action': target.active
+                                    ? 'stop_target'
+                                    : 'start_target',
+                                'id': target.id,
                               });
                               await onStateChanged();
                               await reload();
@@ -266,111 +282,171 @@ Future<void> showMultistreamGoLiveSheet({
                             },
                     ),
 
-                    const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        if (anyLive) ...[
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: palette.liveRed,
-                                side: BorderSide(color: palette.liveRed),
-                              ),
-                              onPressed: busy
-                                  ? null
-                                  : () async {
-                                      setSheet(() => busy = true);
-                                      await bridge.multistreamAction({'action': 'stop_all'});
-                                      await onStateChanged();
-                                      if (ctx.mounted) Navigator.pop(ctx);
-                                      onSnack('Todas las transmisiones detenidas');
-                                    },
-                              icon: const Icon(Icons.stop_circle_rounded, size: 17),
-                              label: const Text('Detener todo', style: TextStyle(fontSize: 12)),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                        ],
+                  // --- VERTICAL 9:16 ---
+                  _destinationCard(
+                    palette: palette,
+                    checked: checkVertical,
+                    active: ms.vertical.active,
+                    reconnecting: ms.vertical.reconnecting,
+                    title: 'Salida Vertical (Reels / TikTok / Shorts)',
+                    subtitle: ms.vertical.configured
+                        ? '${ms.vertical.server} · ${ms.vertical.bitrate} kbps'
+                        : 'No configurada (toca editar para configurar)',
+                    badge: '9:16',
+                    onCheck: (v) => setSheet(() => checkVertical = v),
+                    onEdit: () async {
+                      await _showEditVerticalDialog(
+                        context: ctx,
+                        bridge: bridge,
+                        palette: palette,
+                        vert: ms.vertical,
+                      );
+                      await reload();
+                    },
+                    onToggleSingle: busy
+                        ? null
+                        : () async {
+                            setSheet(() => busy = true);
+                            final res = await bridge.multistreamAction({
+                              'action': ms.vertical.active
+                                  ? 'stop_vertical'
+                                  : 'start_vertical',
+                            });
+                            await onStateChanged();
+                            await reload();
+                            setSheet(() => busy = false);
+                            if (!res.ok && res.error.isNotEmpty) {
+                              onSnack(res.error, isError: true);
+                            }
+                          },
+                  ),
+
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      if (anyLive) ...[
                         Expanded(
-                          flex: 2,
-                          child: FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: palette.liveRed,
-                              foregroundColor: Colors.white,
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: palette.liveRed,
+                              side: BorderSide(color: palette.liveRed),
                             ),
                             onPressed: busy
                                 ? null
                                 : () async {
                                     setSheet(() => busy = true);
-                                    final List<String> errors = [];
-                                    int started = 0;
-
-                                    if (checkMain && !studioState.streaming) {
-                                      final r = await bridge.executeAction({
-                                        'action': 'start_stream',
-                                        'platform': cfg.platform,
-                                        'server': cfg.server,
-                                        'key': cfg.key,
-                                      });
-                                      if (r.ok) {
-                                        started++;
-                                      } else {
-                                        errors.add('Principal: ${r.error}');
-                                      }
-                                    }
-                                    for (final t in ms.targets) {
-                                      if ((checkTargets[t.id] ?? false) && !t.active) {
-                                        final r = await bridge.multistreamAction({
-                                          'action': 'start_target',
-                                          'id': t.id,
-                                        });
-                                        if (r.ok) {
-                                          started++;
-                                        } else {
-                                          errors.add('${t.name}: ${r.error}');
-                                        }
-                                      }
-                                    }
-                                    if (checkVertical && !ms.vertical.active) {
-                                      final r = await bridge.multistreamAction({
-                                        'action': 'start_vertical',
-                                      });
-                                      if (r.ok) {
-                                        started++;
-                                      } else {
-                                        errors.add('Vertical: ${r.error}');
-                                      }
-                                    }
-
+                                    await bridge.multistreamAction({
+                                      'action': 'stop_all',
+                                    });
                                     await onStateChanged();
-                                    setSheet(() => busy = false);
-                                    if (errors.isNotEmpty) {
-                                      onSnack(errors.join(' · '), isError: true);
-                                    } else if (started > 0) {
-                                      if (ctx.mounted) Navigator.pop(ctx);
-                                      onSnack('Transmitiendo en $started destino(s)');
-                                    } else {
-                                      onSnack('Selecciona al menos un destino inactivo');
-                                    }
+                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    onSnack(
+                                      'Todas las transmisiones detenidas',
+                                    );
                                   },
-                            icon: busy
-                                ? const SizedBox(
-                                    width: 15,
-                                    height: 15,
-                                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                                  )
-                                : const Icon(Icons.sensors_rounded, size: 17),
-                            label: Text(
-                              busy ? 'Conectando...' : 'INICIAR SELECCIONADOS',
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                            icon: const Icon(
+                              Icons.stop_circle_rounded,
+                              size: 17,
+                            ),
+                            label: const Text(
+                              'Detener todo',
+                              style: TextStyle(fontSize: 12),
                             ),
                           ),
                         ),
+                        const SizedBox(width: 8),
                       ],
-                    ),
-                  ],
-                ),
+                      Expanded(
+                        flex: 2,
+                        child: FilledButton.icon(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: palette.liveRed,
+                            foregroundColor: Colors.white,
+                          ),
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  setSheet(() => busy = true);
+                                  final List<String> errors = [];
+                                  int started = 0;
+
+                                  if (checkMain && !studioState.streaming) {
+                                    final r = await bridge.executeAction({
+                                      'action': 'start_stream',
+                                      'platform': cfg.platform,
+                                      'server': cfg.server,
+                                      'key': cfg.key,
+                                    });
+                                    if (r.ok) {
+                                      started++;
+                                    } else {
+                                      errors.add('Principal: ${r.error}');
+                                    }
+                                  }
+                                  for (final t in ms.targets) {
+                                    if ((checkTargets[t.id] ?? false) &&
+                                        !t.active) {
+                                      final r = await bridge.multistreamAction({
+                                        'action': 'start_target',
+                                        'id': t.id,
+                                      });
+                                      if (r.ok) {
+                                        started++;
+                                      } else {
+                                        errors.add('${t.name}: ${r.error}');
+                                      }
+                                    }
+                                  }
+                                  if (checkVertical && !ms.vertical.active) {
+                                    final r = await bridge.multistreamAction({
+                                      'action': 'start_vertical',
+                                    });
+                                    if (r.ok) {
+                                      started++;
+                                    } else {
+                                      errors.add('Vertical: ${r.error}');
+                                    }
+                                  }
+
+                                  await onStateChanged();
+                                  setSheet(() => busy = false);
+                                  if (errors.isNotEmpty) {
+                                    onSnack(errors.join(' · '), isError: true);
+                                  } else if (started > 0) {
+                                    if (ctx.mounted) Navigator.pop(ctx);
+                                    onSnack(
+                                      'Transmitiendo en $started destino(s)',
+                                    );
+                                  } else {
+                                    onSnack(
+                                      'Selecciona al menos un destino inactivo',
+                                    );
+                                  }
+                                },
+                          icon: busy
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(Icons.sensors_rounded, size: 17),
+                          label: Text(
+                            busy ? 'Conectando...' : 'INICIAR SELECCIONADOS',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
+            ),
           );
         },
       );
@@ -426,30 +502,47 @@ Widget _destinationCard({
                       title,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: palette.text),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: palette.text,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 5,
+                      vertical: 1,
+                    ),
                     decoration: BoxDecoration(
                       color: palette.bgWindow,
                       borderRadius: BorderRadius.circular(3),
                       border: Border.all(color: palette.borderStrong),
                     ),
-                    child: Text(badge, style: TextStyle(fontSize: 9.5, color: palette.textMuted)),
+                    child: Text(
+                      badge,
+                      style: TextStyle(fontSize: 9.5, color: palette.textMuted),
+                    ),
                   ),
                   if (active) ...[
                     const SizedBox(width: 5),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
                       decoration: BoxDecoration(
                         color: palette.liveRed,
                         borderRadius: BorderRadius.circular(3),
                       ),
                       child: Text(
                         reconnecting ? 'RECON...' : 'EN VIVO',
-                        style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: Colors.white),
+                        style: const TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
                       ),
                     ),
                   ],
@@ -503,48 +596,61 @@ Future<void> _showEditMainStreamDialog({
       builder: (ctx, setD) => AlertDialog(
         scrollable: true,
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        title: const Text('Emisión principal', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+        title: const Text(
+          'Emisión principal',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-              Wrap(
-                spacing: 5,
-                runSpacing: 5,
-                children: [
-                  for (final p in _kQuickPlatforms)
-                    ChoiceChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text(p.label, style: const TextStyle(fontSize: 11)),
-                      selected: plat == p.id,
-                      onSelected: (_) => setD(() {
-                        plat = p.id;
-                        srvCtrl.text = p.server;
-                      }),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: srvCtrl,
-                decoration: const InputDecoration(labelText: 'Servidor RTMP / RTMPS / SRT'),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                controller: keyCtrl,
-                obscureText: obscure,
-                decoration: InputDecoration(
-                  labelText: 'Clave de emisión',
-                  suffixIcon: IconButton(
-                    icon: Icon(obscure ? Icons.visibility_rounded : Icons.visibility_off_rounded, size: 18),
-                    onPressed: () => setD(() => obscure = !obscure),
+            Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              children: [
+                for (final p in _kQuickPlatforms)
+                  ChoiceChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(p.label, style: const TextStyle(fontSize: 11)),
+                    selected: plat == p.id,
+                    onSelected: (_) => setD(() {
+                      plat = p.id;
+                      srvCtrl.text = p.server;
+                    }),
                   ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: srvCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Servidor RTMP / RTMPS / SRT',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: keyCtrl,
+              obscureText: obscure,
+              decoration: InputDecoration(
+                labelText: 'Clave de emisión',
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    obscure
+                        ? Icons.visibility_rounded
+                        : Icons.visibility_off_rounded,
+                    size: 18,
+                  ),
+                  onPressed: () => setD(() => obscure = !obscure),
                 ),
               ),
-            ],
+            ),
+          ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
           FilledButton(
             onPressed: () async {
               cfg.platform = plat;
@@ -569,7 +675,9 @@ Future<void> _showEditTargetDialog({
   required ObsMultistreamTarget? existing,
 }) async {
   final nameCtrl = TextEditingController(text: existing?.name ?? 'YouTube');
-  final srvCtrl = TextEditingController(text: existing?.server ?? 'rtmps://a.rtmp.youtube.com/live2');
+  final srvCtrl = TextEditingController(
+    text: existing?.server ?? 'rtmps://a.rtmp.youtube.com/live2',
+  );
   final keyCtrl = TextEditingController(text: existing?.key ?? '');
   double bitrate = (existing?.bitrate ?? 4000).toDouble().clamp(500, 15000);
   bool vertical = existing?.vertical ?? false;
@@ -589,71 +697,100 @@ Future<void> _showEditTargetDialog({
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-              Wrap(
-                spacing: 5,
-                runSpacing: 5,
-                children: [
-                  for (final p in _kQuickPlatforms.where((e) => e.id != 'srt'))
-                    ActionChip(
-                      visualDensity: VisualDensity.compact,
-                      label: Text(p.label, style: const TextStyle(fontSize: 11)),
-                      onPressed: () => setD(() {
-                        nameCtrl.text = p.label;
-                        srvCtrl.text = p.server;
-                      }),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Nombre (ej. YouTube, Kick)')),
-              const SizedBox(height: 8),
-              TextField(controller: srvCtrl, decoration: const InputDecoration(labelText: 'Servidor RTMP / RTMPS')),
-              const SizedBox(height: 8),
-              TextField(
-                controller: keyCtrl,
-                obscureText: obscure,
-                decoration: InputDecoration(
-                  labelText: 'Clave de emisión',
-                  suffixIcon: IconButton(
-                    icon: Icon(obscure ? Icons.visibility_rounded : Icons.visibility_off_rounded, size: 18),
-                    onPressed: () => setD(() => obscure = !obscure),
+            Wrap(
+              spacing: 5,
+              runSpacing: 5,
+              children: [
+                for (final p in _kQuickPlatforms.where((e) => e.id != 'srt'))
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(p.label, style: const TextStyle(fontSize: 11)),
+                    onPressed: () => setD(() {
+                      nameCtrl.text = p.label;
+                      srvCtrl.text = p.server;
+                    }),
                   ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: nameCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Nombre (ej. YouTube, Kick)',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: srvCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Servidor RTMP / RTMPS',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: keyCtrl,
+              obscureText: obscure,
+              decoration: InputDecoration(
+                labelText: 'Clave de emisión',
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    obscure
+                        ? Icons.visibility_rounded
+                        : Icons.visibility_off_rounded,
+                    size: 18,
+                  ),
+                  onPressed: () => setD(() => obscure = !obscure),
                 ),
               ),
-              const SizedBox(height: 8),
-              Text('Bitrate: ${bitrate.round()} kbps', style: TextStyle(fontSize: 12, color: palette.text)),
-              Slider(
-                value: bitrate,
-                min: 1000,
-                max: 12000,
-                divisions: 22,
-                onChanged: (v) => setD(() => bitrate = v),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Bitrate: ${bitrate.round()} kbps',
+              style: TextStyle(fontSize: 12, color: palette.text),
+            ),
+            Slider(
+              value: bitrate,
+              min: 1000,
+              max: 12000,
+              divisions: 22,
+              onChanged: (v) => setD(() => bitrate = v),
+            ),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Formato Vertical 9:16',
+                style: TextStyle(fontSize: 12.5),
               ),
-              SwitchListTile(
-                dense: true,
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Formato Vertical 9:16', style: TextStyle(fontSize: 12.5)),
-                value: vertical,
-                onChanged: (v) => setD(() => vertical = v),
-              ),
-            ],
+              value: vertical,
+              onChanged: (v) => setD(() => vertical = v),
+            ),
+          ],
         ),
         actions: [
           if (existing != null)
             TextButton(
               onPressed: () async {
-                await bridge.multistreamAction({'action': 'delete_target', 'id': existing.id});
+                await bridge.multistreamAction({
+                  'action': 'delete_target',
+                  'id': existing.id,
+                });
                 if (ctx.mounted) Navigator.pop(ctx);
               },
               child: Text('Eliminar', style: TextStyle(color: palette.liveRed)),
             ),
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
           FilledButton(
             onPressed: () async {
               await bridge.multistreamAction({
                 'action': 'save_target',
                 if (existing != null) 'id': existing.id,
-                'name': nameCtrl.text.trim().isEmpty ? 'Destino' : nameCtrl.text.trim(),
+                'name': nameCtrl.text.trim().isEmpty
+                    ? 'Destino'
+                    : nameCtrl.text.trim(),
                 'server': srvCtrl.text.trim(),
                 'key': keyCtrl.text.trim(),
                 'bitrate': bitrate.round(),
@@ -688,46 +825,65 @@ Future<void> _showEditVerticalDialog({
       builder: (ctx, setD) => AlertDialog(
         scrollable: true,
         insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        title: const Text('Salida Vertical 9:16', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+        title: const Text(
+          'Salida Vertical 9:16',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+        ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-              TextField(controller: srvCtrl, decoration: const InputDecoration(labelText: 'Servidor RTMP / RTMPS')),
-              const SizedBox(height: 8),
-              TextField(
-                controller: keyCtrl,
-                obscureText: obscure,
-                decoration: InputDecoration(
-                  labelText: 'Clave de emisión',
-                  suffixIcon: IconButton(
-                    icon: Icon(obscure ? Icons.visibility_rounded : Icons.visibility_off_rounded, size: 18),
-                    onPressed: () => setD(() => obscure = !obscure),
+            TextField(
+              controller: srvCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Servidor RTMP / RTMPS',
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: keyCtrl,
+              obscureText: obscure,
+              decoration: InputDecoration(
+                labelText: 'Clave de emisión',
+                suffixIcon: IconButton(
+                  icon: Icon(
+                    obscure
+                        ? Icons.visibility_rounded
+                        : Icons.visibility_off_rounded,
+                    size: 18,
                   ),
+                  onPressed: () => setD(() => obscure = !obscure),
                 ),
               ),
-              const SizedBox(height: 10),
-              SegmentedButton<int>(
-                segments: const [
-                  ButtonSegment(value: 0, label: Text('720x1280')),
-                  ButtonSegment(value: 1, label: Text('1080x1920')),
-                ],
-                selected: {res == 1 ? 1 : 0},
-                onSelectionChanged: (s) => setD(() => res = s.first),
-              ),
-              const SizedBox(height: 8),
-              Text('Bitrate: ${bitrate.round()} kbps', style: TextStyle(fontSize: 12, color: palette.text)),
-              Slider(
-                value: bitrate,
-                min: 1000,
-                max: 10000,
-                divisions: 18,
-                onChanged: (v) => setD(() => bitrate = v),
-              ),
-            ],
+            ),
+            const SizedBox(height: 10),
+            SegmentedButton<int>(
+              segments: const [
+                ButtonSegment(value: 0, label: Text('720x1280')),
+                ButtonSegment(value: 1, label: Text('1080x1920')),
+              ],
+              selected: {res == 1 ? 1 : 0},
+              onSelectionChanged: (s) => setD(() => res = s.first),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Bitrate: ${bitrate.round()} kbps',
+              style: TextStyle(fontSize: 12, color: palette.text),
+            ),
+            Slider(
+              value: bitrate,
+              min: 1000,
+              max: 10000,
+              divisions: 18,
+              onChanged: (v) => setD(() => bitrate = v),
+            ),
+          ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancelar'),
+          ),
           FilledButton(
             onPressed: () async {
               await bridge.multistreamAction({
@@ -776,7 +932,8 @@ Future<String?> showAddSourceSheet({
           final filtered = catalog.sources.where((s) {
             if (filterText.isEmpty) return true;
             final q = filterText.toLowerCase();
-            return s.name.toLowerCase().contains(q) || s.id.toLowerCase().contains(q);
+            return s.name.toLowerCase().contains(q) ||
+                s.id.toLowerCase().contains(q);
           }).toList();
 
           Widget buildSourceTile(ObsTypeEntry item) {
@@ -794,7 +951,10 @@ Future<String?> showAddSourceSheet({
                 }
               },
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
                 decoration: BoxDecoration(
                   color: palette.bgButton,
                   borderRadius: BorderRadius.circular(4),
@@ -804,7 +964,9 @@ Future<String?> showAddSourceSheet({
                   children: [
                     Icon(
                       item.video
-                          ? (item.audio ? Icons.videocam_rounded : Icons.image_rounded)
+                          ? (item.audio
+                                ? Icons.videocam_rounded
+                                : Icons.image_rounded)
                           : Icons.mic_rounded,
                       size: 18,
                       color: palette.primaryLight,
@@ -829,14 +991,22 @@ Future<String?> showAddSourceSheet({
 
           final header = Row(
             children: [
-              Icon(Icons.add_box_rounded, color: palette.primaryLight, size: 20),
+              Icon(
+                Icons.add_box_rounded,
+                color: palette.primaryLight,
+                size: 20,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   'Agregar fuente a la escena',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: palette.text),
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: palette.text,
+                  ),
                 ),
               ),
               IconButton(
@@ -976,12 +1146,53 @@ Future<void> showDynamicPropertiesSheet({
             final type = p['type'] as String? ?? '';
             final enabled = (p['enabled'] as bool?) ?? true;
 
+            if (type == 'info') {
+              final message = '${p['value'] ?? label}';
+              final isError =
+                  message.toLowerCase().contains('no se pudo') ||
+                  message.toLowerCase().contains('no exporta') ||
+                  message.toLowerCase().contains('no se reconoce');
+              return Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: palette.bgButton,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: palette.borderStrong),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      isError
+                          ? Icons.error_outline_rounded
+                          : Icons.info_outline_rounded,
+                      size: 17,
+                      color: isError ? palette.liveRed : palette.primaryLight,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        message,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: isError ? palette.liveRed : palette.textMuted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+
             if (type == 'bool') {
               final v = (localVals[name] as bool?) ?? false;
               return SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: Text(label, style: TextStyle(fontSize: 13, color: palette.text)),
+                title: Text(
+                  label,
+                  style: TextStyle(fontSize: 13, color: palette.text),
+                ),
                 value: v,
                 onChanged: enabled
                     ? (nv) {
@@ -997,15 +1208,23 @@ Future<void> showDynamicPropertiesSheet({
               final min = (p['min'] as num?)?.toDouble() ?? 0.0;
               final max = (p['max'] as num?)?.toDouble() ?? 100.0;
               final suffix = (p['suffix'] as String?) ?? '';
-              final cur = ((localVals[name] as num?)?.toDouble() ?? min).clamp(min, max);
-              final displayVal = isInt ? '${cur.round()}$suffix' : '${cur.toStringAsFixed(2)}$suffix';
+              final cur = ((localVals[name] as num?)?.toDouble() ?? min).clamp(
+                min,
+                max,
+              );
+              final displayVal = isInt
+                  ? '${cur.round()}$suffix'
+                  : '${cur.toStringAsFixed(2)}$suffix';
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
                       Expanded(
-                        child: Text(label, style: TextStyle(fontSize: 12.5, color: palette.text)),
+                        child: Text(
+                          label,
+                          style: TextStyle(fontSize: 12.5, color: palette.text),
+                        ),
                       ),
                       Text(
                         displayVal,
@@ -1023,7 +1242,9 @@ Future<void> showDynamicPropertiesSheet({
                       min: min,
                       max: max,
                       onChanged: enabled
-                          ? (nv) => setSheet(() => localVals[name] = isInt ? nv.round() : nv)
+                          ? (nv) => setSheet(
+                              () => localVals[name] = isInt ? nv.round() : nv,
+                            )
                           : null,
                       onChangeEnd: enabled
                           ? (nv) => pushPatch({name: isInt ? nv.round() : nv})
@@ -1050,10 +1271,48 @@ Future<void> showDynamicPropertiesSheet({
 
             if (type == 'path') {
               final ctrl = textCtrls[name] ?? TextEditingController();
+              const vtuberExtensions = <String, List<String>>{
+                'plugin_path': ['so'],
+                'live2d_file': ['zip'],
+                'vrm_file': ['vrm', 'glb'],
+                'vrma_file': ['vrma', 'glb'],
+                'inochi_file': ['inp', 'inx'],
+                'veadomini_file': ['veadomini', 'zip'],
+                'png_idle': ['png', 'webp', 'gif'],
+                'png_talk': ['png', 'webp', 'gif'],
+                'png_blink': ['png', 'webp', 'gif'],
+                'png_blink_talk': ['png', 'webp', 'gif'],
+              };
+              final extensions = vtuberExtensions[name] ?? const <String>[];
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(label, style: TextStyle(fontSize: 12, color: palette.textMuted)),
+                  Text(
+                    label,
+                    style: TextStyle(fontSize: 12, color: palette.textMuted),
+                  ),
+                  if (name == 'plugin_path')
+                    const Padding(
+                      padding: EdgeInsets.only(top: 3),
+                      child: Text(
+                        'Usa un VST2 compilado para Android ARM64 (.so). Los plugins VST3 y DLL de escritorio no se pueden cargar en Android.',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: Color(0xFF94A3B8),
+                        ),
+                      ),
+                    ),
+                  if (name == 'live2d_file')
+                    const Padding(
+                      padding: EdgeInsets.only(top: 3),
+                      child: Text(
+                        'Elige el ZIP completo del modelo para conservar texturas y archivos relacionados.',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: Color(0xFF94A3B8),
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 4),
                   Row(
                     children: [
@@ -1069,7 +1328,9 @@ Future<void> showDynamicPropertiesSheet({
                       OutlinedButton.icon(
                         onPressed: enabled
                             ? () async {
-                                final picked = await bridge.pickBugMedia();
+                                final picked = await bridge.pickFile(
+                                  extensions: extensions,
+                                );
                                 if (picked != null) {
                                   ctrl.text = picked.path;
                                   await pushPatch({name: picked.path});
@@ -1077,7 +1338,10 @@ Future<void> showDynamicPropertiesSheet({
                               }
                             : null,
                         icon: const Icon(Icons.folder_open_rounded, size: 16),
-                        label: const Text('Elegir', style: TextStyle(fontSize: 11.5)),
+                        label: const Text(
+                          'Elegir',
+                          style: TextStyle(fontSize: 11.5),
+                        ),
                       ),
                     ],
                   ),
@@ -1092,7 +1356,9 @@ Future<void> showDynamicPropertiesSheet({
               final curVal = localVals[name];
               final hasMatch = opts.any((o) => o['value'] == curVal);
               return DropdownButtonFormField<dynamic>(
-                initialValue: hasMatch ? curVal : (opts.isNotEmpty ? opts.first['value'] : null),
+                initialValue: hasMatch
+                    ? curVal
+                    : (opts.isNotEmpty ? opts.first['value'] : null),
                 isExpanded: true,
                 decoration: InputDecoration(labelText: label),
                 dropdownColor: palette.bgBase,
@@ -1119,15 +1385,25 @@ Future<void> showDynamicPropertiesSheet({
             }
 
             if (type == 'color') {
-              final int curAbgr = (localVals[name] as num?)?.toInt() ?? 0xFFFFFFFF;
+              final int curAbgr =
+                  (localVals[name] as num?)?.toInt() ?? 0xFFFFFFFF;
               const swatches = <int>[
-                0xFFFFFFFF, 0xFF000000, 0xFF00FF00, 0xFFFF0000,
-                0xFF0000FF, 0xFF00FFFF, 0xFFFF00FF, 0xFFFFFF00,
+                0xFFFFFFFF,
+                0xFF000000,
+                0xFF00FF00,
+                0xFFFF0000,
+                0xFF0000FF,
+                0xFF00FFFF,
+                0xFFFF00FF,
+                0xFFFFFF00,
               ];
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(label, style: TextStyle(fontSize: 12.5, color: palette.text)),
+                  Text(
+                    label,
+                    style: TextStyle(fontSize: 12.5, color: palette.text),
+                  ),
                   const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,
@@ -1136,7 +1412,8 @@ Future<void> showDynamicPropertiesSheet({
                       final r = abgr & 0xFF;
                       final g = (abgr >> 8) & 0xFF;
                       final b = (abgr >> 16) & 0xFF;
-                      final selected = (curAbgr & 0x00FFFFFF) == (abgr & 0x00FFFFFF);
+                      final selected =
+                          (curAbgr & 0x00FFFFFF) == (abgr & 0x00FFFFFF);
                       return InkWell(
                         onTap: enabled
                             ? () {
@@ -1151,7 +1428,9 @@ Future<void> showDynamicPropertiesSheet({
                             color: Color.fromARGB(255, r, g, b),
                             borderRadius: BorderRadius.circular(4),
                             border: Border.all(
-                              color: selected ? palette.primaryLight : palette.borderStrong,
+                              color: selected
+                                  ? palette.primaryLight
+                                  : palette.borderStrong,
                               width: selected ? 2.5 : 1,
                             ),
                           ),
@@ -1186,7 +1465,10 @@ Future<void> showDynamicPropertiesSheet({
               );
             }
 
-            return Text(label, style: TextStyle(fontSize: 11.5, color: palette.textMuted));
+            return Text(
+              label,
+              style: TextStyle(fontSize: 11.5, color: palette.textMuted),
+            );
           }
 
           final header = Row(
@@ -1200,7 +1482,11 @@ Future<void> showDynamicPropertiesSheet({
                       : 'Filtro · $filterName',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: palette.text),
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                    color: palette.text,
+                  ),
                 ),
               ),
               IconButton(
@@ -1220,7 +1506,11 @@ Future<void> showDynamicPropertiesSheet({
                   patch[e.key] = e.value.text;
                 }
                 if (patch.isNotEmpty) {
-                  await bridge.updateProperties(sourceName, patch, filterName: filterName);
+                  await bridge.updateProperties(
+                    sourceName,
+                    patch,
+                    filterName: filterName,
+                  );
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
               },
@@ -1241,10 +1531,7 @@ Future<void> showDynamicPropertiesSheet({
                         SliverToBoxAdapter(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              header,
-                              const Divider(height: 12),
-                            ],
+                            children: [header, const Divider(height: 12)],
                           ),
                         ),
                         if (props.isEmpty)
@@ -1254,7 +1541,10 @@ Future<void> showDynamicPropertiesSheet({
                               child: Center(
                                 child: Text(
                                   'Esta fuente/filtro no tiene propiedades editables.',
-                                  style: TextStyle(color: palette.textMuted, fontSize: 12.5),
+                                  style: TextStyle(
+                                    color: palette.textMuted,
+                                    fontSize: 12.5,
+                                  ),
                                 ),
                               ),
                             ),
@@ -1262,7 +1552,8 @@ Future<void> showDynamicPropertiesSheet({
                         else
                           SliverList.separated(
                             itemCount: props.length,
-                            separatorBuilder: (_, _) => const SizedBox(height: 10),
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 10),
                             itemBuilder: (_, i) => buildPropRow(i),
                           ),
                         SliverToBoxAdapter(
@@ -1284,12 +1575,16 @@ Future<void> showDynamicPropertiesSheet({
                             ? Center(
                                 child: Text(
                                   'Esta fuente/filtro no tiene propiedades editables.',
-                                  style: TextStyle(color: palette.textMuted, fontSize: 12.5),
+                                  style: TextStyle(
+                                    color: palette.textMuted,
+                                    fontSize: 12.5,
+                                  ),
                                 ),
                               )
                             : ListView.separated(
                                 itemCount: props.length,
-                                separatorBuilder: (_, _) => const SizedBox(height: 10),
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: 10),
                                 itemBuilder: (_, i) => buildPropRow(i),
                               ),
                       ),
@@ -1317,9 +1612,20 @@ Future<void> showSourceFiltersSheet({
   required ObsBridge bridge,
   required ObsThemePalette palette,
   required String sourceName,
+  bool audioOnly = false,
 }) async {
-  var filters = await bridge.getFilters(sourceName);
+  bool matchesMedia(ObsFilterItem filter) =>
+      audioOnly ? filter.audio : filter.video && !filter.audio;
+
+  var filters = (await bridge.getFilters(
+    sourceName,
+  )).where(matchesMedia).toList();
   final catalog = await bridge.getCatalog();
+  final availableFilters = catalog.filters
+      .where(
+        (filter) => audioOnly ? filter.audio : filter.video && !filter.audio,
+      )
+      .toList();
   if (!context.mounted) return;
 
   await showModalBottomSheet<void>(
@@ -1334,7 +1640,9 @@ Future<void> showSourceFiltersSheet({
       return StatefulBuilder(
         builder: (ctx, setSheet) {
           Future<void> reload() async {
-            filters = await bridge.getFilters(sourceName);
+            filters = (await bridge.getFilters(
+              sourceName,
+            )).where(matchesMedia).toList();
             if (ctx.mounted) setSheet(() {});
           }
 
@@ -1348,40 +1656,65 @@ Future<void> showSourceFiltersSheet({
                 children: [
                   Row(
                     children: [
-                      Icon(Icons.auto_fix_high_rounded, color: palette.primaryLight, size: 19),
+                      Icon(
+                        Icons.auto_fix_high_rounded,
+                        color: palette.primaryLight,
+                        size: 19,
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
                           'Filtros · $sourceName',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: palette.text),
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: palette.text,
+                          ),
                         ),
                       ),
                       OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
                           minimumSize: const Size(0, 30),
                         ),
                         onPressed: () async {
                           final picked = await showDialog<ObsTypeEntry>(
                             context: ctx,
                             builder: (dCtx) {
-                              final dH = (MediaQuery.sizeOf(dCtx).height * 0.52).clamp(140.0, 320.0);
+                              final dH = (MediaQuery.sizeOf(dCtx).height * 0.52)
+                                  .clamp(140.0, 320.0);
                               return AlertDialog(
-                                insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                                title: const Text('Agregar filtro', style: TextStyle(fontSize: 15)),
+                                insetPadding: const EdgeInsets.symmetric(
+                                  horizontal: 20,
+                                  vertical: 12,
+                                ),
+                                title: const Text(
+                                  'Agregar filtro',
+                                  style: TextStyle(fontSize: 15),
+                                ),
                                 content: SizedBox(
                                   width: 340,
                                   height: dH,
                                   child: ListView.separated(
-                                    itemCount: catalog.filters.length,
-                                    separatorBuilder: (_, _) => const SizedBox(height: 4),
+                                    itemCount: availableFilters.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(height: 4),
                                     itemBuilder: (_, idx) {
-                                      final f = catalog.filters[idx];
+                                      final f = availableFilters[idx];
                                       return ListTile(
                                         dense: true,
-                                        title: Text(f.name, style: TextStyle(fontSize: 13, color: palette.text)),
+                                        title: Text(
+                                          f.name,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: palette.text,
+                                          ),
+                                        ),
                                         onTap: () => Navigator.pop(dCtx, f),
                                       );
                                     },
@@ -1401,12 +1734,18 @@ Future<void> showSourceFiltersSheet({
                           }
                         },
                         icon: const Icon(Icons.add_rounded, size: 15),
-                        label: const Text('Filtro', style: TextStyle(fontSize: 11.5)),
+                        label: const Text(
+                          'Filtro',
+                          style: TextStyle(fontSize: 11.5),
+                        ),
                       ),
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         onPressed: () => Navigator.pop(ctx),
-                        icon: Icon(Icons.close_rounded, color: palette.textMuted),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          color: palette.textMuted,
+                        ),
                       ),
                     ],
                   ),
@@ -1416,20 +1755,29 @@ Future<void> showSourceFiltersSheet({
                         ? Center(
                             child: Text(
                               'Esta fuente aún no tiene filtros.',
-                              style: TextStyle(color: palette.textMuted, fontSize: 12.5),
+                              style: TextStyle(
+                                color: palette.textMuted,
+                                fontSize: 12.5,
+                              ),
                             ),
                           )
                         : ListView.separated(
                             itemCount: filters.length,
-                            separatorBuilder: (_, _) => const SizedBox(height: 6),
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(height: 6),
                             itemBuilder: (_, i) {
                               final flt = filters[i];
                               return Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
                                 decoration: BoxDecoration(
                                   color: palette.bgButton,
                                   borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(color: palette.borderStrong),
+                                  border: Border.all(
+                                    color: palette.borderStrong,
+                                  ),
                                 ),
                                 child: Row(
                                   children: [
@@ -1452,7 +1800,9 @@ Future<void> showSourceFiltersSheet({
                                         style: TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.w600,
-                                          color: flt.enabled ? palette.text : palette.textMuted,
+                                          color: flt.enabled
+                                              ? palette.text
+                                              : palette.textMuted,
                                         ),
                                       ),
                                     ),
@@ -1468,7 +1818,11 @@ Future<void> showSourceFiltersSheet({
                                           filterName: flt.name,
                                         );
                                       },
-                                      icon: Icon(Icons.tune_rounded, size: 18, color: palette.primaryLight),
+                                      icon: Icon(
+                                        Icons.tune_rounded,
+                                        size: 18,
+                                        color: palette.primaryLight,
+                                      ),
                                     ),
                                     IconButton(
                                       visualDensity: VisualDensity.compact,
@@ -1481,7 +1835,11 @@ Future<void> showSourceFiltersSheet({
                                         });
                                         await reload();
                                       },
-                                      icon: Icon(Icons.delete_outline_rounded, size: 18, color: palette.liveRed),
+                                      icon: Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 18,
+                                        color: palette.liveRed,
+                                      ),
                                     ),
                                   ],
                                 ),

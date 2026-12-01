@@ -29,8 +29,8 @@ obs-outputs,2,Reutilizar RTMP y MP4; portar sockets TLS rutas y empaquetado,5
 obs-qsv11,3,Intel Quick Sync x86 de escritorio,8
 obs-text,3,GDI Windows; adaptar text-freetype2,6
 obs-transitions,1,Lógica C y API libobs reutilizables; efectos dependen del backend GLES y medios para stinger,6
-obs-vst,3,Hosts VST de escritorio sin ABI Android en este módulo,8
-obs-vst3,3,Plataformas y ABI de escritorio; no plugins binarios Windows,8
+obs-vst,3,Host VST2 Android ARM64 integrado en Qt y Flutter; requiere libreria .so compilada para Android y expone parametros genericos,7
+obs-vst3,3,Sin host VST3 Android; el SDK y el modulo OBS upstream no declaran Android como plataforma soportada,8
 obs-webrtc,2,Cross-compilar libdatachannel y curl; validar salida WHIP en Android,8
 obs-websocket,2,Dependencia Qt y frontend; pospuesto y no reemplaza motor local,8
 obs-x264,2,Compilable ARM64 con x264; codificación CPU opcional fuera del camino prioritario,8

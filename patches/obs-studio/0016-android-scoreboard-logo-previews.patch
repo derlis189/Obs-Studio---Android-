@@ -1,0 +1,91 @@
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -54,6 +54,7 @@
+ #include <QPainter>
+ #include <QPlainTextEdit>
+ #include <QPointer>
++#include <QPixmap>
+ #include <QPushButton>
+ #include <QResizeEvent>
+ #include <QScrollArea>
+@@ -3242,9 +3243,20 @@
+ 	auto *bLogoH = new QPushButton(QStringLiteral("Logo Local..."), w);
+ 	auto *bLogoA = new QPushButton(QStringLiteral("Logo Visita..."), w);
+ 	auto *bLogoClr = new QPushButton(QStringLiteral("Quitar logos"), w);
+-	logoGrid->addWidget(bLogoH, 0, 0);
+-	logoGrid->addWidget(bLogoA, 0, 1);
+-	logoGrid->addWidget(bLogoClr, 1, 0, 1, 2);
++	auto *logoPreviewH = new QLabel(QStringLiteral("Sin logo"), w);
++	auto *logoPreviewA = new QLabel(QStringLiteral("Sin logo"), w);
++	for (QLabel *preview : {logoPreviewH, logoPreviewA}) {
++		preview->setAlignment(Qt::AlignCenter);
++		preview->setFixedSize(64, 64);
++		preview->setStyleSheet(QStringLiteral("background:#0f172a; border:1px solid #334155; border-radius:6px; color:#94a3b8;"));
++	}
++	logoGrid->addWidget(new QLabel(QStringLiteral("Local"), w), 0, 0, Qt::AlignCenter);
++	logoGrid->addWidget(new QLabel(QStringLiteral("Visita"), w), 0, 1, Qt::AlignCenter);
++	logoGrid->addWidget(logoPreviewH, 1, 0, Qt::AlignCenter);
++	logoGrid->addWidget(logoPreviewA, 1, 1, Qt::AlignCenter);
++	logoGrid->addWidget(bLogoH, 2, 0);
++	logoGrid->addWidget(bLogoA, 2, 1);
++	logoGrid->addWidget(bLogoClr, 3, 0, 1, 2);
+ 	v->addWidget(edHome);
+ 	v->addWidget(edAway);
+ 	v->addWidget(edPer);
+@@ -3253,6 +3265,18 @@
+ 	v->addStretch();
+ 
+ 	auto visState = std::make_shared<bool>(true);
++	auto syncLogoPreview = [](QLabel *preview, const std::string &rawPath) {
++		const QString path = QString::fromStdString(rawPath);
++		QPixmap image(path);
++		preview->setToolTip(path.isEmpty() ? QString() : QFileInfo(path).fileName());
++		if (image.isNull()) {
++			preview->setPixmap(QPixmap());
++			preview->setText(QStringLiteral("Sin logo"));
++			return;
++		}
++		preview->setText(QString());
++		preview->setPixmap(image.scaled(QSize(56, 56), Qt::KeepAspectRatio, Qt::SmoothTransformation));
++	};
+ 	auto syncUi = [=](bool fillEdits) {
+ 		auto st = GfxGetState();
+ 		if (!st.contains("scoreboard"))
+@@ -3268,6 +3292,8 @@
+ 					  .arg(QString::fromStdString(sb.value("clockText", "00:00"))));
+ 		bClk->setText(sb.value("clockRunning", false) ? QStringLiteral("Pausar Reloj") : QStringLiteral("Iniciar Reloj"));
+ 		bVis->setText(*visState ? QStringLiteral("Ocultar") : QStringLiteral("Mostrar"));
++		syncLogoPreview(logoPreviewH, sb.value("homeLogo", ""));
++		syncLogoPreview(logoPreviewA, sb.value("awayLogo", ""));
+ 		if (fillEdits) {
+ 			edHome->setText(QString::fromStdString(sb.value("homeName", "LOCAL")));
+ 			edAway->setText(QString::fromStdString(sb.value("awayName", "VISITA")));
+@@ -3298,18 +3324,23 @@
+ 	});
+ 	QObject::connect(bLogoH, &QPushButton::clicked, w, [=]() {
+ 		QString p = OpenFile(w, QStringLiteral("Seleccionar Logo Equipo Local"), QString(),
+-				     QStringLiteral("Todos los archivos (*);;Imagenes (*.png *.jpg *.webp)"));
+-		if (!p.isEmpty())
++				     QStringLiteral("Imágenes (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"));
++		if (!p.isEmpty()) {
+ 			GfxExecute({{"action", "sb_update"}, {"homeLogo", p.toStdString()}});
++			syncUi(false);
++		}
+ 	});
+ 	QObject::connect(bLogoA, &QPushButton::clicked, w, [=]() {
+ 		QString p = OpenFile(w, QStringLiteral("Seleccionar Logo Equipo Visitante"), QString(),
+-				     QStringLiteral("Todos los archivos (*);;Imagenes (*.png *.jpg *.webp)"));
+-		if (!p.isEmpty())
++				     QStringLiteral("Imágenes (*.png *.jpg *.jpeg *.webp *.bmp *.gif)"));
++		if (!p.isEmpty()) {
+ 			GfxExecute({{"action", "sb_update"}, {"awayLogo", p.toStdString()}});
++			syncUi(false);
++		}
+ 	});
+ 	QObject::connect(bLogoClr, &QPushButton::clicked, w, [=]() {
+ 		GfxExecute({{"action", "sb_update"}, {"homeLogo", ""}, {"awayLogo", ""}});
++		syncUi(false);
+ 	});
+ 
+ 	auto *tmr = new QTimer(w);

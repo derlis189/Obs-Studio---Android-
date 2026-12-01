@@ -4,6 +4,8 @@
 #include <android/native_window_jni.h>
 #include <obs.h>
 #include <obs-module.h>
+#include "android-vst2-filter.h"
+#include "android-voice-modulator-filter.h"
 #include "android-sources.h"
 #include "android-encoders.h"
 #include "android-hw-video.h"
@@ -1263,6 +1265,8 @@ bool obs_module_load(void)
     android_frame_style_filter_register();
     android_bg_removal_filter_register();
     android_vmix_color_filter_register();
+    android_vst2_register();
+    android_voice_modulator_register();
     return true;
 }
 void obs_module_unload(void)
@@ -1506,6 +1510,10 @@ Java_org_obsandroid_port_NativeBridge_start(JNIEnv *env, jclass, jstring files, 
         if (obs_reset_video(&video) != OBS_VIDEO_SUCCESS) error = "ERROR: no se pudo iniciar EGL/GLES";
         else if (!obs_load_core_modules()) error = "ERROR: no se pudieron cargar los módulos OBS";
         else {
+            // The VST2 host is part of the JNI engine, so register it explicitly
+            // for the Qt frontend even when optional OBS core modules are disabled.
+            android_vst2_register();
+            android_voice_modulator_register();
             obs_post_load_modules();
             obs_data_t *private_data = obs_get_private_data();
             obs_data_set_bool(private_data, "AbsoluteCoordinates", true);

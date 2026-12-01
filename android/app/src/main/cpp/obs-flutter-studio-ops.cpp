@@ -878,6 +878,10 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
     } else if (act == "create_collection") {
         std::string nm = req.value("name", "");
         ok = obs_flutter_create_collection(nm, err);
+    } else if (act == "rename_collection") {
+        std::string oldName = req.value("oldName", "");
+        std::string newName = req.value("name", "");
+        ok = obs_flutter_rename_collection(oldName, newName, err);
     }
 
     json resp = {{"ok", ok}};
@@ -1009,9 +1013,12 @@ Java_org_obsandroid_port_NativeBridge_flutterGetFilters(JNIEnv *env, jclass, jst
                     auto *a = static_cast<json *>(param);
                     const char *nm = obs_source_get_name(flt);
                     const char *id = obs_source_get_id(flt);
+                    const uint32_t flags = obs_source_get_output_flags(flt);
                     a->push_back({
                         {"name", nm ? nm : ""},
                         {"id", id ? id : ""},
+                        {"audio", (flags & OBS_SOURCE_AUDIO) != 0},
+                        {"video", (flags & OBS_SOURCE_VIDEO) != 0},
                         {"enabled", obs_source_enabled(flt)}
                     });
                 },

@@ -23,8 +23,10 @@ Widget _proSheetFrame(
 }) {
   final mq = MediaQuery.of(ctx);
   final kb = mq.viewInsets.bottom;
-  final double maxH = (mq.size.height - kb - mq.viewPadding.top - 12)
-      .clamp(90.0, mq.size.height * maxFraction);
+  final double maxH = (mq.size.height - kb - mq.viewPadding.top - 12).clamp(
+    90.0,
+    mq.size.height * maxFraction,
+  );
   return Padding(
     padding: EdgeInsets.only(bottom: kb),
     child: SafeArea(
@@ -81,8 +83,18 @@ class _ObsVuMeterPainter extends CustomPainter {
     canvas.drawRect(Offset.zero & size, bgPaint);
 
     final halfH = (size.height - 1.5) / 2.0;
-    _drawChannel(canvas, Rect.fromLTWH(0, 0, size.width, halfH), level.magL, level.peakL);
-    _drawChannel(canvas, Rect.fromLTWH(0, halfH + 1.5, size.width, halfH), level.magR, level.peakR);
+    _drawChannel(
+      canvas,
+      Rect.fromLTWH(0, 0, size.width, halfH),
+      level.magL,
+      level.peakL,
+    );
+    _drawChannel(
+      canvas,
+      Rect.fromLTWH(0, halfH + 1.5, size.width, halfH),
+      level.magR,
+      level.peakR,
+    );
 
     // Subtle dB tick marks (-40, -20, -9 dB)
     final tickPaint = Paint()
@@ -103,28 +115,45 @@ class _ObsVuMeterPainter extends CustomPainter {
     const double gEnd = 40.0 / 60.0;
     const double yEnd = 51.0 / 60.0;
 
-    final Color cGreen = muted ? const Color(0xFF475569) : const Color(0xFF22C55E);
-    final Color cYellow = muted ? const Color(0xFF64748B) : const Color(0xFFEAB308);
-    final Color cRed = muted ? const Color(0xFF94A3B8) : const Color(0xFFEF4444);
+    final Color cGreen = muted
+        ? const Color(0xFF475569)
+        : const Color(0xFF22C55E);
+    final Color cYellow = muted
+        ? const Color(0xFF64748B)
+        : const Color(0xFFEAB308);
+    final Color cRed = muted
+        ? const Color(0xFF94A3B8)
+        : const Color(0xFFEF4444);
 
     if (magFrac > 0.002) {
       final gW = (magFrac.clamp(0.0, gEnd)) * w;
       if (gW > 0) {
-        canvas.drawRect(Rect.fromLTWH(rect.left, rect.top, gW, rect.height), Paint()..color = cGreen);
+        canvas.drawRect(
+          Rect.fromLTWH(rect.left, rect.top, gW, rect.height),
+          Paint()..color = cGreen,
+        );
       }
       if (magFrac > gEnd) {
         final yW = (magFrac.clamp(gEnd, yEnd) - gEnd) * w;
-        canvas.drawRect(Rect.fromLTWH(rect.left + gEnd * w, rect.top, yW, rect.height), Paint()..color = cYellow);
+        canvas.drawRect(
+          Rect.fromLTWH(rect.left + gEnd * w, rect.top, yW, rect.height),
+          Paint()..color = cYellow,
+        );
       }
       if (magFrac > yEnd) {
         final rW = (magFrac - yEnd) * w;
-        canvas.drawRect(Rect.fromLTWH(rect.left + yEnd * w, rect.top, rW, rect.height), Paint()..color = cRed);
+        canvas.drawRect(
+          Rect.fromLTWH(rect.left + yEnd * w, rect.top, rW, rect.height),
+          Paint()..color = cRed,
+        );
       }
     }
 
     if (peakFrac > 0.01) {
       final px = (peakFrac * w).clamp(0.0, w - 2.0);
-      final pColor = peakFrac > yEnd ? cRed : (peakFrac > gEnd ? cYellow : cGreen);
+      final pColor = peakFrac > yEnd
+          ? cRed
+          : (peakFrac > gEnd ? cYellow : cGreen);
       canvas.drawRect(
         Rect.fromLTWH(rect.left + px, rect.top, 2.0, rect.height),
         Paint()..color = pColor.withValues(alpha: 0.95),
@@ -150,7 +179,14 @@ class CanvasTransformOverlay extends StatefulWidget {
   final int baseH;
   final int? selectedId;
   final ValueChanged<int?> onSelect;
-  final Future<void> Function(int id, double dx, double dy, double scaleFactor, bool save) onTransformDelta;
+  final Future<void> Function(
+    int id,
+    double dx,
+    double dy,
+    double scaleFactor,
+    bool save,
+  )
+  onTransformDelta;
 
   const CanvasTransformOverlay({
     super.key,
@@ -195,7 +231,11 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
     final cy = (s.y + s.h * 0.5 + _liveDy) * sy;
     final rw = (s.w * _liveScale) * sx;
     final rh = (s.h * _liveScale) * sy;
-    return Rect.fromCenter(center: Offset(cx, cy), width: rw.clamp(14.0, size.width * 3), height: rh.clamp(14.0, size.height * 3));
+    return Rect.fromCenter(
+      center: Offset(cx, cy),
+      width: rw.clamp(14.0, size.width * 3),
+      height: rh.clamp(14.0, size.height * 3),
+    );
   }
 
   void _handleTap(TapUpDetails details, Size size) {
@@ -228,7 +268,9 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
     final dx = _pendingDx;
     final dy = _pendingDy;
     final sf = _pendingScale;
-    if (!save && dx.abs() < 0.2 && dy.abs() < 0.2 && (sf - 1.0).abs() < 0.002) return;
+    if (!save && dx.abs() < 0.2 && dy.abs() < 0.2 && (sf - 1.0).abs() < 0.002) {
+      return;
+    }
     _pendingDx = 0;
     _pendingDy = 0;
     _pendingScale = 1.0;
@@ -264,11 +306,17 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                   final prev = _lastFocal ?? d.localFocalPoint;
                   final delta = d.localFocalPoint - prev;
                   _lastFocal = d.localFocalPoint;
-                  final bw = widget.baseW > 0 ? widget.baseW.toDouble() : 1920.0;
-                  final bh = widget.baseH > 0 ? widget.baseH.toDouble() : 1080.0;
+                  final bw = widget.baseW > 0
+                      ? widget.baseW.toDouble()
+                      : 1920.0;
+                  final bh = widget.baseH > 0
+                      ? widget.baseH.toDouble()
+                      : 1080.0;
                   final cdx = (delta.dx / size.width) * bw;
                   final cdy = (delta.dy / size.height) * bh;
-                  final stepScale = d.pointerCount >= 2 ? (d.scale / _lastScale).clamp(0.7, 1.4) : 1.0;
+                  final stepScale = d.pointerCount >= 2
+                      ? (d.scale / _lastScale).clamp(0.7, 1.4)
+                      : 1.0;
                   _lastScale = d.scale;
 
                   _pendingDx += cdx;
@@ -316,7 +364,9 @@ class _ObsSelectionPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final Color accent = locked ? const Color(0xFFF59E0B) : const Color(0xFFEF4444);
+    final Color accent = locked
+        ? const Color(0xFFF59E0B)
+        : const Color(0xFFEF4444);
     final border = Paint()
       ..color = accent
       ..style = PaintingStyle.stroke
@@ -398,7 +448,11 @@ class CanvasTransformToolbar extends StatelessWidget {
               source.name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: palette.text),
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: palette.text,
+              ),
             ),
           ),
           const SizedBox(width: 6),
@@ -408,18 +462,52 @@ class CanvasTransformToolbar extends StatelessWidget {
               child: Row(
                 children: [
                   _toolBtn(
-                    icon: source.locked ? Icons.lock_open_rounded : Icons.lock_outline_rounded,
+                    icon: source.locked
+                        ? Icons.lock_open_rounded
+                        : Icons.lock_outline_rounded,
                     tip: source.locked ? 'Desbloquear' : 'Bloquear',
                     onTap: onToggleLock,
                   ),
-                  _toolBtn(icon: Icons.fit_screen_rounded, tip: 'Ajustar', onTap: () => onPreset('fit')),
-                  _toolBtn(icon: Icons.filter_center_focus_rounded, tip: 'Centrar', onTap: () => onPreset('center')),
-                  _toolBtn(icon: Icons.aspect_ratio_rounded, tip: 'Estirar', onTap: () => onPreset('stretch')),
-                  _toolBtn(icon: Icons.flip_rounded, tip: 'Espejo H', onTap: () => onPreset('flip_h')),
-                  _toolBtn(icon: Icons.flip_camera_android_rounded, tip: 'Espejo V', onTap: () => onPreset('flip_v')),
-                  _toolBtn(icon: Icons.rotate_right_rounded, tip: 'Rotar 90°', onTap: () => onPreset('rot90')),
-                  _toolBtn(icon: Icons.crop_rounded, tip: 'Recorte / Precisión', onTap: onFineTune),
-                  _toolBtn(icon: Icons.restart_alt_rounded, tip: 'Restablecer', onTap: () => onPreset('reset')),
+                  _toolBtn(
+                    icon: Icons.fit_screen_rounded,
+                    tip: 'Ajustar',
+                    onTap: () => onPreset('fit'),
+                  ),
+                  _toolBtn(
+                    icon: Icons.filter_center_focus_rounded,
+                    tip: 'Centrar',
+                    onTap: () => onPreset('center'),
+                  ),
+                  _toolBtn(
+                    icon: Icons.aspect_ratio_rounded,
+                    tip: 'Estirar',
+                    onTap: () => onPreset('stretch'),
+                  ),
+                  _toolBtn(
+                    icon: Icons.flip_rounded,
+                    tip: 'Espejo H',
+                    onTap: () => onPreset('flip_h'),
+                  ),
+                  _toolBtn(
+                    icon: Icons.flip_camera_android_rounded,
+                    tip: 'Espejo V',
+                    onTap: () => onPreset('flip_v'),
+                  ),
+                  _toolBtn(
+                    icon: Icons.rotate_right_rounded,
+                    tip: 'Rotar 90°',
+                    onTap: () => onPreset('rot90'),
+                  ),
+                  _toolBtn(
+                    icon: Icons.crop_rounded,
+                    tip: 'Recorte / Precisión',
+                    onTap: onFineTune,
+                  ),
+                  _toolBtn(
+                    icon: Icons.restart_alt_rounded,
+                    tip: 'Restablecer',
+                    onTap: () => onPreset('reset'),
+                  ),
                 ],
               ),
             ),
@@ -436,7 +524,11 @@ class CanvasTransformToolbar extends StatelessWidget {
     );
   }
 
-  Widget _toolBtn({required IconData icon, required String tip, required VoidCallback onTap}) {
+  Widget _toolBtn({
+    required IconData icon,
+    required String tip,
+    required VoidCallback onTap,
+  }) {
     return Tooltip(
       message: tip,
       child: InkWell(
@@ -472,8 +564,14 @@ Future<void> showTransformEditorSheet({
   double cropR = source.cropRight.toDouble().clamp(0, 1000);
   double cropT = source.cropTop.toDouble().clamp(0, 1000);
   double cropB = source.cropBottom.toDouble().clamp(0, 1000);
-  final maxCropX = (source.srcW > 40 ? source.srcW * 0.45 : 400.0).clamp(100.0, 1600.0);
-  final maxCropY = (source.srcH > 40 ? source.srcH * 0.45 : 400.0).clamp(100.0, 1600.0);
+  final maxCropX = (source.srcW > 40 ? source.srcW * 0.45 : 400.0).clamp(
+    100.0,
+    1600.0,
+  );
+  final maxCropY = (source.srcH > 40 ? source.srcH * 0.45 : 400.0).clamp(
+    100.0,
+    1600.0,
+  );
 
   await showModalBottomSheet<void>(
     context: context,
@@ -499,15 +597,31 @@ Future<void> showTransformEditorSheet({
           if (save) await onUpdated();
         }
 
-        Widget sliderRow(String label, double val, double max, String unit, ValueChanged<double> onChanged) {
+        Widget sliderRow(
+          String label,
+          double val,
+          double max,
+          String unit,
+          ValueChanged<double> onChanged,
+        ) {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
                 children: [
-                  Text(label, style: TextStyle(fontSize: 12, color: palette.text)),
+                  Text(
+                    label,
+                    style: TextStyle(fontSize: 12, color: palette.text),
+                  ),
                   const Spacer(),
-                  Text('${val.round()}$unit', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: palette.primaryLight)),
+                  Text(
+                    '${val.round()}$unit',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: palette.primaryLight,
+                    ),
+                  ),
                 ],
               ),
               Slider(
@@ -535,14 +649,22 @@ Future<void> showTransformEditorSheet({
               children: [
                 Row(
                   children: [
-                    Icon(Icons.crop_rotate_rounded, color: palette.primaryLight, size: 19),
+                    Icon(
+                      Icons.crop_rotate_rounded,
+                      color: palette.primaryLight,
+                      size: 19,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Transformación y recorte · ${source.name}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: palette.text),
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          color: palette.text,
+                        ),
                       ),
                     ),
                     IconButton(
@@ -554,10 +676,34 @@ Future<void> showTransformEditorSheet({
                 ),
                 const Divider(height: 12),
                 sliderRow('Rotación', rot, 360, '°', (v) => rot = v),
-                sliderRow('Recorte Izquierda', cropL, maxCropX, ' px', (v) => cropL = v),
-                sliderRow('Recorte Derecha', cropR, maxCropX, ' px', (v) => cropR = v),
-                sliderRow('Recorte Arriba', cropT, maxCropY, ' px', (v) => cropT = v),
-                sliderRow('Recorte Abajo', cropB, maxCropY, ' px', (v) => cropB = v),
+                sliderRow(
+                  'Recorte Izquierda',
+                  cropL,
+                  maxCropX,
+                  ' px',
+                  (v) => cropL = v,
+                ),
+                sliderRow(
+                  'Recorte Derecha',
+                  cropR,
+                  maxCropX,
+                  ' px',
+                  (v) => cropR = v,
+                ),
+                sliderRow(
+                  'Recorte Arriba',
+                  cropT,
+                  maxCropY,
+                  ' px',
+                  (v) => cropT = v,
+                ),
+                sliderRow(
+                  'Recorte Abajo',
+                  cropB,
+                  maxCropY,
+                  ' px',
+                  (v) => cropB = v,
+                ),
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -609,6 +755,7 @@ Future<void> showAdvancedAudioSheet({
   double balance = channel.balance.clamp(0.0, 1.0);
   int syncMs = channel.syncOffsetMs.clamp(-950, 2000);
   int monitoring = channel.monitoring.clamp(0, 2);
+  int audioMixers = channel.audioMixers & 0x3F;
 
   await showModalBottomSheet<void>(
     context: context,
@@ -627,6 +774,7 @@ Future<void> showAdvancedAudioSheet({
             'balance': balance,
             'syncOffsetMs': syncMs,
             'monitoring': monitoring,
+            'audioMixers': audioMixers,
           });
           await onUpdated();
         }
@@ -634,8 +782,8 @@ Future<void> showAdvancedAudioSheet({
         final balLabel = (balance - 0.5).abs() < 0.03
             ? 'Centro'
             : (balance < 0.5
-                ? 'Izq ${((0.5 - balance) * 200).round()}%'
-                : 'Der ${((balance - 0.5) * 200).round()}%');
+                  ? 'Izq ${((0.5 - balance) * 200).round()}%'
+                  : 'Der ${((balance - 0.5) * 200).round()}%');
 
         return _proSheetFrame(
           ctx,
@@ -648,14 +796,22 @@ Future<void> showAdvancedAudioSheet({
               children: [
                 Row(
                   children: [
-                    Icon(Icons.graphic_eq_rounded, color: palette.primaryLight, size: 19),
+                    Icon(
+                      Icons.graphic_eq_rounded,
+                      color: palette.primaryLight,
+                      size: 19,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Audio avanzado · ${channel.name}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w800, color: palette.text),
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                          color: palette.text,
+                        ),
                       ),
                     ),
                     IconButton(
@@ -666,13 +822,35 @@ Future<void> showAdvancedAudioSheet({
                   ],
                 ),
                 const Divider(height: 12),
-                Text('Monitoreo de audio', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: palette.textMuted)),
+                Text(
+                  'Monitoreo de audio',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: palette.textMuted,
+                  ),
+                ),
                 const SizedBox(height: 6),
                 SegmentedButton<int>(
                   segments: const [
-                    ButtonSegment(value: 0, label: Text('Off', style: TextStyle(fontSize: 11.5))),
-                    ButtonSegment(value: 1, label: Text('Solo monitor', style: TextStyle(fontSize: 11.5))),
-                    ButtonSegment(value: 2, label: Text('Monitor + Salida', style: TextStyle(fontSize: 11.5))),
+                    ButtonSegment(
+                      value: 0,
+                      label: Text('Off', style: TextStyle(fontSize: 11.5)),
+                    ),
+                    ButtonSegment(
+                      value: 1,
+                      label: Text(
+                        'Solo monitor',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: 2,
+                      label: Text(
+                        'Monitor + Salida',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
+                    ),
                   ],
                   selected: {monitoring},
                   onSelectionChanged: (s) {
@@ -681,11 +859,65 @@ Future<void> showAdvancedAudioSheet({
                   },
                 ),
                 const SizedBox(height: 14),
+                Text(
+                  'Asignar a pistas de audio',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: palette.textMuted,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (int i = 0; i < 6; i++)
+                      FilterChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text(
+                          'Pista \${i + 1}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        selected: (audioMixers & (1 << i)) != 0,
+                        onSelected: (selected) {
+                          setSheet(() {
+                            if (selected) {
+                              audioMixers |= 1 << i;
+                            } else {
+                              audioMixers &= ~(1 << i);
+                            }
+                          });
+                          unawaited(apply());
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  'La emisión directa usa la Pista 1. Las pistas seleccionadas para grabar se configuran en Ajustes > Salida.',
+                  style: TextStyle(fontSize: 10.5, color: palette.textMuted),
+                ),
+                const SizedBox(height: 14),
                 Row(
                   children: [
-                    Text('Retraso de sincronización (Sync Offset)', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: palette.text)),
+                    Text(
+                      'Retraso de sincronización (Sync Offset)',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: palette.text,
+                      ),
+                    ),
                     const Spacer(),
-                    Text('$syncMs ms', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: palette.primaryLight)),
+                    Text(
+                      '$syncMs ms',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: palette.primaryLight,
+                      ),
+                    ),
                   ],
                 ),
                 Slider(
@@ -693,7 +925,8 @@ Future<void> showAdvancedAudioSheet({
                   min: -500,
                   max: 2000,
                   divisions: 100,
-                  onChanged: (v) => setSheet(() => syncMs = (v / 25).round() * 25),
+                  onChanged: (v) =>
+                      setSheet(() => syncMs = (v / 25).round() * 25),
                   onChangeEnd: (_) => apply(),
                 ),
                 Wrap(
@@ -702,7 +935,10 @@ Future<void> showAdvancedAudioSheet({
                     for (final preset in const [-100, 0, 100, 250, 500])
                       ActionChip(
                         visualDensity: VisualDensity.compact,
-                        label: Text('${preset}ms', style: const TextStyle(fontSize: 11)),
+                        label: Text(
+                          '${preset}ms',
+                          style: const TextStyle(fontSize: 11),
+                        ),
                         onPressed: () {
                           setSheet(() => syncMs = preset);
                           unawaited(apply());
@@ -713,9 +949,23 @@ Future<void> showAdvancedAudioSheet({
                 const SizedBox(height: 12),
                 Row(
                   children: [
-                    Text('Balance L / R', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: palette.text)),
+                    Text(
+                      'Balance L / R',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: palette.text,
+                      ),
+                    ),
                     const Spacer(),
-                    Text(balLabel, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: palette.primaryLight)),
+                    Text(
+                      balLabel,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: palette.primaryLight,
+                      ),
+                    ),
                   ],
                 ),
                 Slider(
@@ -737,9 +987,14 @@ Future<void> showAdvancedAudioSheet({
                             bridge: bridge,
                             palette: palette,
                             sourceName: channel.name,
+                            audioOnly: true,
                           );
                         },
-                        icon: Icon(Icons.auto_fix_high_rounded, size: 17, color: palette.primaryLight),
+                        icon: Icon(
+                          Icons.auto_fix_high_rounded,
+                          size: 17,
+                          color: palette.primaryLight,
+                        ),
                         label: const Text('Filtros de audio'),
                       ),
                     ),
@@ -777,14 +1032,18 @@ Future<void> showStatsSheet({
       borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
       side: BorderSide(color: palette.borderStrong),
     ),
-    builder: (ctx) => _LiveStatsSheetBody(palette: palette, stateProvider: stateProvider),
+    builder: (ctx) =>
+        _LiveStatsSheetBody(palette: palette, stateProvider: stateProvider),
   );
 }
 
 class _LiveStatsSheetBody extends StatefulWidget {
   final ObsThemePalette palette;
   final ObsStudioState Function() stateProvider;
-  const _LiveStatsSheetBody({required this.palette, required this.stateProvider});
+  const _LiveStatsSheetBody({
+    required this.palette,
+    required this.stateProvider,
+  });
 
   @override
   State<_LiveStatsSheetBody> createState() => _LiveStatsSheetBodyState();
@@ -811,9 +1070,15 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
   Widget build(BuildContext context) {
     final s = widget.stateProvider();
     final p = widget.palette;
-    final dropPct = s.totalStreamFrames > 0 ? (s.droppedFrames * 100.0 / s.totalStreamFrames) : 0.0;
-    final lagPct = s.totalRenderedFrames > 0 ? (s.laggedFrames * 100.0 / s.totalRenderedFrames) : 0.0;
-    final skipPct = s.totalEncodedFrames > 0 ? (s.skippedFrames * 100.0 / s.totalEncodedFrames) : 0.0;
+    final dropPct = s.totalStreamFrames > 0
+        ? (s.droppedFrames * 100.0 / s.totalStreamFrames)
+        : 0.0;
+    final lagPct = s.totalRenderedFrames > 0
+        ? (s.laggedFrames * 100.0 / s.totalRenderedFrames)
+        : 0.0;
+    final skipPct = s.totalEncodedFrames > 0
+        ? (s.skippedFrames * 100.0 / s.totalEncodedFrames)
+        : 0.0;
     final Color netHealth = dropPct >= 5.0
         ? p.liveRed
         : (dropPct >= 1.0 ? p.recAmber : const Color(0xFF22C55E));
@@ -823,10 +1088,19 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
         padding: const EdgeInsets.symmetric(vertical: 4),
         child: Row(
           children: [
-            Expanded(child: Text(label, style: TextStyle(fontSize: 12.5, color: p.textMuted))),
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 12.5, color: p.textMuted),
+              ),
+            ),
             Text(
               value,
-              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: valueColor ?? p.text),
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+                color: valueColor ?? p.text,
+              ),
             ),
           ],
         ),
@@ -846,12 +1120,22 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
               children: [
                 Icon(Icons.analytics_rounded, color: p.primaryLight, size: 20),
                 const SizedBox(width: 8),
-                Text('Estadísticas de OBS Studio', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: p.text)),
+                Text(
+                  'Estadísticas de OBS Studio',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: p.text,
+                  ),
+                ),
                 const Spacer(),
                 Container(
                   width: 10,
                   height: 10,
-                  decoration: BoxDecoration(color: netHealth, shape: BoxShape.circle),
+                  decoration: BoxDecoration(
+                    color: netHealth,
+                    shape: BoxShape.circle,
+                  ),
                 ),
                 const SizedBox(width: 6),
                 IconButton(
@@ -863,18 +1147,25 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
             ),
             const Divider(height: 12),
             statRow('FPS actuales', '${s.fps.toStringAsFixed(1)} FPS'),
-            statRow('Tiempo medio de render', '${s.renderMs.toStringAsFixed(2)} ms'),
+            statRow(
+              'Tiempo medio de render',
+              '${s.renderMs.toStringAsFixed(2)} ms',
+            ),
             statRow('Lienzo base', '${s.baseW} × ${s.baseH}'),
             statRow('Colección activa', s.sceneCollection),
             const Divider(height: 14),
             statRow(
               'Emisión en vivo',
-              s.streaming ? 'EN VIVO · ${formatDurationHms(s.streamSec)}' : 'Inactiva',
+              s.streaming
+                  ? 'EN VIVO · ${formatDurationHms(s.streamSec)}'
+                  : 'Inactiva',
               valueColor: s.streaming ? p.liveRed : p.textMuted,
             ),
             statRow(
               'Bitrate real de subida',
-              s.streaming ? '${s.streamBitrateKbps.toStringAsFixed(0)} kbps' : '0 kbps',
+              s.streaming
+                  ? '${s.streamBitrateKbps.toStringAsFixed(0)} kbps'
+                  : '0 kbps',
               valueColor: s.streaming ? p.primaryLight : p.textMuted,
             ),
             statRow(
@@ -899,15 +1190,17 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
             statRow(
               'Búfer de Repetición (30s)',
               s.replayActive ? 'ACTIVO' : 'Inactivo',
-              valueColor: s.replayActive ? const Color(0xFF22C55E) : p.textMuted,
+              valueColor: s.replayActive
+                  ? const Color(0xFF22C55E)
+                  : p.textMuted,
             ),
             if (s.tempC > 0 || s.ramMb > 0 || s.battery >= 0) ...[
               const Divider(height: 14),
               statRow(
                 'Dispositivo',
                 '${s.tempC > 0 ? "${s.tempC.toStringAsFixed(1)}°C · " : ""}'
-                '${s.battery >= 0 ? "Bat ${s.battery}% · " : ""}'
-                '${s.ramMb > 0 ? "${s.ramMb} MB RAM" : ""}',
+                    '${s.battery >= 0 ? "Bat ${s.battery}% · " : ""}'
+                    '${s.ramMb > 0 ? "${s.ramMb} MB RAM" : ""}',
               ),
             ],
           ],
@@ -951,17 +1244,28 @@ Future<void> showCollectionsSheet({
               children: [
                 Row(
                   children: [
-                    Icon(Icons.folder_special_rounded, color: palette.primaryLight, size: 20),
+                    Icon(
+                      Icons.folder_special_rounded,
+                      color: palette.primaryLight,
+                      size: 20,
+                    ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         'Colecciones de escenas',
-                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: palette.text),
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: palette.text,
+                        ),
                       ),
                     ),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
                         minimumSize: const Size(0, 30),
                       ),
                       onPressed: () async {
@@ -979,12 +1283,18 @@ Future<void> showCollectionsSheet({
                             if (ctx.mounted) Navigator.pop(ctx);
                             onSnack('Colección "$created" creada');
                           } else {
-                            onSnack((res['error'] as String?) ?? 'No se pudo crear', isError: true);
+                            onSnack(
+                              (res['error'] as String?) ?? 'No se pudo crear',
+                              isError: true,
+                            );
                           }
                         }
                       },
                       icon: const Icon(Icons.add_rounded, size: 15),
-                      label: const Text('Nueva', style: TextStyle(fontSize: 11.5)),
+                      label: const Text(
+                        'Nueva',
+                        style: TextStyle(fontSize: 11.5),
+                      ),
                     ),
                     IconButton(
                       visualDensity: VisualDensity.compact,
@@ -998,22 +1308,71 @@ Future<void> showCollectionsSheet({
                   Container(
                     margin: const EdgeInsets.only(bottom: 6),
                     decoration: BoxDecoration(
-                      color: col == data.current ? palette.primary.withValues(alpha: 0.25) : palette.bgButton,
+                      color: col == data.current
+                          ? palette.primary.withValues(alpha: 0.25)
+                          : palette.bgButton,
                       borderRadius: BorderRadius.circular(4),
                       border: Border.all(
-                        color: col == data.current ? palette.primaryLight : palette.borderStrong,
+                        color: col == data.current
+                            ? palette.primaryLight
+                            : palette.borderStrong,
                       ),
                     ),
                     child: ListTile(
                       dense: true,
                       leading: Icon(
-                        col == data.current ? Icons.check_circle_rounded : Icons.video_library_rounded,
+                        col == data.current
+                            ? Icons.check_circle_rounded
+                            : Icons.video_library_rounded,
                         size: 18,
-                        color: col == data.current ? palette.primaryLight : palette.textMuted,
+                        color: col == data.current
+                            ? palette.primaryLight
+                            : palette.textMuted,
                       ),
                       title: Text(
                         col,
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: palette.text),
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: palette.text,
+                        ),
+                      ),
+                      trailing: IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Renombrar colección',
+                        icon: Icon(
+                          Icons.drive_file_rename_outline_rounded,
+                          size: 18,
+                          color: palette.textMuted,
+                        ),
+                        onPressed: () async {
+                          final renamed = await showDialog<String>(
+                            context: ctx,
+                            builder: (_) => _CollectionNameDialog(
+                              title: 'Renombrar colección',
+                              initialName: col,
+                              actionLabel: 'Guardar',
+                            ),
+                          );
+                          if (renamed == null || renamed.trim().isEmpty) return;
+                          final res = await bridge.sceneSourceAction({
+                            'action': 'rename_collection',
+                            'oldName': col,
+                            'name': renamed.trim(),
+                          });
+                          if (res['ok'] == true) {
+                            data = await bridge.getCollections();
+                            await onSwitched();
+                            if (ctx.mounted) setSheet(() {});
+                            onSnack('Colección renombrada a "$renamed"');
+                          } else {
+                            onSnack(
+                              (res['error'] as String?) ??
+                                  'No se pudo renombrar la colección',
+                              isError: true,
+                            );
+                          }
+                        },
                       ),
                       onTap: col == data.current
                           ? null
@@ -1027,7 +1386,11 @@ Future<void> showCollectionsSheet({
                                 if (ctx.mounted) Navigator.pop(ctx);
                                 onSnack('Colección activa: $col');
                               } else {
-                                onSnack((res['error'] as String?) ?? 'Error al cambiar colección', isError: true);
+                                onSnack(
+                                  (res['error'] as String?) ??
+                                      'Error al cambiar colección',
+                                  isError: true,
+                                );
                               }
                             },
                     ),
@@ -1064,17 +1427,83 @@ class _NewCollectionDialogState extends State<_NewCollectionDialog> {
     return AlertDialog(
       scrollable: true,
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-      title: const Text('Nueva colección de escenas', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+      title: const Text(
+        'Nueva colección de escenas',
+        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+      ),
       content: TextField(
         controller: _ctrl,
         autofocus: true,
         textInputAction: TextInputAction.done,
         onSubmitted: (_) => _submit(),
-        decoration: const InputDecoration(labelText: 'Nombre (ej. Iglesia, Gaming, Podcast)'),
+        decoration: const InputDecoration(
+          labelText: 'Nombre (ej. Iglesia, Gaming, Podcast)',
+        ),
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
         FilledButton(onPressed: _submit, child: const Text('Crear')),
+      ],
+    );
+  }
+}
+
+class _CollectionNameDialog extends StatefulWidget {
+  final String title;
+  final String initialName;
+  final String actionLabel;
+
+  const _CollectionNameDialog({
+    required this.title,
+    required this.initialName,
+    required this.actionLabel,
+  });
+
+  @override
+  State<_CollectionNameDialog> createState() => _CollectionNameDialogState();
+}
+
+class _CollectionNameDialogState extends State<_CollectionNameDialog> {
+  late final TextEditingController _ctrl = TextEditingController(
+    text: widget.initialName,
+  );
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _ctrl.text.trim();
+    if (name.isNotEmpty) Navigator.pop(context, name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      title: Text(
+        widget.title,
+        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+      ),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        textInputAction: TextInputAction.done,
+        onSubmitted: (_) => _submit(),
+        decoration: const InputDecoration(labelText: 'Nombre de la colección'),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(onPressed: _submit, child: Text(widget.actionLabel)),
       ],
     );
   }

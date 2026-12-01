@@ -38,6 +38,8 @@
 #include "android-frame-style-filter.h"
 #include "android-bg-removal-filter.h"
 #include "android-vmix-color-filter.h"
+#include "android-vst2-filter.h"
+#include "android-voice-modulator-filter.h"
 #include "android-session-gate.h"
 #include "obs-flutter-engine.h"
 
@@ -121,7 +123,7 @@ std::atomic<bool> g_stream_stopping{false};
 
 obs_output_t *g_rec_out = nullptr;
 obs_encoder_t *g_rec_venc = nullptr;
-obs_encoder_t *g_rec_aenc = nullptr;
+std::array<obs_encoder_t *, 6> g_rec_aenc{};
 std::string g_rec_current_file;
 std::string g_rec_error;
 
@@ -313,6 +315,7 @@ struct DirectSettings {
     std::string encoder = "android_mediacodec_h264";
     std::string recFormat = "mp4";
     std::string recPath = "/storage/emulated/0/Movies/OBS Studio";
+    uint32_t recTracks = 1;
 
     uint32_t baseW = 1280;
     uint32_t baseH = 720;
@@ -444,6 +447,10 @@ void load_profile_and_service_config()
             else if (strstr(rfmt, "flv")) g_cfg.recFormat = "flv";
             else g_cfg.recFormat = "mp4";
         }
+        if (config_has_user_value(basicCfg, "AdvOut", "RecTracks")) {
+            const uint64_t tracks = config_get_uint(basicCfg, "AdvOut", "RecTracks");
+            if (tracks > 0 && tracks <= 0x3F) g_cfg.recTracks = uint32_t(tracks);
+        }
 
         if (config_has_user_value(basicCfg, "Output", "Reconnect")) {
             g_cfg.reconnect = config_get_bool(basicCfg, "Output", "Reconnect");
@@ -512,6 +519,7 @@ void save_profile_and_service_config()
         config_set_string(basicCfg, "AdvOut", "Encoder", g_cfg.encoder.c_str());
         config_set_string(basicCfg, "AdvOut", "RecFilePath", g_cfg.recPath.c_str());
         config_set_string(basicCfg, "AdvOut", "RecFormat2", fmtVal);
+        config_set_uint(basicCfg, "AdvOut", "RecTracks", g_cfg.recTracks & 0x3F);
         config_set_uint(basicCfg, "AdvOut", "FFVBitrate", g_cfg.vBitrate);
         config_set_bool(basicCfg, "Output", "Reconnect", g_cfg.reconnect);
 
@@ -704,6 +712,8 @@ void register_android_builtin_sources()
     android_frame_style_filter_register();
     android_bg_removal_filter_register();
     android_vmix_color_filter_register();
+    android_vst2_register();
+    android_voice_modulator_register();
 }
 
 void load_scene_collection_from_disk()
@@ -1223,9 +1233,11 @@ void fe_stop_record_locked()
         obs_encoder_release(g_rec_venc);
         g_rec_venc = nullptr;
     }
-    if (g_rec_aenc) {
-        obs_encoder_release(g_rec_aenc);
-        g_rec_aenc = nullptr;
+    for (auto &encoder : g_rec_aenc) {
+        if (encoder) {
+            obs_encoder_release(encoder);
+            encoder = nullptr;
+        }
     }
     if (!g_stream_out) obs_android_set_broadcast_keepalive(false);
     if (!finishedFile.empty()) {
@@ -1383,11 +1395,20 @@ bool fe_start_record_locked()
     }
     obs_data_release(vSet);
 
+    uint32_t recTracks = g_cfg.recTracks & 0x3F;
+    if (isFlv) recTracks &= 1;
+    if (recTracks == 0) recTracks = 1;
     obs_data_t *aSet = obs_data_create();
     obs_data_set_int(aSet, "bitrate", std::clamp(g_cfg.aBitrate, 96, 320));
-    g_rec_aenc = obs_audio_encoder_create("android_mediacodec_aac", "Direct Rec AAC", aSet, 0, nullptr);
-    if (!g_rec_aenc) {
-        g_rec_aenc = obs_audio_encoder_create("ffmpeg_aac", "Direct Rec FFmpeg AAC", aSet, 0, nullptr);
+    bool audioEncodersReady = true;
+    for (uint32_t track = 0; track < g_rec_aenc.size(); ++track) {
+        if ((recTracks & (1u << track)) == 0) continue;
+        std::string name = "Direct Rec AAC Track " + std::to_string(track + 1);
+        g_rec_aenc[track] = obs_audio_encoder_create("android_mediacodec_aac", name.c_str(), aSet, track, nullptr);
+        if (!g_rec_aenc[track]) {
+            g_rec_aenc[track] = obs_audio_encoder_create("ffmpeg_aac", name.c_str(), aSet, track, nullptr);
+        }
+        if (!g_rec_aenc[track]) audioEncodersReady = false;
     }
     obs_data_release(aSet);
 
@@ -1400,16 +1421,19 @@ bool fe_start_record_locked()
     }
     obs_data_release(outSet);
 
-    if (!g_rec_venc || !g_rec_aenc || !g_rec_out) {
+    if (!g_rec_venc || !audioEncodersReady || !g_rec_out) {
         g_rec_error = "No se pudo iniciar el grabador.";
         fe_stop_record_locked();
         return false;
     }
 
     obs_encoder_set_video(g_rec_venc, obs_get_video());
-    obs_encoder_set_audio(g_rec_aenc, obs_get_audio());
     obs_output_set_video_encoder(g_rec_out, g_rec_venc);
-    obs_output_set_audio_encoder(g_rec_out, g_rec_aenc, 0);
+    for (uint32_t track = 0; track < g_rec_aenc.size(); ++track) {
+        if (!g_rec_aenc[track]) continue;
+        obs_encoder_set_audio(g_rec_aenc[track], obs_get_audio());
+        obs_output_set_audio_encoder(g_rec_out, g_rec_aenc[track], track);
+    }
 
     if (!obs_output_start(g_rec_out)) {
         const char *err = obs_output_get_last_error(g_rec_out);
@@ -1436,6 +1460,7 @@ std::string build_direct_settings_json_locked()
     obs_data_set_string(j, "encoder", g_cfg.encoder.c_str());
     obs_data_set_string(j, "recFormat", g_cfg.recFormat.c_str());
     obs_data_set_string(j, "recPath", g_cfg.recPath.c_str());
+    obs_data_set_int(j, "recTracks", g_cfg.recTracks & 0x3F);
     obs_data_set_int(j, "baseW", g_cfg.baseW);
     obs_data_set_int(j, "baseH", g_cfg.baseH);
     obs_data_set_int(j, "outW", g_cfg.outW);
@@ -1638,6 +1663,7 @@ std::string build_direct_state_json_locked()
                     obs_data_set_double(e, "balance", obs_source_get_balance_value(src));
                     obs_data_set_int(e, "syncOffsetMs", obs_source_get_sync_offset(src) / 1000000LL);
                     obs_data_set_int(e, "monitoring", obs_source_get_monitoring_enabled(src) ? 2 : 0);
+                    obs_data_set_int(e, "audioMixers", obs_source_get_audio_mixers(src) & 0x3F);
                     obs_data_array_push_back(arr, e);
                     obs_data_release(e);
                 }
@@ -1848,6 +1874,10 @@ std::string execute_direct_action_locked(const std::string &raw)
             if (obs_data_has_user_value(req, "monitoring")) {
                 int m = int(std::clamp<int64_t>(obs_data_get_int(req, "monitoring"), 0, 2));
                 obs_source_set_monitoring_type(s, static_cast<obs_monitoring_type>(m));
+            }
+            if (obs_data_has_user_value(req, "audioMixers")) {
+                const uint32_t mixers = uint32_t(std::clamp<int64_t>(obs_data_get_int(req, "audioMixers"), 0, 0x3F));
+                obs_source_set_audio_mixers(s, mixers);
             }
             obs_source_release(s);
             g_fe_scenes_dirty = true;
@@ -2174,6 +2204,9 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, j
     if (obs_data_has_user_value(req, "encoder")) g_cfg.encoder = obs_data_get_string(req, "encoder");
     if (obs_data_has_user_value(req, "recFormat")) g_cfg.recFormat = obs_data_get_string(req, "recFormat");
     if (obs_data_has_user_value(req, "recPath")) g_cfg.recPath = obs_data_get_string(req, "recPath");
+    if (obs_data_has_user_value(req, "recTracks")) {
+        g_cfg.recTracks = uint32_t(std::clamp<int64_t>(obs_data_get_int(req, "recTracks"), 1, 0x3F));
+    }
     if (obs_data_has_user_value(req, "sampleRate")) g_cfg.sampleRate = uint32_t(obs_data_get_int(req, "sampleRate"));
     if (obs_data_has_user_value(req, "channels")) g_cfg.channels = obs_data_get_string(req, "channels");
     if (obs_data_has_user_value(req, "theme")) g_cfg.themeId = obs_data_get_string(req, "theme");
@@ -2496,8 +2529,6 @@ static std::string sanitize_collection_filename(const std::string &name)
     for (unsigned char c : name) {
         if (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
             out.push_back('_');
-        } else if (c == ' ') {
-            out.push_back('_');
         } else if (c >= 0x20) {
             out.push_back(char(c));
         }
@@ -2629,6 +2660,70 @@ bool obs_flutter_create_collection(const std::string &name, std::string &errOut)
         sync_studio_preview_showing_locked();
     }
     obs_flutter_save_collection_merged();
+    return true;
+}
+
+bool obs_flutter_rename_collection(const std::string &oldName, const std::string &newName, std::string &errOut)
+{
+    if (oldName.empty() || newName.empty()) {
+        errOut = "Ingresá el nombre actual y el nuevo nombre.";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_fe_mutex);
+        if ((g_stream_out && obs_output_active(g_stream_out)) || (g_rec_out && obs_output_active(g_rec_out))) {
+            errOut = "Detené la emisión o grabación antes de renombrar una colección.";
+            return false;
+        }
+    }
+
+    std::string oldBase = oldName;
+    if (oldBase.size() > 5 && oldBase.compare(oldBase.size() - 5, 5, ".json") == 0) {
+        oldBase.erase(oldBase.size() - 5);
+    }
+    if (oldBase.find('/') != std::string::npos || oldBase.find('\\') != std::string::npos
+        || oldBase == "." || oldBase == "..") {
+        errOut = "Nombre de colección no válido.";
+        return false;
+    }
+    const std::string oldFile = oldBase + ".json";
+    const std::string newBase = sanitize_collection_filename(newName);
+    const std::string newFile = newBase + ".json";
+    if (oldFile == newFile) {
+        errOut = "El nuevo nombre coincide con el nombre actual.";
+        return false;
+    }
+
+    obs_flutter_save_collection_merged();
+    std::lock_guard<std::mutex> lock(g_fe_mutex);
+    const std::string dirPath = obs_config_root() + "/basic/scenes";
+    const std::string oldPath = dirPath + "/" + oldFile;
+    const std::string newPath = dirPath + "/" + newFile;
+    struct stat st{};
+    if (stat(oldPath.c_str(), &st) != 0) {
+        errOut = "No se encontró la colección que quieres renombrar.";
+        return false;
+    }
+    if (stat(newPath.c_str(), &st) == 0) {
+        errOut = "Ya existe una colección con ese nombre.";
+        return false;
+    }
+    if (std::rename(oldPath.c_str(), newPath.c_str()) != 0) {
+        errOut = "No se pudo renombrar el archivo de la colección.";
+        return false;
+    }
+
+    if (g_scene_file_name == oldFile) {
+        g_scene_file_name = newFile;
+        config_t *userCfg = nullptr;
+        const std::string userIni = obs_config_root() + "/user.ini";
+        if (config_open(&userCfg, userIni.c_str(), CONFIG_OPEN_ALWAYS) == CONFIG_SUCCESS && userCfg) {
+            config_set_string(userCfg, "Basic", "SceneCollection", newBase.c_str());
+            config_set_string(userCfg, "Basic", "SceneCollectionFile", newFile.c_str());
+            config_save_safe(userCfg, "tmp", nullptr);
+            config_close(userCfg);
+        }
+    }
     return true;
 }
 

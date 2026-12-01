@@ -4,6 +4,7 @@ package org.obsandroid.port;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
+import android.graphics.BitmapFactory;
 import android.graphics.SurfaceTexture;
 import android.net.Uri;
 import android.os.Build;
@@ -15,6 +16,7 @@ import android.system.Os;
 import android.util.Log;
 import android.view.Surface;
 import android.view.WindowManager;
+import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import androidx.annotation.NonNull;
@@ -26,6 +28,7 @@ import io.flutter.view.TextureRegistry;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -42,11 +45,15 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private static final String PREFS_NAME = "obs_android_prefs";
     private static final String KEY_UI_MODE = "ui_mode";
     private static final int REQ_PICK_BUG_MEDIA = 410;
+    private static final int REQ_PICK_GRAPHICS_LOGO = 411;
+    private static final int REQ_PICK_IMPORT_FILE = 412;
+    private static final int REQ_PICK_CUBISM_CORE = 414;
 
     private static volatile boolean sForeground = false;
 
     private final ExecutorService mEngineExec = Executors.newSingleThreadExecutor();
     private final ExecutorService mMeterExec = Executors.newSingleThreadExecutor();
+    private final ExecutorService mImportExec = Executors.newSingleThreadExecutor();
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private TextureRegistry.SurfaceTextureEntry mPreviewEntry;
     private Surface mPreviewSurface;
@@ -55,6 +62,9 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private volatile boolean mEngineReady = false;
     private boolean mSwitchingMode = false;
     private MethodChannel.Result mPendingBugMediaResult;
+    private MethodChannel.Result mPendingGraphicsLogoResult;
+    private MethodChannel.Result mPendingImportFileResult;
+    private ArrayList<String> mPendingImportExtensions = new ArrayList<>();
 
     public static boolean isForeground() {
         return sForeground;
@@ -65,6 +75,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         sForeground = true;
         ObsHost.setActiveActivity(this);
         super.onCreate(savedInstanceState);
+        ObsHost.publishExistingFlutterRecordings();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ObsHost.reapplyImmersiveMode(this);
 
@@ -175,6 +186,56 @@ public final class FlutterStudioActivity extends FlutterActivity {
                         }
                     }
                     final String out = resp;
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "graphicsGetState":
+                mEngineExec.execute(() -> {
+                    String json = "{}";
+                    try {
+                        json = LiveGraphicsManager.buildStateJsonObject(getApplicationContext()).toString();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "graphicsGetState failed: " + t.getMessage());
+                    }
+                    final String out = json;
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+
+            case "graphicsExecuteAction": {
+                final String actionJson = call.argument("json");
+                mEngineExec.execute(() -> {
+                    String resp = "{\"ok\":false}";
+                    if (actionJson != null) {
+                        try {
+                            String r = LiveGraphicsManager.executeActionJson(getApplicationContext(), actionJson);
+                            if (r != null && !r.isEmpty()) resp = r;
+                        } catch (Throwable t) {
+                            Log.w(TAG, "graphicsExecuteAction failed: " + t.getMessage());
+                        }
+                    }
+                    final String out = resp;
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "graphicsGetBibleBooks":
+                mMainHandler.post(() -> result.success(LiveGraphicsManager.getBibleBooksJson()));
+                break;
+
+            case "graphicsSearchBible": {
+                final String query = call.argument("query");
+                mEngineExec.execute(() -> {
+                    String json = "[]";
+                    try {
+                        json = LiveGraphicsManager.searchBibleJson(getApplicationContext(), query != null ? query : "");
+                    } catch (Throwable t) {
+                        Log.w(TAG, "graphicsSearchBible failed: " + t.getMessage());
+                    }
+                    final String out = json;
                     mMainHandler.post(() -> result.success(out));
                 });
                 break;
@@ -314,6 +375,66 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 });
                 break;
 
+            case "pickFile": {
+                if (mPendingImportFileResult != null) {
+                    try { mPendingImportFileResult.success(null); } catch (Throwable ignored) {}
+                }
+                mPendingImportFileResult = result;
+                mPendingImportExtensions = new ArrayList<>();
+                ArrayList<String> requested = call.argument("extensions");
+                if (requested != null) {
+                    for (String extension : requested) {
+                        if (extension == null) continue;
+                        String normalized = extension.trim().toLowerCase(Locale.US);
+                        while (normalized.startsWith(".")) normalized = normalized.substring(1);
+                        if (!normalized.isEmpty()) mPendingImportExtensions.add(normalized);
+                    }
+                }
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("*/*");
+                try {
+                    startActivityForResult(pick, REQ_PICK_IMPORT_FILE);
+                } catch (Throwable t) {
+                    mPendingImportFileResult = null;
+                    mPendingImportExtensions.clear();
+                    result.success(null);
+                }
+                break;
+            }
+
+            case "installNdiRuntime": {
+                final String path = call.argument("path");
+                mEngineExec.execute(() -> {
+                    boolean ok = false;
+                    String message = "No se pudo instalar el runtime NDI.";
+                    try {
+                        String install = NdiDiscoveryManager.installNdiLibrary(
+                            getApplicationContext(), path != null ? path : "");
+                        String[] parts = install != null ? install.split("\t", 2) : new String[0];
+                        if (parts.length >= 2 && "OK".equals(parts[0])) {
+                            boolean loaded = NativeBridge.reloadNdiRuntime(parts[1]);
+                            ok = loaded;
+                            message = loaded
+                                ? "Runtime NDI instalado y cargado. Cierra y vuelve a abrir las propiedades de la fuente NDI."
+                                : "libndi.so se instaló, pero el motor no pudo cargarlo.";
+                        } else if (parts.length >= 2) {
+                            message = parts[1];
+                        }
+                    } catch (Throwable t) {
+                        message = "Error instalando runtime NDI: " + t.getMessage();
+                        Log.w(TAG, "installNdiRuntime failed", t);
+                    }
+                    final boolean resultOk = ok;
+                    final String resultMessage = message;
+                    Map<String, Object> response = new HashMap<>();
+                    response.put("ok", resultOk);
+                    response.put("message", resultMessage);
+                    mMainHandler.post(() -> result.success(response));
+                });
+                break;
+            }
+
             case "triggerVtuberGesture": {
                 String id = call.argument("id");
                 Integer durObj = call.argument("durationMs");
@@ -395,6 +516,23 @@ public final class FlutterStudioActivity extends FlutterActivity {
                     startActivityForResult(pick, REQ_PICK_BUG_MEDIA);
                 } catch (Throwable t) {
                     mPendingBugMediaResult = null;
+                    result.success(null);
+                }
+                break;
+            }
+
+            case "pickGraphicsLogo": {
+                if (mPendingGraphicsLogoResult != null) {
+                    try { mPendingGraphicsLogoResult.success(null); } catch (Throwable ignored) {}
+                }
+                mPendingGraphicsLogoResult = result;
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("image/*");
+                try {
+                    startActivityForResult(pick, REQ_PICK_GRAPHICS_LOGO);
+                } catch (Throwable t) {
+                    mPendingGraphicsLogoResult = null;
                     result.success(null);
                 }
                 break;
@@ -627,6 +765,19 @@ public final class FlutterStudioActivity extends FlutterActivity {
         }
     }
 
+    public void pickLive2dCubismCore() {
+        runOnUiThread(() -> {
+            Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            pick.setType("*/*");
+            try {
+                startActivityForResult(pick, REQ_PICK_CUBISM_CORE);
+            } catch (Throwable t) {
+                Toast.makeText(this, "No se pudo abrir el selector de Cubism Core.", Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     private void shutdownAndSwitchToDesktop(MethodChannel.Result result) {
         mEngineExec.execute(() -> {
             boolean ready = false;
@@ -703,6 +854,65 @@ public final class FlutterStudioActivity extends FlutterActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_CUBISM_CORE) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            final Uri uri = data.getData();
+            final ArrayList<String> extensions = new ArrayList<>();
+            extensions.add("js");
+            extensions.add("zip");
+            extensions.add("tgz");
+            extensions.add("gz");
+            mImportExec.execute(() -> {
+                Map<String, Object> imported = copyImportedFile(uri, extensions);
+                String message = "Selecciona live2dcubismcore.min.js, el ZIP del SDK o su paquete TGZ.";
+                if (imported != null && imported.get("path") instanceof String) {
+                    String status = VtuberSourceManager.installCubismCore(
+                        getApplicationContext(), (String) imported.get("path"));
+                    String[] parts = status != null ? status.split("\t", 2) : new String[0];
+                    if (parts.length >= 2) {
+                        message = "OK".equals(parts[0])
+                            ? "Live2D Cubism Core instalado."
+                            : parts[1];
+                    }
+                }
+                final String resultMessage = message;
+                mMainHandler.post(() -> Toast.makeText(
+                    FlutterStudioActivity.this, resultMessage, Toast.LENGTH_LONG).show());
+            });
+            return;
+        }
+        if (requestCode == REQ_PICK_IMPORT_FILE) {
+            MethodChannel.Result pending = mPendingImportFileResult;
+            mPendingImportFileResult = null;
+            ArrayList<String> extensions = mPendingImportExtensions;
+            mPendingImportExtensions = new ArrayList<>();
+            if (pending == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                pending.success(null);
+                return;
+            }
+            final Uri uri = data.getData();
+            mImportExec.execute(() -> {
+                Map<String, Object> imported = copyImportedFile(uri, extensions);
+                mMainHandler.post(() -> pending.success(imported));
+            });
+            return;
+        }
+        if (requestCode == REQ_PICK_GRAPHICS_LOGO) {
+            MethodChannel.Result pending = mPendingGraphicsLogoResult;
+            mPendingGraphicsLogoResult = null;
+            if (pending == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                pending.success(null);
+                return;
+            }
+            final Uri uri = data.getData();
+            mEngineExec.execute(() -> {
+                String path = copyGraphicsLogoUri(uri);
+                mMainHandler.post(() -> pending.success(path));
+            });
+            return;
+        }
         if (requestCode == REQ_PICK_BUG_MEDIA) {
             MethodChannel.Result pending = mPendingBugMediaResult;
             mPendingBugMediaResult = null;
@@ -719,6 +929,125 @@ public final class FlutterStudioActivity extends FlutterActivity {
             return;
         }
         ObsHost.handleActivityResult(this, requestCode, resultCode, data);
+    }
+
+    private Map<String, Object> copyImportedFile(Uri uri, ArrayList<String> allowedExtensions) {
+        File dst = null;
+        try {
+            String name = "";
+            try (Cursor c = getContentResolver().query(
+                    uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst()) name = c.getString(0);
+            } catch (Throwable ignored) {}
+            if (name == null || name.trim().isEmpty()) name = "archivo";
+
+            String lowerName = name.toLowerCase(Locale.US);
+            if (allowedExtensions != null && !allowedExtensions.isEmpty()) {
+                boolean matched = false;
+                for (String extension : allowedExtensions) {
+                    if (lowerName.endsWith("." + extension)) {
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) return null;
+            }
+
+            StringBuilder safe = new StringBuilder(name.length());
+            for (int i = 0; i < name.length(); i++) {
+                char ch = name.charAt(i);
+                safe.append(ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?'
+                    || ch == '"' || ch == '<' || ch == '>' || ch == '|' ? '_' : ch);
+            }
+            String safeName = safe.toString().trim();
+            if (safeName.isEmpty() || ".".equals(safeName) || "..".equals(safeName)) safeName = "archivo";
+
+            File directory = new File(getFilesDir(), "obs-studio/imports");
+            if (!directory.isDirectory() && !directory.mkdirs()) return null;
+            dst = new File(directory, UUID.randomUUID().toString() + "_" + safeName);
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(dst)) {
+                if (in == null) {
+                    dst.delete();
+                    return null;
+                }
+                byte[] buffer = new byte[65536];
+                long total = 0;
+                int count;
+                while ((count = in.read(buffer)) > 0) {
+                    total += count;
+                    if (total > 512L * 1024L * 1024L) {
+                        throw new IllegalArgumentException("El archivo supera el límite de 512 MiB.");
+                    }
+                    out.write(buffer, 0, count);
+                }
+            }
+            Map<String, Object> result = new HashMap<>();
+            result.put("path", dst.getAbsolutePath());
+            result.put("name", safeName);
+            return result;
+        } catch (Throwable t) {
+            if (dst != null) dst.delete();
+            Log.w(TAG, "copyImportedFile failed: " + t.getMessage());
+            return null;
+        }
+    }
+
+    private String copyGraphicsLogoUri(Uri uri) {
+        File dst = null;
+        try {
+            String mime = getContentResolver().getType(uri);
+            String name = "";
+            try (Cursor c = getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst()) name = c.getString(0);
+            } catch (Throwable ignored) {}
+
+            String ext = "";
+            int dot = name.lastIndexOf('.');
+            if (dot >= 0 && dot + 1 < name.length()) ext = name.substring(dot + 1).toLowerCase(Locale.US);
+            if (!("png".equals(ext) || "jpg".equals(ext) || "jpeg".equals(ext)
+                    || "webp".equals(ext) || "gif".equals(ext) || "bmp".equals(ext))) {
+                if ("image/jpeg".equalsIgnoreCase(mime)) ext = "jpg";
+                else if ("image/webp".equalsIgnoreCase(mime)) ext = "webp";
+                else if ("image/gif".equalsIgnoreCase(mime)) ext = "gif";
+                else if ("image/bmp".equalsIgnoreCase(mime)) ext = "bmp";
+                else if ("image/png".equalsIgnoreCase(mime)) ext = "png";
+                else return null;
+            }
+
+            File directory = new File(getFilesDir(), "graphics/logos");
+            if (!directory.isDirectory() && !directory.mkdirs()) return null;
+            dst = new File(directory, UUID.randomUUID().toString() + "." + ext);
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 FileOutputStream out = new FileOutputStream(dst)) {
+                if (in == null) {
+                    dst.delete();
+                    return null;
+                }
+                byte[] buffer = new byte[16384];
+                long total = 0;
+                int count;
+                while ((count = in.read(buffer)) > 0) {
+                    total += count;
+                    if (total > 20L * 1024L * 1024L) throw new IllegalArgumentException("Logo exceeds 20 MiB");
+                    out.write(buffer, 0, count);
+                }
+            }
+
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(dst.getAbsolutePath(), bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 8192 || bounds.outHeight > 8192) {
+                dst.delete();
+                return null;
+            }
+            return dst.getAbsolutePath();
+        } catch (Throwable t) {
+            if (dst != null) dst.delete();
+            Log.w(TAG, "copyGraphicsLogoUri failed: " + t.getMessage());
+            return null;
+        }
     }
 
     private Map<String, Object> copyBugMediaUri(Uri uri) {

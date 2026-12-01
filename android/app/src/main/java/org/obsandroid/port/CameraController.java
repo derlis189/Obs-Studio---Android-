@@ -12,6 +12,7 @@ import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.Face;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.SensorManager;
 import android.media.Image;
 import android.media.ImageReader;
 import android.os.Build;
@@ -22,6 +23,7 @@ import android.util.Log;
 import android.util.Range;
 import android.util.Size;
 import android.view.Surface;
+import android.view.OrientationEventListener;
 import android.view.WindowManager;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -41,6 +43,7 @@ final class CameraController {
     private ImageReader reader;
     private CameraCharacteristics characteristics;
     private CaptureRequest.Builder request;
+    private final OrientationEventListener orientationListener;
     private String requestedDeviceId;
     private int requestedHeight = 720;
     private int requestedFps = 30;
@@ -54,6 +57,7 @@ final class CameraController {
     private volatile boolean targetTorch = false;
     private boolean realtime;
     private int rotation;
+    private volatile int deviceOrientationDegrees = -1;
     private boolean loggedDataSpace;
 
     CameraController(Context context, boolean front, Runnable failure) {
@@ -94,6 +98,12 @@ final class CameraController {
         this.targetZoom = Math.max(0.5f, initialZoom);
         decodeControls(initialExposure);
         this.failure = failure;
+        this.orientationListener = new OrientationEventListener(context, SensorManager.SENSOR_DELAY_UI) {
+            @Override public void onOrientationChanged(int orientation) {
+                if (orientation == ORIENTATION_UNKNOWN) return;
+                deviceOrientationDegrees = ((orientation + 45) / 90 * 90) % 360;
+            }
+        };
     }
 
     static String listCameras(Context context) {
@@ -123,6 +133,7 @@ final class CameraController {
     }
 
     void start() {
+        if (orientationListener.canDetectOrientation()) orientationListener.enable();
         thread.start(); handler = new Handler(thread.getLooper());
         EngineRuntime.EXECUTOR.execute(() -> {
             if (stopped) return;
@@ -194,17 +205,20 @@ final class CameraController {
     }
 
     private int computeDisplayRelativeRotation() {
-        int displayDeg = 90;
-        try {
-            WindowManager wm = context.getSystemService(WindowManager.class);
-            if (wm != null && wm.getDefaultDisplay() != null) {
-                int r = wm.getDefaultDisplay().getRotation();
-                if (r == Surface.ROTATION_0) displayDeg = 0;
-                else if (r == Surface.ROTATION_90) displayDeg = 90;
-                else if (r == Surface.ROTATION_180) displayDeg = 180;
-                else if (r == Surface.ROTATION_270) displayDeg = 270;
-            }
-        } catch (Throwable ignored) {}
+        int displayDeg = deviceOrientationDegrees;
+        if (displayDeg < 0) {
+            displayDeg = 90;
+            try {
+                WindowManager wm = context.getSystemService(WindowManager.class);
+                if (wm != null && wm.getDefaultDisplay() != null) {
+                    int r = wm.getDefaultDisplay().getRotation();
+                    if (r == Surface.ROTATION_0) displayDeg = 0;
+                    else if (r == Surface.ROTATION_90) displayDeg = 90;
+                    else if (r == Surface.ROTATION_180) displayDeg = 180;
+                    else if (r == Surface.ROTATION_270) displayDeg = 270;
+                }
+            } catch (Throwable ignored) {}
+        }
         if (front) {
             return (rotation + displayDeg) % 360;
         }
@@ -434,6 +448,7 @@ final class CameraController {
 
     void stop() {
         stopped = true;
+        orientationListener.disable();
         if (sActiveInstance == this) sActiveInstance = null;
         if (handler != null) {
             CountDownLatch closed = new CountDownLatch(1);
