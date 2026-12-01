@@ -44,6 +44,7 @@ cp "$src/Makefile" ffbuild/android-Makefile
 cp "$src/ffbuild/library.mak" ffbuild/android-library.mak
 sed -i 's|include $(SRC_PATH)/ffbuild/library.mak|include ffbuild/android-library.mak|' ffbuild/android-Makefile
 sed -i 's|$(Q)echo $\^ > $@.objs|$(file >$@.objs,$^)|' ffbuild/android-library.mak
+sed -i 's|\$\$(INSTALL) -m 644 \$\$\^ "$(INCINSTDIR)"|$$(file >ffbuild/lib$(NAME).hdrs,$$^)\n\txargs -r -n 16 $$(INSTALL) -m 644 -t "$(INCINSTDIR)" < ffbuild/lib$(NAME).hdrs|' ffbuild/android-library.mak
 printf 'include ffbuild/android-Makefile\n' > Makefile
 make_bin="$ndk/prebuilt/windows-x86_64/bin/make.exe"
 make_shell=$(cygpath -m "$(cygpath -d /usr/bin/sh.exe)")
