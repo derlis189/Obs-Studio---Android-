@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
-root=$(cygpath -u "$(cygpath -d "$(cd "$(dirname "$0")/.." && pwd)")")
+root_raw=$(cd "$(dirname "$0")/.." && pwd)
+if [[ "$root_raw" == *" "* ]]; then
+  root=$(cygpath -u "$(cygpath -d "$root_raw")")
+else
+  root="$root_raw"
+fi
 ndk=${ANDROID_NDK_ROOT:-/c/Users/derli/AppData/Local/Android/Sdk/ndk/29.0.14206865}
 ndk=$(cygpath -u "$ndk")
 llvm="$ndk/toolchains/llvm/prebuilt/windows-x86_64/bin"
@@ -42,5 +47,8 @@ sed -i 's|$(Q)echo $\^ > $@.objs|$(file >$@.objs,$^)|' ffbuild/android-library.m
 printf 'include ffbuild/android-Makefile\n' > Makefile
 make_bin="$ndk/prebuilt/windows-x86_64/bin/make.exe"
 make_shell=$(cygpath -m "$(cygpath -d /usr/bin/sh.exe)")
+if [[ "$make_shell" == *" "* && -x /c/msys64/usr/bin/sh.exe ]]; then
+  make_shell="C:/msys64/usr/bin/sh.exe"
+fi
 "$make_bin" -j6 "SHELL=$make_shell"
 "$make_bin" install V=1 "SHELL=$make_shell"

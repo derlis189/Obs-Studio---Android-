@@ -43,6 +43,11 @@ Copy-Item -Path (Join-Path $ProjectRoot 'upstream/deps/uthash/src/*.h') -Destina
 if (-not $SkipFFmpeg) {
     $env:ANDROID_NDK_ROOT = "$SdkRoot/ndk/$($lock.ndk)"
     $result = Invoke-Recorded (Resolve-GitBash) @((Join-Path $PSScriptRoot 'build-ffmpeg.sh')) (Join-Path $logs 'ffmpeg-build.log')
-    if ($result.exitCode) { throw "FFmpeg failed: $($result.log)" }
+    if ($result.exitCode) {
+        if (Test-Path -LiteralPath $result.log) {
+            Get-Content -LiteralPath $result.log -Tail 80 | Out-Host
+        }
+        throw "FFmpeg failed: $($result.log)"
+    }
 }
 Write-Host "ARM64 dependencies staged: $prefix"
