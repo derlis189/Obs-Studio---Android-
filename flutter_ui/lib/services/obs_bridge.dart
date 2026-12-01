@@ -300,6 +300,12 @@ class ObsStudioState {
   final double tempC;
   final int battery;
   final int ramMb;
+  final int systemRamTotalMb;
+  final int systemRamAvailableMb;
+  final int systemRamUsedMb;
+  final int javaHeapUsedMb;
+  final int javaHeapMaxMb;
+  final bool lowMemory;
   final String activeScene;
   final String previewScene;
   final List<String> scenes;
@@ -344,6 +350,12 @@ class ObsStudioState {
     this.tempC = 0.0,
     this.battery = -1,
     this.ramMb = 0,
+    this.systemRamTotalMb = 0,
+    this.systemRamAvailableMb = 0,
+    this.systemRamUsedMb = 0,
+    this.javaHeapUsedMb = 0,
+    this.javaHeapMaxMb = 0,
+    this.lowMemory = false,
     this.activeScene = '',
     this.previewScene = '',
     this.scenes = const [],
@@ -413,9 +425,17 @@ class ObsStudioState {
       sceneCollection: (j['sceneCollection'] as String?) ?? 'Sin_título',
       tempC: (health['temp_c'] as num?)?.toDouble() ?? 0.0,
       battery: (health['battery'] as num?)?.toInt() ?? -1,
-      ramMb:
+      ramMb: (health['process_pss_mb'] as num?)?.toInt() ??
           ((health['java_heap_mb'] as num?)?.toInt() ?? 0) +
-          ((health['native_heap_mb'] as num?)?.toInt() ?? 0),
+              ((health['native_heap_mb'] as num?)?.toInt() ?? 0),
+      systemRamTotalMb:
+          (health['system_ram_total_mb'] as num?)?.toInt() ?? 0,
+      systemRamAvailableMb:
+          (health['system_ram_available_mb'] as num?)?.toInt() ?? 0,
+      systemRamUsedMb: (health['system_ram_used_mb'] as num?)?.toInt() ?? 0,
+      javaHeapUsedMb: (health['java_heap_mb'] as num?)?.toInt() ?? 0,
+      javaHeapMaxMb: (health['java_heap_max_mb'] as num?)?.toInt() ?? 0,
+      lowMemory: (health['low_memory'] as bool?) ?? false,
       activeScene: (j['activeScene'] as String?) ?? '',
       previewScene: (j['previewScene'] as String?) ?? '',
       scenes: parsedScenes,

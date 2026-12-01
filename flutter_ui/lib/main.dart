@@ -876,7 +876,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         child: Text(
                           '${_state.fps.toStringAsFixed(0)} FPS'
                           '${_state.streaming && _state.streamBitrateKbps > 0 ? " · ${_state.streamBitrateKbps.toStringAsFixed(0)}k" : ""}'
-                          '${_state.tempC > 0 ? " · ${_state.tempC.toStringAsFixed(0)}°C" : ""}',
+                          '${_state.tempC > 0 ? " · ${_state.tempC.toStringAsFixed(0)}°C" : ""}'
+                          '${_state.ramMb > 0 ? " · OBS ${_state.ramMb} MB RAM" : ""}',
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(color: _p.textMuted, fontSize: 11.5),
                         ),

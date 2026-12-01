@@ -378,6 +378,24 @@ public final class ObsHost {
         }
         org.json.JSONObject result = new org.json.JSONObject();
         try {
+            long javaHeapUsedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576;
+            long javaHeapMaxMb = Runtime.getRuntime().maxMemory() / 1048576;
+            long processPssMb = 0;
+            android.os.Debug.MemoryInfo processMemory = new android.os.Debug.MemoryInfo();
+            android.os.Debug.getMemoryInfo(processMemory);
+            processPssMb = processMemory.getTotalPss() / 1024;
+            long systemRamTotalMb = 0, systemRamAvailableMb = 0;
+            boolean lowMemory = false;
+            if (ctx != null) {
+                android.app.ActivityManager activityManager = ctx.getSystemService(android.app.ActivityManager.class);
+                if (activityManager != null) {
+                    android.app.ActivityManager.MemoryInfo memoryInfo = new android.app.ActivityManager.MemoryInfo();
+                    activityManager.getMemoryInfo(memoryInfo);
+                    systemRamTotalMb = memoryInfo.totalMem / 1048576;
+                    systemRamAvailableMb = memoryInfo.availMem / 1048576;
+                    lowMemory = memoryInfo.lowMemory;
+                }
+            }
             float headroom = ThermalController.thermalHeadroom();
             if (Float.isFinite(headroom)) result.put("thermal_headroom", headroom);
             result.put("thermal", thermal);
@@ -390,8 +408,14 @@ public final class ObsHost {
             result.put("charging", charging);
             result.put("preview_fps_limit", ThermalController.previewFpsLimit());
             result.put("browser_fps_limit", ThermalController.browserFpsLimit());
-            result.put("java_heap_mb", (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576);
+            result.put("java_heap_mb", javaHeapUsedMb);
+            result.put("java_heap_max_mb", javaHeapMaxMb);
             result.put("native_heap_mb", android.os.Debug.getNativeHeapAllocatedSize() / 1048576);
+            result.put("process_pss_mb", processPssMb);
+            result.put("system_ram_total_mb", systemRamTotalMb);
+            result.put("system_ram_available_mb", systemRamAvailableMb);
+            result.put("system_ram_used_mb", Math.max(0, systemRamTotalMb - systemRamAvailableMb));
+            result.put("low_memory", lowMemory);
         } catch (org.json.JSONException ignored) {}
         return result.toString();
     }

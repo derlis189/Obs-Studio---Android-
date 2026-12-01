@@ -1,0 +1,66 @@
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -65,6 +65,7 @@
+ #include <QSizePolicy>
+ #include <QSlider>
+ #include <QSpinBox>
++#include <QProgressBar>
+ #include <QStatusBar>
+ #include <QStyle>
+ #include <QTabBar>
+@@ -9917,9 +9918,19 @@
+ 				auto *healthLabel = new QLabel(win);
+ 				healthLabel->setStyleSheet(QStringLiteral("padding: 0 6px; color: #cbd5e1; font-size: 11px;"));
+ 				sb->addPermanentWidget(healthLabel);
++				auto *ramMeter = new QProgressBar(win);
++				ramMeter->setRange(0, 100);
++				ramMeter->setValue(0);
++				ramMeter->setTextVisible(false);
++				ramMeter->setFixedSize(76, 10);
++				ramMeter->setToolTip(QStringLiteral("Uso de RAM del sistema; OBS muestra su memoria PSS en el texto."));
++				ramMeter->setStyleSheet(QStringLiteral(
++					"QProgressBar { background: #334155; border: 0; border-radius: 4px; }"
++					"QProgressBar::chunk { background: #38bdf8; border-radius: 4px; }"));
++				sb->addPermanentWidget(ramMeter);
+ 				auto *healthTimer = new QTimer(win);
+ 				healthTimer->setInterval(3000);
+-				auto updateHealth = [healthLabel]() {
++				auto updateHealth = [healthLabel, ramMeter]() {
+ 					SyncBroadcastKeepalive();
+ 					void *h = FindAndroidJni();
+ 					if (!h)
+@@ -9937,6 +9948,23 @@
+ 						const double tempC = j.value("temp_c", 0.0);
+ 						const int bat = j.value("battery", -1);
+ 						const bool chg = j.value("charging", false);
++						const int ramTotalMb = j.value("system_ram_total_mb", 0);
++						const int ramAvailableMb = j.value("system_ram_available_mb", 0);
++						const int ramUsedMb = j.value("process_pss_mb", 0);
++						const int javaHeapMb = j.value("java_heap_mb", 0);
++						const int javaHeapMaxMb = j.value("java_heap_max_mb", 0);
++						const bool lowMemory = j.value("low_memory", false);
++						const int systemRamPercent = ramTotalMb > 0
++							? std::clamp((ramTotalMb - ramAvailableMb) * 100 / ramTotalMb, 0, 100)
++							: 0;
++						ramMeter->setValue(systemRamPercent);
++						ramMeter->setStyleSheet(lowMemory
++							? QStringLiteral("QProgressBar { background: #334155; border: 0; border-radius: 4px; } QProgressBar::chunk { background: #ef4444; border-radius: 4px; }")
++							: QStringLiteral("QProgressBar { background: #334155; border: 0; border-radius: 4px; } QProgressBar::chunk { background: #38bdf8; border-radius: 4px; }"));
++						ramMeter->setToolTip(QStringLiteral("RAM del sistema: %1% usada, %2/%3 MB disponibles. OBS: %4 MB PSS. Heap Java: %5/%6 MB.%7")
++							.arg(systemRamPercent).arg(ramAvailableMb).arg(ramTotalMb).arg(ramUsedMb)
++							.arg(javaHeapMb).arg(javaHeapMaxMb)
++							.arg(lowMemory ? QStringLiteral(" Android reporta poca memoria.") : QString()));
+ 						healthLabel->setToolTip(QStringLiteral(
+ 							"Ahorro automático: vistas previas hasta %1 FPS; navegador hasta %2 FPS según su configuración. "
+ 							"Los FPS y la resolución de transmisión/grabación se conservan. La temperatura mostrada es de la batería.")
+@@ -9964,6 +9992,10 @@
+ 							if (!text.isEmpty())
+ 								text += QStringLiteral(" · ");
+ 							text += QStringLiteral("%1°C").arg(QString::number(tempC, 'f', 1));
++						}
++						if (ramTotalMb > 0) {
++							if (!text.isEmpty()) text += QStringLiteral(" · ");
++							text += QStringLiteral("RAM %1% · OBS %2 MB").arg(systemRamPercent).arg(ramUsedMb);
+ 						}
+ 						if (thermal >= 3) {
+ 							healthLabel->setText(QStringLiteral("ALERTA TÉRMICA · %1").arg(text));

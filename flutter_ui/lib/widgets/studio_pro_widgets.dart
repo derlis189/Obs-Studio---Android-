@@ -1309,13 +1309,64 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
                   ? const Color(0xFF22C55E)
                   : p.textMuted,
             ),
-            if (s.tempC > 0 || s.ramMb > 0 || s.battery >= 0) ...[
+            if (s.ramMb > 0 || s.systemRamTotalMb > 0) ...[
+              const Divider(height: 14),
+              Row(
+                children: [
+                  Icon(Icons.memory_rounded, size: 16, color: p.primaryLight),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'RAM usada del sistema',
+                      style: TextStyle(fontSize: 12.5, color: p.textMuted),
+                    ),
+                  ),
+                  Text(
+                    s.systemRamTotalMb > 0
+                        ? '${(100 * s.systemRamUsedMb / s.systemRamTotalMb).round()}% · ${s.systemRamUsedMb}/${s.systemRamTotalMb} MB'
+                        : 'Sin dato',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: s.lowMemory ? p.liveRed : p.text,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  minHeight: 7,
+                  value: s.systemRamTotalMb > 0
+                      ? (s.systemRamUsedMb / s.systemRamTotalMb)
+                          .clamp(0.0, 1.0)
+                          .toDouble()
+                      : null,
+                  backgroundColor: p.border,
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    s.lowMemory ? p.liveRed : p.primaryLight,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 5),
+              statRow(
+                'OBS · memoria PSS del proceso',
+                '${s.ramMb} MB',
+                valueColor: s.lowMemory ? p.liveRed : p.text,
+              ),
+              statRow(
+                'Heap Java · RAM libre del sistema',
+                '${s.javaHeapUsedMb}/${s.javaHeapMaxMb} MB · ${s.systemRamAvailableMb} MB',
+                valueColor: s.lowMemory ? p.liveRed : p.textMuted,
+              ),
+            ],
+            if (s.tempC > 0 || s.battery >= 0) ...[
               const Divider(height: 14),
               statRow(
                 'Dispositivo',
                 '${s.tempC > 0 ? "${s.tempC.toStringAsFixed(1)}°C · " : ""}'
-                    '${s.battery >= 0 ? "Bat ${s.battery}% · " : ""}'
-                    '${s.ramMb > 0 ? "${s.ramMb} MB RAM" : ""}',
+                    '${s.battery >= 0 ? "Bat ${s.battery}%" : ""}',
               ),
             ],
           ],
