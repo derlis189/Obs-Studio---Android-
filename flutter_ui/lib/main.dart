@@ -4018,6 +4018,12 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           icon: const Icon(Icons.picture_in_picture_alt_rounded),
           label: const Text('Mostrar / ocultar Overlay Flotante'),
         ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: widget.bridge.openFloatingChat,
+          icon: const Icon(Icons.chat_bubble_outline_rounded),
+          label: const Text('Chat Flotante (Modo Gaming)'),
+        ),
         const SizedBox(height: 12),
         if (widget.hasDesktopFallback)
           FilledButton.tonalIcon(

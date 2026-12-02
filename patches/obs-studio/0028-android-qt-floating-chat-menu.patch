@@ -1,0 +1,21 @@
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+index 1445475..6dcbd6b 100644
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -10136,6 +10136,16 @@ void InstallAndroidToolsAndRemote(QWidget *mainWindow, QMenu *toolsMenu)
+ 					fn();
+ 			}
+ 		});
++
++		QAction *actFloatChat = menuSys->addAction(QStringLiteral("Chat Flotante (Modo Gaming)..."));
++		QObject::connect(actFloatChat, &QAction::triggered, mainWindow, []() {
++			if (void *h = FindAndroidJni()) {
++				using OpenChatFn = void (*)();
++				auto fn = reinterpret_cast<OpenChatFn>(dlsym(h, "obs_android_open_floating_chat"));
++				if (fn)
++					fn();
++			}
++		});
+ 	}
+ }
+ 

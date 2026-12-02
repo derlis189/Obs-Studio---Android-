@@ -506,6 +506,10 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 FloatingSceneOverlay.toggleFromTools(FlutterStudioActivity.this);
                 result.success(null);
                 break;
+            case "openFloatingChat":
+                FloatingChatOverlay.openConfig(FlutterStudioActivity.this);
+                result.success(null);
+                break;
 
             case "pickBugMedia": {
                 if (mPendingBugMediaResult != null) {
@@ -859,6 +863,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         try { NativeBridge.quiesceCallbacks(); } catch (Throwable ignored) {}
         try { CaptureService.prepareForNativeShutdown(); } catch (Throwable ignored) {}
         try { FloatingSceneOverlay.hide(); } catch (Throwable ignored) {}
+        try { FloatingChatOverlay.hide(); } catch (Throwable ignored) {}
         try { WebRemoteServer.stop(); } catch (Throwable ignored) {}
         try { FaceTrackerManager.stopVmcReceiver(); } catch (Throwable ignored) {}
         try { FaceTrackerManager.stopBackgroundFrontCamera(); } catch (Throwable ignored) {}

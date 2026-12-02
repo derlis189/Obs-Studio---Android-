@@ -890,6 +890,12 @@ class ObsBridge {
     } catch (_) {}
   }
 
+  Future<void> openFloatingChat() async {
+    try {
+      await _channel.invokeMethod<void>('openFloatingChat');
+    } catch (_) {}
+  }
+
   Future<({String path, bool isVideo})?> pickBugMedia() async {
     try {
       final raw = await _channel.invokeMethod<dynamic>('pickBugMedia');

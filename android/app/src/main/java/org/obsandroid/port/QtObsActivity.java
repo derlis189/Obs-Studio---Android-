@@ -326,6 +326,11 @@ public final class QtObsActivity extends QtActivity {
         if (activity != null) FloatingSceneOverlay.toggleFromTools(activity);
     }
 
+    public static void openFloatingChat() {
+        QtObsActivity activity = sInstance;
+        if (activity != null) FloatingChatOverlay.openConfig(activity);
+    }
+
     public static void vtuberCreateOrUpdate(long id, String configJson, int width, int height, int fps) {
         VtuberSourceManager.createOrUpdate(id, configJson, width, height, fps);
     }

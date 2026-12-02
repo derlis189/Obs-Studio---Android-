@@ -48,6 +48,7 @@ static jmethodID g_install_plugin_method = nullptr;
 static jmethodID g_open_web_remote_method = nullptr;
 static jmethodID g_open_graphics_panel_method = nullptr;
 static jmethodID g_toggle_floating_method = nullptr;
+static jmethodID g_open_floating_chat_method = nullptr;
 static jmethodID g_list_srt_urls_method = nullptr;
 static jmethodID g_broadcast_keepalive_method = nullptr;
 static jmethodID g_device_health_method = nullptr;
@@ -532,6 +533,11 @@ Java_org_obsandroid_port_NativeBridge_registerActivityHost(JNIEnv *env, jclass, 
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         g_toggle_floating_method = nullptr;
+    }
+    g_open_floating_chat_method = env->GetStaticMethodID(g_activity_class, "openFloatingChat", "()V");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_open_floating_chat_method = nullptr;
     }
     g_list_srt_urls_method = env->GetStaticMethodID(g_activity_class, "listLocalNetworkAddresses", "(II)Ljava/lang/String;");
     if (env->ExceptionCheck()) {
@@ -1191,6 +1197,13 @@ extern "C" __attribute__((visibility("default"))) void obs_android_toggle_floati
 {
     jmethodID mid = nullptr;
     { std::lock_guard<std::mutex> lock(g_text_host_mutex); mid = g_toggle_floating_method; }
+    call_activity_void_method(mid);
+}
+
+extern "C" __attribute__((visibility("default"))) void obs_android_open_floating_chat()
+{
+    jmethodID mid = nullptr;
+    { std::lock_guard<std::mutex> lock(g_text_host_mutex); mid = g_open_floating_chat_method; }
     call_activity_void_method(mid);
 }
 

@@ -399,6 +399,21 @@ public final class FloatingSceneOverlay {
         secondActions.addView(lowerThird, half2);
         secondActions.addView(openObs, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         container.addView(secondActions, row2Lp);
+
+        LinearLayout thirdActions = new LinearLayout(ctx);
+        thirdActions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams row3Lp = new LinearLayout.LayoutParams(panelW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        row3Lp.topMargin = Math.round(4 * d);
+        TextView chatBtn = makeActionChip(ctx,
+            FloatingChatOverlay.isShowing() ? "Ocultar Chat Flotante" : "Chat Flotante (Gaming)",
+            FloatingChatOverlay.isShowing() ? Color.parseColor("#C83E48") : Color.parseColor("#2563EB"),
+            () -> {
+                FloatingChatOverlay.toggleQuick(ctx);
+                refreshExpandedPanel();
+            });
+        thirdActions.addView(chatBtn, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        container.addView(thirdActions, row3Lp);
     }
 
     private static TextView makeActionChip(Context ctx, String text, int bgColor, Runnable onClick) {
