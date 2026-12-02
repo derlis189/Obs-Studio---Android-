@@ -85,6 +85,21 @@ public final class BrowserSourceManager {
         return Math.max(1, n);
     }
 
+    static void trimMemory(boolean critical) {
+        if (sInstances.isEmpty()) return;
+        sMain.post(() -> {
+            for (BrowserInstance inst : sInstances.values()) {
+                if (inst == null || inst.destroyed || inst.webView == null) continue;
+                try {
+                    inst.webView.clearCache(false);
+                    if (critical && !inst.captureActive()) {
+                        inst.webView.onPause();
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
     private static final class BrowserInstance {
         final long id;
         final Object frameLock = new Object();

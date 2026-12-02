@@ -28,6 +28,7 @@ final class NativeBridge {
     static native void quiesceCallbacks();
     static native void reopenSession();
     static native void setThermalTier(int tier);
+    static native void trimMemory(int level);
     static native byte[] captureProgramRgba(int[] outDims);
     static native String remoteGetState();
     static native String remoteExecuteAction(String actionJson);

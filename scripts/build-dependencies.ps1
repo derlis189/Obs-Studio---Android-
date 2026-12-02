@@ -49,5 +49,12 @@ if (-not $SkipFFmpeg) {
         }
         throw "FFmpeg failed: $($result.log)"
     }
+    $x264Res = Invoke-Recorded (Resolve-GitBash) @((Join-Path $PSScriptRoot 'build-x264.sh')) (Join-Path $logs 'x264-build.log')
+    if ($x264Res.exitCode) {
+        if (Test-Path -LiteralPath $x264Res.log) {
+            Get-Content -LiteralPath $x264Res.log -Tail 80 | Out-Host
+        }
+        throw "x264 failed: $($x264Res.log)"
+    }
 }
 Write-Host "ARM64 dependencies staged: $prefix"

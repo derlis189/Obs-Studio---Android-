@@ -72,6 +72,7 @@ final class ThermalController {
         NativeBridge.setThermalTier(tier);
         BrowserSourceManager.setThermalFpsCap(browserLimit);
         VtuberSourceManager.setThermalFpsCap(browserLimit);
+        MediaPipeVtuberTracker.setThermalTier(tier);
         LiveGraphicsManager.setThermalTier(tier);
         Log.i("ObsThermal", "Auxiliary budget: thermal=" + status + " tier=" + tier + " preview=" + previewLimit
             + " browserCap=" + browserLimit + " outputFPS=unchanged");

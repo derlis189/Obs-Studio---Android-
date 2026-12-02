@@ -25,6 +25,7 @@
 #include "android-audio-monitor.h"
 #include <GLES3/gl3.h>
 #include <util/platform-android.h>
+#include <malloc.h>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -85,6 +86,23 @@ Java_org_obsandroid_port_NativeBridge_setThermalTier(JNIEnv *, jclass, jint tier
 {
     g_thermal_tier.store(tier < 0 ? 0 : (tier > 3 ? 3 : int(tier)), std::memory_order_release);
     obs_android_set_performance_thermal_tier(g_thermal_tier.load());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_trimMemory(JNIEnv *, jclass, jint level)
+{
+#if defined(M_PURGE_ALL)
+    if (level >= 15) { // TRIM_MEMORY_RUNNING_CRITICAL or higher
+        mallopt(M_PURGE_ALL, 0);
+        return;
+    }
+#endif
+#if defined(M_PURGE)
+    (void)level;
+    mallopt(M_PURGE, 0);
+#else
+    (void)level;
+#endif
 }
 
 extern "C" JNIEXPORT void JNICALL

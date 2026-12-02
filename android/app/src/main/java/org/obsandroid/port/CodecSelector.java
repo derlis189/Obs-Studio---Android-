@@ -15,24 +15,37 @@ final class CodecSelector {
             double fps = req.getDouble("fps");
             int bitrate = req.getInt("bitrate");
             int mode = req.getInt("mode");
+            boolean wantHardware = req.optBoolean("hardware", true);
             String requested = req.optString("codec", "");
             for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-                if (!codec.isEncoder() || !codec.isHardwareAccelerated() || codec.isAlias()) continue;
+                if (!codec.isEncoder() || codec.isAlias()) continue;
+                if (wantHardware != codec.isHardwareAccelerated()) continue;
                 if (!requested.isEmpty() && !"auto".equals(requested) && !requested.equals(codec.getName())) continue;
                 try {
                     MediaCodecInfo.CodecCapabilities caps = codec.getCapabilitiesForType(mime);
                     MediaCodecInfo.VideoCapabilities vc = caps.getVideoCapabilities();
-                    if (vc == null || !vc.areSizeAndRateSupported(w, h, fps) || !vc.getBitrateRange().contains(bitrate)) continue;
+                    if (vc == null) continue;
+                    if (wantHardware) {
+                        if (!vc.areSizeAndRateSupported(w, h, fps) || !vc.getBitrateRange().contains(bitrate)) continue;
+                    } else {
+                        // Android software H.264 (c2.android.avc.encoder) advertises nominal 30fps / 12Mbps caps
+                        // in XML even when it handles 1080p60 on flagship CPUs; check size and clamp bitrate.
+                        if (!vc.isSizeSupported(w, h)) continue;
+                    }
                     boolean surface = false;
                     for (int cf : caps.colorFormats) if (cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) surface = true;
-                    if (!surface || !caps.getEncoderCapabilities().isBitrateModeSupported(mode)) continue;
+                    if (!surface) continue;
+                    if (wantHardware && !caps.getEncoderCapabilities().isBitrateModeSupported(mode)) continue;
                     out.put("codec", codec.getName());
                     out.put("max_instances", Math.max(1, caps.getMaxSupportedInstances()));
-                    out.put("hardware", true);
+                    out.put("max_bitrate", vc.getBitrateRange().getUpper());
+                    out.put("hardware", codec.isHardwareAccelerated());
                     return out.toString();
                 } catch (IllegalArgumentException ignored) { }
             }
-            out.put("error", "No hay codificador hardware Surface compatible con la resolución, FPS, bitrate y modo seleccionados");
+            out.put("error", wantHardware
+                ? "No hay codificador hardware Surface compatible con la resolución, FPS, bitrate y modo seleccionados"
+                : "No hay codificador software CPU compatible con la resolución, FPS y bitrate seleccionados");
         } catch (Exception e) {
             try { out.put("error", "No se pudieron consultar las capacidades del codificador"); } catch (Exception ignored) { }
         }

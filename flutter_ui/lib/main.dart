@@ -3556,23 +3556,22 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           ),
         ),
         const SizedBox(height: 8),
-        SegmentedButton<String>(
-          segments: const [
-            ButtonSegment(
-              value: 'android_mediacodec_h264',
-              label: Text('H.264 (Hardware)'),
-            ),
-            ButtonSegment(
-              value: 'android_mediacodec_hevc',
-              label: Text('HEVC / H.265 (HW)'),
-            ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final opt in const [
+              ('android_mediacodec_h264', 'H.264 (MediaCodec GPU)'),
+              ('android_mediacodec_hevc', 'HEVC / H.265 (GPU)'),
+              ('android_cpu_h264', 'H.264 (CPU Android)'),
+              ('obs_x264', 'x264 (CPU PC)'),
+            ])
+              ChoiceChip(
+                label: Text(opt.$2),
+                selected: _cfg.encoder == opt.$1,
+                onSelected: (_) => setState(() => _cfg.encoder = opt.$1),
+              ),
           ],
-          selected: {
-            _cfg.encoder == 'android_mediacodec_hevc'
-                ? 'android_mediacodec_hevc'
-                : 'android_mediacodec_h264',
-          },
-          onSelectionChanged: (s) => setState(() => _cfg.encoder = s.first),
         ),
         const SizedBox(height: 18),
         Row(

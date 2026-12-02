@@ -1,0 +1,648 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8f0735b..8cbddc0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -34,6 +34,8 @@ if(OS_ANDROID)
+     if(OBS_ANDROID_OUTPUTS)
+       add_subdirectory(plugins/obs-outputs)
+       target_enable(obs-outputs)
++      add_subdirectory(plugins/obs-x264)
++      target_enable(obs-x264)
+     endif()
+     if(OBS_ANDROID_EDITOR)
+       set(ENABLE_SPEEXDSP OFF CACHE BOOL "RNNoise is used for initial Android noise suppression" FORCE)
+diff --git a/cmake/android/compilerconfig.cmake b/cmake/android/compilerconfig.cmake
+index 74d898c..f6d79a1 100644
+--- a/cmake/android/compilerconfig.cmake
++++ b/cmake/android/compilerconfig.cmake
+@@ -1,6 +1,11 @@
+ # SPDX-License-Identifier: GPL-2.0-or-later
+ include_guard(GLOBAL)
+ include(compiler_common)
++option(OBS_ANDROID_THIN_LTO "Enable Clang ThinLTO for Android native targets" ON)
+ add_compile_options(-fno-strict-aliasing -Wall -Wextra -Werror=return-type)
+ # Upstream still contains compatibility deprecations; do not hide linker errors.
+ add_link_options(-Wl,--no-undefined -Wl,-z,max-page-size=16384)
++if(OBS_ANDROID_THIN_LTO)
++  add_compile_options($<$<NOT:$<CONFIG:Debug>>:-flto=thin>)
++  add_link_options($<$<NOT:$<CONFIG:Debug>>:-flto=thin>)
++endif()
+diff --git a/frontend/settings/OBSBasicSettings.cpp b/frontend/settings/OBSBasicSettings.cpp
+index c187d73..254ef28 100644
+--- a/frontend/settings/OBSBasicSettings.cpp
++++ b/frontend/settings/OBSBasicSettings.cpp
+@@ -4971,6 +4971,14 @@ void OBSBasicSettings::FillSimpleRecordingValues()
+ 		ui->simpleOutRecEncoder->addItem(QStringLiteral("Hardware (Android MediaCodec HEVC / H.265)"),
+ 						 QStringLiteral("android_mediacodec_hevc"));
+ 	}
++	if (EncoderAvailable("android_cpu_h264")) {
++		ui->simpleOutRecEncoder->addItem(QStringLiteral("Software (CPU Android H.264)"),
++						 QStringLiteral("android_cpu_h264"));
++	}
++	if (EncoderAvailable("obs_x264")) {
++		ui->simpleOutRecEncoder->addItem(ENCODER_STR("Software"), QString(SIMPLE_ENCODER_X264));
++		ui->simpleOutRecEncoder->addItem(ENCODER_STR("SoftwareLowCPU"), QString(SIMPLE_ENCODER_X264_LOWCPU));
++	}
+ #else
+ 	ui->simpleOutRecEncoder->addItem(ENCODER_STR("Software"), QString(SIMPLE_ENCODER_X264));
+ 	ui->simpleOutRecEncoder->addItem(ENCODER_STR("SoftwareLowCPU"), QString(SIMPLE_ENCODER_X264_LOWCPU));
+diff --git a/frontend/settings/OBSBasicSettings_Stream.cpp b/frontend/settings/OBSBasicSettings_Stream.cpp
+index 276eb3d..fea7d62 100644
+--- a/frontend/settings/OBSBasicSettings_Stream.cpp
++++ b/frontend/settings/OBSBasicSettings_Stream.cpp
+@@ -1801,6 +1801,13 @@ void OBSBasicSettings::ResetEncoders(bool streamOnly)
+ 		ui->simpleOutStrEncoder->addItem(QStringLiteral("Hardware (Android MediaCodec HEVC / H.265)"),
+ 						 QStringLiteral("android_mediacodec_hevc"));
+ 	}
++	if (service_supports_encoder(vcodecs, "android_cpu_h264")) {
++		ui->simpleOutStrEncoder->addItem(QStringLiteral("Software (CPU Android H.264)"),
++						 QStringLiteral("android_cpu_h264"));
++	}
++	if (service_supports_encoder(vcodecs, "obs_x264")) {
++		ui->simpleOutStrEncoder->addItem(ENCODER_STR("Software"), QString(SIMPLE_ENCODER_X264));
++	}
+ #else
+ 	ui->simpleOutStrEncoder->addItem(ENCODER_STR("Software"), QString(SIMPLE_ENCODER_X264));
+ #endif
+diff --git a/frontend/utility/SimpleOutput.cpp b/frontend/utility/SimpleOutput.cpp
+index ba826df..8429ec6 100644
+--- a/frontend/utility/SimpleOutput.cpp
++++ b/frontend/utility/SimpleOutput.cpp
+@@ -91,8 +91,12 @@ void SimpleOutput::LoadStreamingPreset_Lossy(const char *encoderId)
+ const char *get_simple_output_encoder(const char *encoder)
+ {
+ #ifdef __ANDROID__
++	if (encoder && strcmp(encoder, "android_mediacodec_h264") == 0 && EncoderAvailable("android_mediacodec_h264"))
++		return "android_mediacodec_h264";
+ 	if (encoder && strcmp(encoder, "android_mediacodec_hevc") == 0 && EncoderAvailable("android_mediacodec_hevc"))
+ 		return "android_mediacodec_hevc";
++	if (encoder && strcmp(encoder, "android_cpu_h264") == 0 && EncoderAvailable("android_cpu_h264"))
++		return "android_cpu_h264";
+ 	if (EncoderAvailable("android_mediacodec_h264") && !EncoderAvailable("obs_x264"))
+ 		return "android_mediacodec_h264";
+ #endif
+@@ -596,8 +600,10 @@ void SimpleOutput::UpdateRecordingSettings()
+ 		UpdateRecordingSettings_apple_hevc(ultra_hq ? 70 : 50);
+ #endif
+ #ifdef __ANDROID__
+-	} else if (videoEncoder == "android_mediacodec_h264" || videoEncoder == "android_mediacodec_hevc") {
++	} else if (videoEncoder == "android_mediacodec_h264" || videoEncoder == "android_mediacodec_hevc" ||
++		   videoEncoder == "android_cpu_h264") {
+ 		const bool isHevc = (videoEncoder == "android_mediacodec_hevc");
++		const bool isHw = (videoEncoder != "android_cpu_h264");
+ 		int cx = (int)config_get_uint(main->Config(), "Video", "OutputCX");
+ 		int cy = (int)config_get_uint(main->Config(), "Video", "OutputCY");
+ 		obs_video_info ovi{};
+@@ -618,7 +624,7 @@ void SimpleOutput::UpdateRecordingSettings()
+ 		obs_data_set_int(settings, "bitrate", targetKbps);
+ 		obs_data_set_int(settings, "bitrate_mode", 1); // VBR for high-quality local recording
+ 		obs_data_set_int(settings, "keyint_sec", 2);
+-		obs_data_set_bool(settings, "hardware", true);
++		obs_data_set_bool(settings, "hardware", isHw);
+ 		obs_encoder_update(videoRecording, settings);
+ #endif
+ 	}
+diff --git a/libobs-opengl/gl-android-egl.c b/libobs-opengl/gl-android-egl.c
+index e5ab032..3be9655 100644
+--- a/libobs-opengl/gl-android-egl.c
++++ b/libobs-opengl/gl-android-egl.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: GPL-2.0-or-later */
+ #include "gl-subsystem.h"
++#include <util/platform-android.h>
+ #include <EGL/egl.h>
+ #include <EGL/eglext.h>
+ #include <android/hardware_buffer.h>
+@@ -470,7 +471,8 @@ void device_present(gs_device_t *device)
+ 		    wi->pbuf_cy > 0) {
+ 			uint32_t ahb_cx = wi->pbuf_cx;
+ 			uint32_t ahb_cy = wi->pbuf_cy;
+-			const uint32_t max_preview_edge = 960;
++			const int thermal_tier = obs_android_get_performance_thermal_tier();
++			const uint32_t max_preview_edge = thermal_tier >= 3 ? 640u : 960u;
+ 			if (ahb_cx > max_preview_edge || ahb_cy > max_preview_edge) {
+ 				if (ahb_cx >= ahb_cy) {
+ 					ahb_cy = (uint32_t)(((uint64_t)ahb_cy * max_preview_edge + ahb_cx / 2) / ahb_cx);
+diff --git a/libobs-opengl/gl-android-loader.c b/libobs-opengl/gl-android-loader.c
+index 3132fef..dab00b4 100644
+--- a/libobs-opengl/gl-android-loader.c
++++ b/libobs-opengl/gl-android-loader.c
+@@ -2,10 +2,228 @@
+ /* Reuse OBS's existing GLAD dispatch declarations; load only actual GLES APIs.
+  * No desktop OpenGL version flags are fabricated. */
+ #include "gl-subsystem.h"
++#include <util/platform.h>
++#include <util/platform-android.h>
+ #include <EGL/egl.h>
+ #include <dlfcn.h>
++#include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
++
++typedef void (*PFN_glInvalidateFramebuffer_obs)(GLenum target, GLsizei numAttachments, const GLenum *attachments);
++typedef void (*PFN_glGetProgramBinary_obs)(GLuint program, GLsizei bufSize, GLsizei *length, GLenum *binaryFormat,
++					   void *binary);
++typedef void (*PFN_glProgramBinary_obs)(GLuint program, GLenum binaryFormat, const void *binary, GLsizei length);
++typedef void (*PFN_glProgramParameteri_obs)(GLuint program, GLenum pname, GLint value);
++
++#ifndef GL_PROGRAM_BINARY_RETRIEVABLE_HINT
++#define GL_PROGRAM_BINARY_RETRIEVABLE_HINT 0x8257
++#endif
++#ifndef GL_PROGRAM_BINARY_LENGTH
++#define GL_PROGRAM_BINARY_LENGTH 0x8741
++#endif
++#ifndef GL_NUM_PROGRAM_BINARY_FORMATS
++#define GL_NUM_PROGRAM_BINARY_FORMATS 0x87FE
++#endif
++
+ static void *gles_library;
++static PFN_glInvalidateFramebuffer_obs fn_invalidate_fb;
++static PFN_glGetProgramBinary_obs fn_get_program_binary;
++static PFN_glProgramBinary_obs fn_program_binary;
++static PFN_glProgramParameteri_obs fn_program_parameteri;
++static bool program_binary_supported;
++static uint64_t driver_fingerprint_hash;
++static bool driver_fingerprint_ready;
++static bool cache_dir_ready;
++static char shader_cache_dir[512];
++static uint32_t cache_hits;
++static uint32_t cache_misses;
++
++static uint64_t fnv1a_64_update(uint64_t hash, const void *data, size_t len)
++{
++    const uint8_t *p = (const uint8_t *)data;
++    for (size_t i = 0; i < len; ++i) {
++        hash ^= (uint64_t)p[i];
++        hash *= 1099511628211ULL;
++    }
++    return hash;
++}
++
++uint64_t gl_android_hash_shader_source(const char *src)
++{
++    if (!src)
++        return 0;
++    return fnv1a_64_update(14695981039346656037ULL, src, strlen(src));
++}
++
++void gl_android_invalidate_fb(GLenum target, GLsizei num_attachments, const GLenum *attachments)
++{
++    if (fn_invalidate_fb && num_attachments > 0 && attachments)
++        fn_invalidate_fb(target, num_attachments, attachments);
++}
++
++static bool ensure_shader_cache_ready(void)
++{
++    if (!program_binary_supported)
++        return false;
++    if (!driver_fingerprint_ready) {
++        const char *vendor = (const char *)glGetString(GL_VENDOR);
++        const char *renderer = (const char *)glGetString(GL_RENDERER);
++        const char *version = (const char *)glGetString(GL_VERSION);
++        uint64_t h = 14695981039346656037ULL;
++        if (vendor) h = fnv1a_64_update(h, vendor, strlen(vendor) + 1);
++        if (renderer) h = fnv1a_64_update(h, renderer, strlen(renderer) + 1);
++        if (version) h = fnv1a_64_update(h, version, strlen(version) + 1);
++        driver_fingerprint_hash = h;
++        driver_fingerprint_ready = true;
++    }
++    if (!cache_dir_ready) {
++        const char *files = obs_android_files_path();
++        if (!files || !files[0])
++            return false;
++        int n = snprintf(shader_cache_dir, sizeof(shader_cache_dir), "%s/shader-cache", files);
++        if (n <= 0 || (size_t)n >= sizeof(shader_cache_dir))
++            return false;
++        os_mkdirs(shader_cache_dir);
++        cache_dir_ready = true;
++    }
++    return true;
++}
++
++struct shader_cache_header {
++    uint32_t magic;
++    uint32_t version;
++    uint32_t binary_format;
++    uint32_t binary_size;
++};
++
++#define OBS_SHADER_CACHE_MAGIC 0x4F425342u
++#define OBS_SHADER_CACHE_VERSION 1u
++#define OBS_SHADER_CACHE_MAX_BYTES (4u * 1024u * 1024u)
++
++bool gl_android_load_program_binary(GLuint program, uint64_t vs_hash, uint64_t ps_hash)
++{
++    if (!vs_hash || !ps_hash || !ensure_shader_cache_ready())
++        return false;
++
++    char path[640];
++    int n = snprintf(path, sizeof(path), "%s/p_%016llx_%016llx_%016llx.bin", shader_cache_dir,
++                     (unsigned long long)driver_fingerprint_hash, (unsigned long long)vs_hash,
++                     (unsigned long long)ps_hash);
++    if (n <= 0 || (size_t)n >= sizeof(path))
++        return false;
++
++    FILE *fp = fopen(path, "rb");
++    if (!fp) {
++        ++cache_misses;
++        return false;
++    }
++
++    struct shader_cache_header hdr = {0};
++    if (fread(&hdr, sizeof(hdr), 1, fp) != 1 || hdr.magic != OBS_SHADER_CACHE_MAGIC ||
++        hdr.version != OBS_SHADER_CACHE_VERSION || hdr.binary_size == 0 ||
++        hdr.binary_size > OBS_SHADER_CACHE_MAX_BYTES) {
++        fclose(fp);
++        remove(path);
++        ++cache_misses;
++        return false;
++    }
++
++    void *buf = malloc(hdr.binary_size);
++    if (!buf) {
++        fclose(fp);
++        ++cache_misses;
++        return false;
++    }
++
++    bool read_ok = fread(buf, 1, hdr.binary_size, fp) == hdr.binary_size;
++    fclose(fp);
++    if (!read_ok) {
++        free(buf);
++        remove(path);
++        ++cache_misses;
++        return false;
++    }
++
++    while (glGetError() != GL_NO_ERROR) {}
++    fn_program_binary(program, (GLenum)hdr.binary_format, buf, (GLsizei)hdr.binary_size);
++    free(buf);
++
++    GLenum err = glGetError();
++    GLint linked = GL_FALSE;
++    if (err == GL_NO_ERROR)
++        glGetProgramiv(program, GL_LINK_STATUS, &linked);
++    while (glGetError() != GL_NO_ERROR) {}
++
++    if (linked == GL_TRUE) {
++        ++cache_hits;
++        if (cache_hits == 1 || (cache_hits % 25) == 0)
++            blog(LOG_INFO, "Android shader binary cache: %u hits, %u misses", cache_hits, cache_misses);
++        return true;
++    }
++
++    remove(path);
++    ++cache_misses;
++    return false;
++}
++
++void gl_android_prepare_program_binary(GLuint program)
++{
++    if (program_binary_supported && fn_program_parameteri)
++        fn_program_parameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
++}
++
++void gl_android_save_program_binary(GLuint program, uint64_t vs_hash, uint64_t ps_hash)
++{
++    if (!vs_hash || !ps_hash || !ensure_shader_cache_ready())
++        return;
++
++    GLint bin_len = 0;
++    glGetProgramiv(program, GL_PROGRAM_BINARY_LENGTH, &bin_len);
++    if (glGetError() != GL_NO_ERROR || bin_len <= 0 || (uint32_t)bin_len > OBS_SHADER_CACHE_MAX_BYTES)
++        return;
++
++    void *buf = malloc((size_t)bin_len);
++    if (!buf)
++        return;
++
++    GLsizei actual_len = 0;
++    GLenum format = 0;
++    fn_get_program_binary(program, bin_len, &actual_len, &format, buf);
++    if (glGetError() != GL_NO_ERROR || actual_len <= 0 || actual_len > bin_len) {
++        free(buf);
++        return;
++    }
++
++    char path[640];
++    char tmp_path[648];
++    int n = snprintf(path, sizeof(path), "%s/p_%016llx_%016llx_%016llx.bin", shader_cache_dir,
++                     (unsigned long long)driver_fingerprint_hash, (unsigned long long)vs_hash,
++                     (unsigned long long)ps_hash);
++    if (n <= 0 || (size_t)n >= sizeof(path)) {
++        free(buf);
++        return;
++    }
++    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
++
++    FILE *fp = fopen(tmp_path, "wb");
++    if (fp) {
++        struct shader_cache_header hdr = {
++            OBS_SHADER_CACHE_MAGIC,
++            OBS_SHADER_CACHE_VERSION,
++            (uint32_t)format,
++            (uint32_t)actual_len,
++        };
++        bool ok = fwrite(&hdr, sizeof(hdr), 1, fp) == 1 &&
++                  fwrite(buf, 1, (size_t)actual_len, fp) == (size_t)actual_len;
++        fclose(fp);
++        if (ok)
++            rename(tmp_path, path);
++        else
++            remove(tmp_path);
++    }
++    free(buf);
++}
+ static void *load_proc(const char *name)
+ {
+     void *result = (void *)eglGetProcAddress(name);
+@@ -137,5 +355,15 @@ bool gl_android_load(void)
+         glad_glGetQueryObjectiv = (__typeof__(glad_glGetQueryObjectiv))load_proc("glGetQueryObjectivEXT");
+         glad_glGetQueryObjectui64v = (__typeof__(glad_glGetQueryObjectui64v))load_proc("glGetQueryObjectui64vEXT");
+     }
++    fn_invalidate_fb = (PFN_glInvalidateFramebuffer_obs)load_proc("glInvalidateFramebuffer");
++    fn_get_program_binary = (PFN_glGetProgramBinary_obs)load_proc("glGetProgramBinary");
++    fn_program_binary = (PFN_glProgramBinary_obs)load_proc("glProgramBinary");
++    fn_program_parameteri = (PFN_glProgramParameteri_obs)load_proc("glProgramParameteri");
++    GLint num_bin_formats = 0;
++    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &num_bin_formats);
++    while (glGetError() != GL_NO_ERROR) {}
++    program_binary_supported = fn_get_program_binary && fn_program_binary && num_bin_formats > 0;
++    blog(LOG_INFO, "Android GLES optimizations: invalidate_fb=%s, program_binary_cache=%s (formats=%d)",
++         fn_invalidate_fb ? "yes" : "no", program_binary_supported ? "yes" : "no", (int)num_bin_formats);
+     return true;
+ }
+\ No newline at end of file
+diff --git a/libobs-opengl/gl-shader.c b/libobs-opengl/gl-shader.c
+index 6a733c8..48bfba0 100644
+--- a/libobs-opengl/gl-shader.c
++++ b/libobs-opengl/gl-shader.c
+@@ -188,6 +188,9 @@ static bool gl_shader_init(struct gs_shader *shader, struct gl_shader_parser *gl
+ 	glShaderSource(shader->obj, 1, (const GLchar **)&glsp->gl_string.array, 0);
+ 	if (!gl_success("glShaderSource"))
+ 		return false;
++#ifdef __ANDROID__
++	shader->source_hash = gl_android_hash_shader_source(glsp->gl_string.array);
++#endif
+ 
+ 	glCompileShader(shader->obj);
+ 	if (!gl_success("glCompileShader"))
+@@ -618,6 +621,18 @@ struct gs_program *gs_program_create(struct gs_device *device)
+ 	if (!gl_success("glCreateProgram"))
+ 		goto error_detach_neither;
+ 
++#ifdef __ANDROID__
++	bool loaded_from_cache = gl_android_load_program_binary(program->obj, program->vertex_shader->source_hash,
++								program->pixel_shader->source_hash);
++	if (loaded_from_cache) {
++		if (!assign_program_attribs(program))
++			goto error_detach_neither;
++		if (!assign_program_params(program))
++			goto error_detach_neither;
++		goto program_ready;
++	}
++#endif
++
+ 	glAttachShader(program->obj, program->vertex_shader->obj);
+ 	if (!gl_success("glAttachShader (vertex)"))
+ 		goto error_detach_neither;
+@@ -626,6 +641,9 @@ struct gs_program *gs_program_create(struct gs_device *device)
+ 	if (!gl_success("glAttachShader (pixel)"))
+ 		goto error_detach_vertex;
+ 
++#ifdef __ANDROID__
++	gl_android_prepare_program_binary(program->obj);
++#endif
+ 	glLinkProgram(program->obj);
+ 	if (!gl_success("glLinkProgram"))
+ 		goto error;
+@@ -639,6 +657,11 @@ struct gs_program *gs_program_create(struct gs_device *device)
+ 		goto error;
+ 	}
+ 
++#ifdef __ANDROID__
++	gl_android_save_program_binary(program->obj, program->vertex_shader->source_hash,
++				       program->pixel_shader->source_hash);
++#endif
++
+ 	if (!assign_program_attribs(program))
+ 		goto error;
+ 	if (!assign_program_params(program))
+@@ -650,6 +673,9 @@ struct gs_program *gs_program_create(struct gs_device *device)
+ 	glDetachShader(program->obj, program->pixel_shader->obj);
+ 	gl_success("glDetachShader (pixel)");
+ 
++#ifdef __ANDROID__
++program_ready:
++#endif
+ 	program->next = device->first_program;
+ 	program->prev_next = &device->first_program;
+ 	device->first_program = program;
+diff --git a/libobs-opengl/gl-subsystem.c b/libobs-opengl/gl-subsystem.c
+index f359878..24f84fb 100644
+--- a/libobs-opengl/gl-subsystem.c
++++ b/libobs-opengl/gl-subsystem.c
+@@ -713,6 +713,10 @@ static void load_default_pixelshader_samplers(struct gs_device *device, struct g
+ 		device->cur_samplers[i] = NULL;
+ }
+ 
++#ifdef __ANDROID__
++static inline struct gs_program *get_shader_program(struct gs_device *device);
++#endif
++
+ void device_load_pixelshader(gs_device_t *device, gs_shader_t *pixelshader)
+ {
+ 	if (device->cur_pixel_shader == pixelshader)
+@@ -727,8 +731,13 @@ void device_load_pixelshader(gs_device_t *device, gs_shader_t *pixelshader)
+ 
+ 	clear_textures(device);
+ 
+-	if (pixelshader)
++	if (pixelshader) {
+ 		load_default_pixelshader_samplers(device, pixelshader);
++#ifdef __ANDROID__
++		if (device->cur_vertex_shader)
++			(void)get_shader_program(device);
++#endif
++	}
+ 	return;
+ 
+ fail:
+@@ -820,6 +829,15 @@ static inline struct fbo_info *get_fbo_by_tex(gs_texture_t *tex)
+ static bool set_current_fbo(gs_device_t *device, struct fbo_info *fbo)
+ {
+ 	if (device->cur_fbo != fbo) {
++#ifdef __ANDROID__
++		/* Tile-based GPU optimization (Adreno/Mali): discard transient depth/stencil
++		 * attachments before unbinding the current FBO so the GPU skips writing
++		 * unused depth/stencil tiles back to main RAM (Vulkan DONT_CARE equivalent). */
++		if (device->cur_fbo && device->cur_fbo->cur_zstencil_buffer) {
++			static const GLenum zs_atts[2] = {GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT};
++			gl_android_invalidate_fb(GL_DRAW_FRAMEBUFFER, 2, zs_atts);
++		}
++#endif
+ 		GLuint fbo_obj = fbo ? fbo->fbo : 0;
+ 		if (!gl_bind_framebuffer(GL_DRAW_FRAMEBUFFER, fbo_obj))
+ 			return false;
+@@ -1215,6 +1233,24 @@ void device_clear(gs_device_t *device, uint32_t clear_flags, const struct vec4 *
+ {
+ 	GLbitfield gl_flags = 0;
+ 
++#ifdef __ANDROID__
++	/* Tile-based GPU loadOp=DONT_CARE equivalent: when clearing an entire FBO
++	 * without scissor clipping, invalidate the cleared attachments first so
++	 * Adreno/Mali skips loading old tile contents from main RAM. */
++	if (device->cur_fbo && clear_flags && !glIsEnabled(GL_SCISSOR_TEST)) {
++		GLenum inv_atts[3];
++		GLsizei inv_cnt = 0;
++		if (clear_flags & GS_CLEAR_COLOR)
++			inv_atts[inv_cnt++] = GL_COLOR_ATTACHMENT0;
++		if ((clear_flags & GS_CLEAR_DEPTH) && device->cur_fbo->cur_zstencil_buffer)
++			inv_atts[inv_cnt++] = GL_DEPTH_ATTACHMENT;
++		if ((clear_flags & GS_CLEAR_STENCIL) && device->cur_fbo->cur_zstencil_buffer)
++			inv_atts[inv_cnt++] = GL_STENCIL_ATTACHMENT;
++		if (inv_cnt > 0)
++			gl_android_invalidate_fb(GL_DRAW_FRAMEBUFFER, inv_cnt, inv_atts);
++	}
++#endif
++
+ 	if (clear_flags & GS_CLEAR_COLOR) {
+ 		glClearColor(color->x, color->y, color->z, color->w);
+ 		gl_flags |= GL_COLOR_BUFFER_BIT;
+diff --git a/libobs-opengl/gl-subsystem.h b/libobs-opengl/gl-subsystem.h
+index 1b05dcc..6756919 100644
+--- a/libobs-opengl/gl-subsystem.h
++++ b/libobs-opengl/gl-subsystem.h
+@@ -475,6 +475,9 @@ struct gs_shader {
+ 	gs_device_t *device;
+ 	enum gs_shader_type type;
+ 	GLuint obj;
++#ifdef __ANDROID__
++	uint64_t source_hash;
++#endif
+ 
+ 	struct gs_shader_param *viewproj;
+ 	struct gs_shader_param *world;
+@@ -685,3 +688,11 @@ extern struct gl_windowinfo *gl_windowinfo_create(const struct gs_init_data *inf
+ extern void gl_windowinfo_destroy(struct gl_windowinfo *wi);
+ 
+ extern void gl_getclientsize(const struct gs_swap_chain *swap, uint32_t *width, uint32_t *height);
++
++#ifdef __ANDROID__
++extern void gl_android_invalidate_fb(GLenum target, GLsizei num_attachments, const GLenum *attachments);
++extern uint64_t gl_android_hash_shader_source(const char *src);
++extern bool gl_android_load_program_binary(GLuint program, uint64_t vs_hash, uint64_t ps_hash);
++extern void gl_android_prepare_program_binary(GLuint program);
++extern void gl_android_save_program_binary(GLuint program, uint64_t vs_hash, uint64_t ps_hash);
++#endif
+diff --git a/libobs/graphics/effect.c b/libobs/graphics/effect.c
+index 76a6183..c020976 100644
+--- a/libobs/graphics/effect.c
++++ b/libobs/graphics/effect.c
+@@ -35,6 +35,24 @@ void gs_effect_destroy(gs_effect_t *effect)
+ 	}
+ }
+ 
++void gs_effect_prewarm_programs(gs_effect_t *effect)
++{
++	if (!effect)
++		return;
++	for (size_t i = 0; i < effect->techniques.num; ++i) {
++		struct gs_effect_technique *tech = effect->techniques.array + i;
++		for (size_t j = 0; j < tech->passes.num; ++j) {
++			struct gs_effect_pass *pass = tech->passes.array + j;
++			if (pass->vertshader && pass->pixelshader) {
++				gs_load_vertexshader(pass->vertshader);
++				gs_load_pixelshader(pass->pixelshader);
++			}
++		}
++	}
++	gs_load_vertexshader(NULL);
++	gs_load_pixelshader(NULL);
++}
++
+ gs_technique_t *gs_effect_get_technique(const gs_effect_t *effect, const char *name)
+ {
+ 	if (!effect)
+diff --git a/libobs/graphics/graphics.h b/libobs/graphics/graphics.h
+index 4ae91a2..efd278e 100644
+--- a/libobs/graphics/graphics.h
++++ b/libobs/graphics/graphics.h
+@@ -387,6 +387,7 @@ struct gs_effect_param_info {
+ #endif
+ 
+ EXPORT void gs_effect_destroy(gs_effect_t *effect);
++EXPORT void gs_effect_prewarm_programs(gs_effect_t *effect);
+ 
+ EXPORT gs_technique_t *gs_effect_get_technique(const gs_effect_t *effect, const char *name);
+ 
+diff --git a/libobs/obs-android-performance.c b/libobs/obs-android-performance.c
+index d3d246c..0d59a4d 100644
+--- a/libobs/obs-android-performance.c
++++ b/libobs/obs-android-performance.c
+@@ -34,6 +34,7 @@ static atomic_uint_fast64_t reported, created, closed, last_work, last_target;
+ 
+ void obs_android_set_performance_hints_enabled(bool value) { atomic_store(&enabled, value); }
+ void obs_android_set_performance_thermal_tier(int tier) { atomic_store(&thermal_tier, tier); }
++int obs_android_get_performance_thermal_tier(void) { return atomic_load(&thermal_tier); }
+ 
+ static void close_session(void)
+ {
+diff --git a/libobs/obs.c b/libobs/obs.c
+index b52d5cd..450abc3 100644
+--- a/libobs/obs.c
++++ b/libobs/obs.c
+@@ -573,6 +573,25 @@ static int obs_init_graphics(struct obs_video_info *ovi)
+ 		success = false;
+ 	if (!video->premultiplied_alpha_effect)
+ 		success = false;
++
++#ifdef __ANDROID__
++	if (success) {
++		gs_effect_t *base_effects[] = {
++			video->default_effect,
++			video->opaque_effect,
++			video->solid_effect,
++			video->repeat_effect,
++			video->conversion_effect,
++			video->bicubic_effect,
++			video->premultiplied_alpha_effect,
++		};
++		for (size_t i = 0; i < sizeof(base_effects) / sizeof(base_effects[0]); ++i) {
++			if (base_effects[i])
++				gs_effect_prewarm_programs(base_effects[i]);
++		}
++		blog(LOG_INFO, "Android shader cache pre-warm complete for base effects");
++	}
++#endif
+ 	if (!video->transparent_texture)
+ 		success = false;
+ 	if (!video->point_sampler)
+diff --git a/libobs/util/platform-android.h b/libobs/util/platform-android.h
+index 723c0e0..a8049ae 100644
+--- a/libobs/util/platform-android.h
++++ b/libobs/util/platform-android.h
+@@ -19,6 +19,7 @@ EXPORT bool obs_android_is_app_foreground(void);
+ /* Optional ADPF. Session ownership stays on libobs's graphics thread. */
+ EXPORT void obs_android_set_performance_hints_enabled(bool enabled);
+ EXPORT void obs_android_set_performance_thermal_tier(int tier);
++EXPORT int obs_android_get_performance_thermal_tier(void);
+ EXPORT void obs_android_performance_frame(uint64_t work_ns, uint64_t target_ns, bool working);
+ EXPORT void obs_android_performance_thread_stop(void);
+ EXPORT bool obs_android_get_performance_hints_stats(char *dst, size_t capacity);
+diff --git a/plugins/obs-x264/CMakeLists.txt b/plugins/obs-x264/CMakeLists.txt
+index 958d553..0a3e627 100644
+--- a/plugins/obs-x264/CMakeLists.txt
++++ b/plugins/obs-x264/CMakeLists.txt
+@@ -10,7 +10,10 @@ add_library(obs-x264 MODULE)
+ add_library(OBS::x264 ALIAS obs-x264)
+ 
+ target_sources(obs-x264 PRIVATE obs-x264.c obs-x264-plugin-main.c)
+-target_link_libraries(obs-x264 PRIVATE OBS::opts-parser Libx264::Libx264)
++target_link_libraries(obs-x264 PRIVATE OBS::libobs OBS::opts-parser Libx264::Libx264)
++if(ANDROID)
++  target_link_options(obs-x264 PRIVATE -Wl,--exclude-libs,ALL)
++endif()
+ 
+ if(OS_WINDOWS)
+   configure_file(cmake/windows/obs-module.rc.in obs-x264.rc)

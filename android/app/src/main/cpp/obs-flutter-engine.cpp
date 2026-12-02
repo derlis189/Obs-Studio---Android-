@@ -1461,10 +1461,20 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     obs_data_t *vSet = obs_data_create();
     obs_data_set_int(vSet, "bitrate", std::clamp(g_cfg.vBitrate, 500, 25000));
     obs_data_set_int(vSet, "keyint_sec", 2);
-    const char *encId = g_cfg.encoder == "android_mediacodec_hevc"
-        ? "android_mediacodec_hevc" : "android_mediacodec_h264";
+    const char *encId = "android_mediacodec_h264";
+    if (g_cfg.encoder == "android_mediacodec_hevc") encId = "android_mediacodec_hevc";
+    else if (g_cfg.encoder == "android_cpu_h264") {
+        encId = "android_cpu_h264";
+        obs_data_set_bool(vSet, "hardware", false);
+    } else if (g_cfg.encoder == "obs_x264") {
+        encId = "obs_x264";
+        obs_data_set_string(vSet, "rate_control", "CBR");
+        obs_data_set_string(vSet, "preset", "veryfast");
+        obs_data_set_string(vSet, "profile", "main");
+    }
     g_stream_venc = obs_video_encoder_create(encId, "Direct Video Encoder", vSet, nullptr);
     if (!g_stream_venc && strcmp(encId, "android_mediacodec_h264") != 0) {
+        obs_data_set_bool(vSet, "hardware", true);
         g_stream_venc = obs_video_encoder_create("android_mediacodec_h264", "Direct H264 Fallback", vSet, nullptr);
     }
     obs_data_release(vSet);
@@ -1566,10 +1576,20 @@ bool fe_start_record_locked()
     obs_data_t *vSet = obs_data_create();
     obs_data_set_int(vSet, "bitrate", std::clamp(g_cfg.vBitrate, 1000, 25000));
     obs_data_set_int(vSet, "keyint_sec", 2);
-    const char *encId = g_cfg.encoder == "android_mediacodec_hevc"
-        ? "android_mediacodec_hevc" : "android_mediacodec_h264";
+    const char *encId = "android_mediacodec_h264";
+    if (g_cfg.encoder == "android_mediacodec_hevc") encId = "android_mediacodec_hevc";
+    else if (g_cfg.encoder == "android_cpu_h264") {
+        encId = "android_cpu_h264";
+        obs_data_set_bool(vSet, "hardware", false);
+    } else if (g_cfg.encoder == "obs_x264") {
+        encId = "obs_x264";
+        obs_data_set_string(vSet, "rate_control", "CBR");
+        obs_data_set_string(vSet, "preset", "veryfast");
+        obs_data_set_string(vSet, "profile", "high");
+    }
     g_rec_venc = obs_video_encoder_create(encId, "Direct Rec Video", vSet, nullptr);
     if (!g_rec_venc) {
+        obs_data_set_bool(vSet, "hardware", true);
         g_rec_venc = obs_video_encoder_create("android_mediacodec_h264", "Direct Rec H264", vSet, nullptr);
     }
     obs_data_release(vSet);

@@ -105,9 +105,49 @@ let curAutoBlink = false, curMouthVal = 0;
 let cubismReady = !!(window.Live2DCubismCore && window.PIXI && window.PIXI.live2d);
 let cubismLoadingPromise = null;
 if (window.PIXI && window.PIXI.settings) {
-  window.PIXI.settings.MIPMAP_TEXTURES = window.PIXI.MIPMAP_MODES ? window.PIXI.MIPMAP_MODES.ON : 1;
+  // Disable mipmaps & anisotropy on mobile 2D atlases (~33% less GPU VRAM per Live2D texture).
+  window.PIXI.settings.MIPMAP_TEXTURES = window.PIXI.MIPMAP_MODES ? window.PIXI.MIPMAP_MODES.OFF : 0;
   window.PIXI.settings.SCALE_MODE = window.PIXI.SCALE_MODES ? window.PIXI.SCALE_MODES.LINEAR : 1;
-  window.PIXI.settings.ANISOTROPIC_LEVEL = 4;
+  window.PIXI.settings.ANISOTROPIC_LEVEL = 0;
+}
+
+// Cap oversized Live2D/VRM texture uploads (>2048px -> 2048px) to cut mobile GL mtrack by up to 75%.
+const VTUBER_MAX_TEXTURE_EDGE = 2048;
+function downscaleImageSourceIfNeeded(src, maxEdge) {
+  if (!src) return src;
+  const sw = src.naturalWidth || src.videoWidth || src.width || 0;
+  const sh = src.naturalHeight || src.videoHeight || src.height || 0;
+  if (sw <= maxEdge && sh <= maxEdge) return src;
+  const scale = maxEdge / Math.max(sw, sh);
+  const dw = Math.max(1, Math.round(sw * scale));
+  const dh = Math.max(1, Math.round(sh * scale));
+  const tmp = document.createElement('canvas');
+  tmp.width = dw;
+  tmp.height = dh;
+  const ctx = tmp.getContext('2d');
+  if (!ctx) return src;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, dw, dh);
+  console.log('VTuber texture downscaled ' + sw + 'x' + sh + ' -> ' + dw + 'x' + dh + ' (VRAM savings)');
+  return tmp;
+}
+
+function installTextureCapHook(gl, maxEdge) {
+  if (!gl || gl.__obsTexCapInstalled) return;
+  gl.__obsTexCapInstalled = true;
+  const origTexImage2D = gl.texImage2D.bind(gl);
+  gl.texImage2D = function(...args) {
+    // 6-arg form: (target, level, internalformat, format, type, source)
+    if (args.length === 6 && args[5] && (
+      args[5] instanceof HTMLImageElement ||
+      args[5] instanceof HTMLCanvasElement ||
+      (typeof ImageBitmap !== 'undefined' && args[5] instanceof ImageBitmap)
+    )) {
+      args[5] = downscaleImageSourceIfNeeded(args[5], maxEdge);
+    }
+    return origTexImage2D(...args);
+  };
 }
 
 // Inochi2D (.inp / .inx) open-source 2D puppet state
@@ -283,6 +323,7 @@ function ensureThree() {
   renderer = new THREE.WebGLRenderer({
     canvas: cgl, alpha: true, antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance'
   });
+  installTextureCapHook(renderer.getContext(), VTUBER_MAX_TEXTURE_EDGE);
   renderer.setClearColor(0x000000, 0);
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
@@ -791,6 +832,9 @@ async function loadLive2dModel(url) {
       width: w,
       height: h
     });
+    if (pixiApp.renderer && pixiApp.renderer.gl) {
+      installTextureCapHook(pixiApp.renderer.gl, VTUBER_MAX_TEXTURE_EDGE);
+    }
     console.log('VTuber PixiJS WebGL ready ' + w + 'x' + h);
   }
   try {
@@ -862,7 +906,18 @@ async function loadInochi2dModel(url) {
           const blob = new Blob([u8.subarray(off, off + tLen)], { type: mime });
           off += tLen;
           try {
-            bitmaps.push(await createImageBitmap(blob));
+            let bmp = await createImageBitmap(blob);
+            if (bmp.width > VTUBER_MAX_TEXTURE_EDGE || bmp.height > VTUBER_MAX_TEXTURE_EDGE) {
+              const scale = VTUBER_MAX_TEXTURE_EDGE / Math.max(bmp.width, bmp.height);
+              const resized = await createImageBitmap(blob, {
+                resizeWidth: Math.max(1, Math.round(bmp.width * scale)),
+                resizeHeight: Math.max(1, Math.round(bmp.height * scale)),
+                resizeQuality: 'high'
+              });
+              bmp.close();
+              bmp = resized;
+            }
+            bitmaps.push(bmp);
           } catch (_) {
             bitmaps.push(null);
           }

@@ -1222,6 +1222,12 @@ public final class QtObsActivity extends QtActivity {
         }
     }
 
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        MemoryTrimController.onTrimMemory(level);
+    }
+
     public static boolean unzipToDirectory(String zipFilePath, String dstDirPath) {
         if (zipFilePath == null || dstDirPath == null) return false;
         final int MAX_ENTRIES = 2000;

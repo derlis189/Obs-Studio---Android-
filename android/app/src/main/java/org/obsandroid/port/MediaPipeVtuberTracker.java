@@ -39,12 +39,13 @@ final class MediaPipeVtuberTracker {
     private static final String TAG = "ObsMpVtuber";
     private static final String FACE_MODEL = "models/face_landmarker.task";
     private static final String HAND_MODEL = "models/hand_landmarker.task";
-    private static final int DST_W = 256;
-    private static final int DST_H = 192;
+    private static final int DST_W = 192;
+    private static final int DST_H = 144;
 
     private static final AtomicBoolean sBusy = new AtomicBoolean(false);
     private static final AtomicBoolean sInitAttempted = new AtomicBoolean(false);
     private static volatile boolean sHandTrackingWanted = true;
+    private static volatile int sThermalTier = 0;
     private static volatile boolean sInitialized = false;
     private static ExecutorService sExecutor;
     private static FaceLandmarker sFaceLandmarker;
@@ -130,6 +131,24 @@ final class MediaPipeVtuberTracker {
 
     static boolean isHandTrackingWanted() {
         return sHandTrackingWanted;
+    }
+
+    static void setThermalTier(int tier) {
+        int clamped = Math.max(0, Math.min(3, tier));
+        boolean prevHandsAllowed = sThermalTier < 2;
+        sThermalTier = clamped;
+        if (prevHandsAllowed && clamped >= 2) {
+            FaceTrackerManager.TrackingState st = FaceTrackerManager.getState();
+            st.handL = 0f;
+            st.handR = 0f;
+            st.waveOsc = 0f;
+            st.handGestureL = 0;
+            st.handGestureR = 0;
+            st.mpHandsActive = false;
+            sHandStreakL = 0;
+            sHandStreakR = 0;
+            Log.i(TAG, "Thermal tier=" + clamped + ": pausing HandLandmarker (FaceLandmarker stays active)");
+        }
     }
 
     static boolean isReady() {
@@ -224,8 +243,9 @@ final class MediaPipeVtuberTracker {
         if (!sInitialized || sFaceLandmarker == null || sExecutor == null) return false;
 
         long now = SystemClock.uptimeMillis();
-        // ~20 Hz cap balances crisp ARKit expressions with low thermal footprint
-        if (now - sLastSubmitMs < 48L) return true;
+        // Keep ~20 Hz smooth tracking in normal/warm states; throttle gently only in critical heat
+        final long minIntervalMs = sThermalTier >= 3 ? 66L : 48L;
+        if (now - sLastSubmitMs < minIntervalMs) return true;
         if (!sBusy.compareAndSet(false, true)) return true;
         sLastSubmitMs = now;
 
@@ -300,7 +320,7 @@ final class MediaPipeVtuberTracker {
             }
 
             final int[] pixels = sRgbStaging;
-            final boolean runHands = sHandTrackingWanted && sHandLandmarker != null && ((++sFrameCounter & 1) == 0);
+            final boolean runHands = (sThermalTier < 2) && sHandTrackingWanted && sHandLandmarker != null && ((++sFrameCounter & 1) == 0);
             sExecutor.execute(() -> {
                 try {
                     if (sReusableBitmap == null || sReusableBitmap.isRecycled() || sReusableW != outW || sReusableH != outH) {

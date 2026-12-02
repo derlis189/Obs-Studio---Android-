@@ -1207,6 +1207,12 @@ public final class FlutterStudioActivity extends FlutterActivity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        MemoryTrimController.onTrimMemory(level);
+    }
+
+    @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         moveTaskToBack(true);

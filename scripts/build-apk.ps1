@@ -78,6 +78,17 @@ if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs
     New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-outputs') | Out-Null
     Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-outputs/data/*') -Destination (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-outputs') -Recurse -Force
 }
+$x264Bin = @(
+    (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-x264/libobs-x264.so'),
+    (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-x264/obs-x264.so')
+) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($x264Bin) {
+    Copy-Item -LiteralPath $x264Bin -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libobs-x264.so') -Force
+    New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-x264') | Out-Null
+    if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-x264/data')) {
+        Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/plugins/obs-x264/data/*') -Destination (Join-Path $ProjectRoot 'android/app/src/main/assets/obs-modules/core/obs-x264') -Recurse -Force
+    }
+}
 $assetRoot = Join-Path $ProjectRoot 'android/app/src/main/assets'
 New-Item -ItemType Directory -Force -Path "$assetRoot/libobs", "$assetRoot/obs-modules/core/image-source", "$assetRoot/obs-modules/core/obs-transitions" | Out-Null
 Copy-Item -Path (Join-Path $ProjectRoot 'out/src/obs-studio/libobs/data/*') -Destination "$assetRoot/libobs" -Recurse -Force

@@ -82,8 +82,18 @@ precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_tex_rgba;
 out vec4 fragColor;
+vec3 linearToSrgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), c));
+}
 void main() {
-    fragColor = vec4(texture(u_tex_rgba, v_uv).rgb, 1.0);
+    /* OBS output_texture is GL_SRGB8_ALPHA8 (or linear RGBA16F), so GLES
+     * decodes samples to linear RGB on read. MediaCodec's EGL window surface
+     * is linear (non-sRGB) and expects sRGB-encoded RGB values for Rec.709. */
+    vec3 lin = texture(u_tex_rgba, v_uv).rgb;
+    fragColor = vec4(linearToSrgb(lin), 1.0);
 }
 )";
 
@@ -473,20 +483,24 @@ struct Encoder {
     bool start_codec_surface() {
         if (started && surface_mode) return true;
         if (started) reset_codec();
-        if (!hardware) return fail("Video codec must be hardware accelerated");
         if (!resolve_video_params()) return fail("Invalid encoder video dimensions");
 
         const char *mime = mime_type();
         nlohmann::json req{{"mime", mime}, {"width", width}, {"height", height},
             {"fps", double(fps_num) / std::max(1u, fps_den)}, {"bitrate", bitrate_kbps * 1000},
-            {"mode", bitrate_mode}, {"codec", codec_name}};
+            {"mode", bitrate_mode}, {"codec", codec_name}, {"hardware", hardware}};
         char selected[1024] = {};
         if (!obs_android_select_video_codec(req.dump().c_str(), selected, sizeof(selected)))
             return fail("No se pudieron verificar las capacidades MediaCodec de Android");
         auto choice = nlohmann::json::parse(selected, nullptr, false);
         if (choice.is_discarded() || !choice.contains("codec"))
-            return fail("No hay códec hardware Surface compatible con los ajustes seleccionados");
+            return fail(hardware ? "No hay códec hardware Surface compatible con los ajustes seleccionados"
+                                 : "No hay códec software CPU compatible con los ajustes seleccionados");
         codec_name = choice.value("codec", "");
+        const int max_br_bps = choice.value("max_bitrate", 0);
+        if (!hardware && max_br_bps >= 500000 && bitrate_kbps * 1000 > max_br_bps) {
+            bitrate_kbps = max_br_bps / 1000;
+        }
         const int limit = choice.value("max_instances", 1);
         {
             std::lock_guard<std::mutex> lock(codec_budget_mutex);
@@ -790,6 +804,7 @@ const char *name(void *td) {
     const auto kind = reinterpret_cast<uintptr_t>(td);
     if (kind == 1) return "Android MediaCodec AAC";
     if (kind == 2) return "Android MediaCodec HEVC / H.265 (GPU)";
+    if (kind == 3) return "Android CPU H.264 (Software)";
     return "Android MediaCodec H.264 (GPU)";
 }
 
@@ -799,8 +814,10 @@ void *create(obs_data_t *settings, obs_encoder_t *obs) {
     encoder->audio = obs_encoder_get_type(obs) == OBS_ENCODER_AUDIO;
     const char *id = obs_encoder_get_id(obs);
     encoder->hevc = (!encoder->audio && id && std::strcmp(id, "android_mediacodec_hevc") == 0);
+    const bool is_cpu_sw = (!encoder->audio && id && std::strcmp(id, "android_cpu_h264") == 0);
     encoder->bitrate_kbps = encoder->audio ? 160 : 2500;
     encoder->apply_settings(settings);
+    if (is_cpu_sw) encoder->hardware = false;
     const char *explicit_codec = obs_data_get_string(settings, "codec_name");
     bool has_explicit_codec = explicit_codec && *explicit_codec && strcmp(explicit_codec, "auto") != 0;
     if (has_explicit_codec && encoder->audio) {
@@ -1067,6 +1084,12 @@ void android_encoders_register() {
     hevc_video.codec = "hevc";
     hevc_video.type_data = reinterpret_cast<void *>(2);
     obs_register_encoder(&hevc_video);
+
+    obs_encoder_info cpu_video = video;
+    cpu_video.id = "android_cpu_h264";
+    cpu_video.codec = "h264";
+    cpu_video.type_data = reinterpret_cast<void *>(3);
+    obs_register_encoder(&cpu_video);
 
     obs_encoder_info audio{};
     audio.id = "android_mediacodec_aac";

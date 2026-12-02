@@ -14,12 +14,13 @@ add_library(obs SHARED IMPORTED)
 set_target_properties(obs PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/libobs-arm64/libobs/libobs.so")
 add_library(obs-android-jni SHARED obs-jni.cpp obs-session.cpp obs-flutter-engine.cpp obs-flutter-studio-ops.cpp android-ahb-sink.cpp android-rgba-frame.cpp android-sources.cpp android-encoders.cpp android-hw-video.cpp android-uvc.cpp android-browser.cpp android-browser-docks.cpp android-ndi.cpp android-multistream.cpp android-iso-replay.cpp android-vtuber.cpp android-graphics.cpp android-srt.cpp android-move-transition.cpp android-frame-style-filter.cpp android-bg-removal-filter.cpp android-vmix-color-filter.cpp android-vst2-filter.cpp android-voice-modulator-filter.cpp android-freeze-filter.cpp android-shader-filter.cpp android-audio-monitor.cpp mobile-media-contract.h)
 target_compile_features(obs-android-jni PRIVATE cxx_std_17)
+target_compile_options(obs-android-jni PRIVATE -flto=thin)
 target_include_directories(obs-android-jni PRIVATE
     "${PORT_ROOT}/out/src/obs-studio/libobs"
     "${PORT_ROOT}/out/src/obs-studio/plugins/obs-vst/vst_header"
     "${PORT_ROOT}/out/libobs-arm64/config"
     "${PORT_ROOT}/out/deps/arm64-v8a/include")
-target_link_options(obs-android-jni PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
+target_link_options(obs-android-jni PRIVATE -flto=thin -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
 target_link_libraries(obs-android-jni PRIVATE
     obs-gpu-sync
     obs
