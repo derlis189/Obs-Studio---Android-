@@ -30,6 +30,11 @@ final class MemoryTrimController {
             Log.w(TAG, "BrowserSourceManager.trimMemory failed: " + t.getMessage());
         }
         try {
+            NativeChatManager.trimMemory(critical);
+        } catch (Throwable t) {
+            Log.w(TAG, "NativeChatManager.trimMemory failed: " + t.getMessage());
+        }
+        try {
             NativeBridge.trimMemory(level);
         } catch (Throwable t) {
             Log.w(TAG, "NativeBridge.trimMemory failed: " + t.getMessage());

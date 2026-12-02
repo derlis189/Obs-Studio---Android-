@@ -856,6 +856,7 @@ public final class QtObsActivity extends QtActivity {
         NativeBridge.registerCaptureHost(QtObsActivity.class);
         NativeBridge.registerActivityHost(QtObsActivity.class);
         NativeBridge.registerBrowserHost(BrowserSourceManager.class);
+        NativeBridge.registerChatHost(NativeChatManager.class);
         NativeBridge.registerBrowserDockHost(CustomBrowserDockManager.class);
         ThermalController.start(this);
         NativeBridge.registerNdiHost(QtObsActivity.class);

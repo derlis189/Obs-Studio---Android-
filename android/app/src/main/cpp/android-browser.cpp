@@ -61,6 +61,14 @@ jmethodID g_mid_interact = nullptr;
 jmethodID g_mid_destroy = nullptr;
 jmethodID g_mid_destroy_all = nullptr;
 
+jclass g_chat_host_class = nullptr;
+jmethodID g_mid_chat_create_update = nullptr;
+jmethodID g_mid_chat_set_visible = nullptr;
+jmethodID g_mid_chat_reload = nullptr;
+jmethodID g_mid_chat_interact = nullptr;
+jmethodID g_mid_chat_destroy = nullptr;
+jmethodID g_mid_chat_destroy_all = nullptr;
+
 std::atomic<int64_t> g_browser_id_seq{0};
 bool g_browser_registered = false;
 
@@ -70,6 +78,12 @@ struct BrowserSourceInstance {
     int64_t id{};
     obs_source_t *source{};
     bool is_local_file{false};
+    bool is_native_chat{false};
+    int chat_style{0};
+    int chat_font_px{18};
+    int chat_bg_opacity{70};
+    std::string chat_accent{"38BDF8"};
+    std::string raw_chat_url;
     std::string url;
     std::string local_file;
     std::string css;
@@ -164,6 +178,66 @@ void call_java_id_only(jmethodID mid, int64_t id)
     if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
 }
 
+void call_chat_id_bool(jmethodID mid, int64_t id, bool flag)
+{
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_browser_mutex);
+        jvm = g_browser_jvm;
+        cls = g_chat_host_class;
+    }
+    if (!jvm || !cls || !mid) return;
+    JniAttachGuard guard(jvm);
+    if (!guard.env()) return;
+    guard.env()->CallStaticVoidMethod(cls, mid, jlong(id), jboolean(flag));
+    if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
+}
+
+void call_chat_id_only(jmethodID mid, int64_t id)
+{
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_browser_mutex);
+        jvm = g_browser_jvm;
+        cls = g_chat_host_class;
+    }
+    if (!jvm || !cls || !mid) return;
+    JniAttachGuard guard(jvm);
+    if (!guard.env()) return;
+    guard.env()->CallStaticVoidMethod(cls, mid, jlong(id));
+    if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
+}
+
+void push_native_chat_to_java(const BrowserSourceInstance *inst)
+{
+    if (!inst) return;
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_browser_mutex);
+        jvm = g_browser_jvm;
+        cls = g_chat_host_class;
+        mid = g_mid_chat_create_update;
+    }
+    if (!jvm || !cls || !mid) return;
+    JniAttachGuard guard(jvm);
+    JNIEnv *env = guard.env();
+    if (!env) return;
+
+    jstring jUrl = env->NewStringUTF(inst->raw_chat_url.c_str());
+    jstring jAcc = env->NewStringUTF(inst->chat_accent.c_str());
+    env->CallStaticVoidMethod(
+        cls, mid, jlong(inst->id), jUrl,
+        jint(inst->chat_style), jint(inst->chat_font_px), jint(inst->chat_bg_opacity),
+        jAcc, jint(inst->width.load()), jint(inst->height.load()), jboolean(inst->showing.load()));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (jUrl) env->DeleteLocalRef(jUrl);
+    if (jAcc) env->DeleteLocalRef(jAcc);
+}
+
 const char *browser_get_name(void *)
 {
     return "Navegador";
@@ -199,7 +273,10 @@ bool on_interact_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
     auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
     if (!holder || !*holder) return false;
-    call_java_id_only(g_mid_interact, (*holder)->id);
+    if ((*holder)->is_native_chat)
+        call_chat_id_only(g_mid_chat_interact, (*holder)->id);
+    else
+        call_java_id_only(g_mid_interact, (*holder)->id);
     return false;
 }
 
@@ -207,7 +284,10 @@ bool on_refresh_clicked(obs_properties_t *, obs_property_t *, void *data)
 {
     auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
     if (!holder || !*holder) return false;
-    call_java_id_bool(g_mid_reload, (*holder)->id, true);
+    if ((*holder)->is_native_chat)
+        call_chat_id_only(g_mid_chat_reload, (*holder)->id);
+    else
+        call_java_id_bool(g_mid_reload, (*holder)->id, true);
     return false;
 }
 
@@ -302,7 +382,10 @@ void browser_destroy(void *data)
         std::lock_guard<std::mutex> lock(g_browser_mutex);
         g_instances.erase(id);
     }
-    call_java_id_only(g_mid_destroy, id);
+    if ((*holder)->is_native_chat)
+        call_chat_id_only(g_mid_chat_destroy, id);
+    else
+        call_java_id_only(g_mid_destroy, id);
     (*holder)->hw.clear_pending();
     if (obs_initialized()) {
         obs_enter_graphics();
@@ -317,7 +400,10 @@ void browser_show(void *data)
     auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
     if (!holder || !*holder) return;
     (*holder)->showing = true;
-    call_java_id_bool(g_mid_set_visible, (*holder)->id, true);
+    if ((*holder)->is_native_chat)
+        call_chat_id_bool(g_mid_chat_set_visible, (*holder)->id, true);
+    else
+        call_java_id_bool(g_mid_set_visible, (*holder)->id, true);
 }
 
 void browser_hide(void *data)
@@ -325,7 +411,10 @@ void browser_hide(void *data)
     auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
     if (!holder || !*holder) return;
     (*holder)->showing = false;
-    call_java_id_bool(g_mid_set_visible, (*holder)->id, false);
+    if ((*holder)->is_native_chat)
+        call_chat_id_bool(g_mid_chat_set_visible, (*holder)->id, false);
+    else
+        call_java_id_bool(g_mid_set_visible, (*holder)->id, false);
 }
 
 // ---------- Chat en Vivo (Diseños) OBS Source ----------
@@ -550,6 +639,7 @@ void apply_chat_settings(BrowserSourceInstance *inst, obs_data_t *settings)
     int style = static_cast<int>(obs_data_get_int(settings, "chat_style"));
     int fontPx = static_cast<int>(obs_data_get_int(settings, "font_size"));
     int bgOp = static_cast<int>(obs_data_get_int(settings, "bg_opacity"));
+    bool useNative = obs_data_get_bool(settings, "use_native_engine");
     bool applyCss = obs_data_get_bool(settings, "apply_css");
     bool hideChrome = obs_data_get_bool(settings, "hide_chrome");
     const char *ac = obs_data_get_string(settings, "accent_color");
@@ -568,23 +658,55 @@ void apply_chat_settings(BrowserSourceInstance *inst, obs_data_t *settings)
     inst->capture_audio = false;
     inst->shutdown_when_hidden = false;
 
-    if (rawUrl.empty()) {
-        inst->is_local_file = false;
-        inst->url = "file:///android_asset/chat/preview.html?style=" + std::to_string(style)
-            + "&font=" + std::to_string(fontPx)
-            + "&opacity=" + std::to_string(bgOp)
-            + "&accent=" + accent;
-        inst->css.clear();
+    inst->chat_style = style;
+    inst->chat_font_px = fontPx;
+    inst->chat_bg_opacity = bgOp;
+    inst->chat_accent = accent;
+    inst->raw_chat_url = rawUrl;
+
+    bool hasNativeHost = false;
+    {
+        std::lock_guard<std::mutex> lock(g_browser_mutex);
+        hasNativeHost = (g_chat_host_class != nullptr && g_mid_chat_create_update != nullptr);
+    }
+    const bool wantNative = useNative && hasNativeHost;
+    inst->is_native_chat = wantNative;
+
+    if (!wantNative) {
+        if (rawUrl.empty()) {
+            inst->is_local_file = false;
+            inst->url = "file:///android_asset/chat/preview.html?style=" + std::to_string(style)
+                + "&font=" + std::to_string(fontPx)
+                + "&opacity=" + std::to_string(bgOp)
+                + "&accent=" + accent;
+            inst->css.clear();
+        } else {
+            inst->is_local_file = false;
+            inst->url = normalize_chat_url(rawUrl);
+            inst->css = applyCss ? build_chat_theme_css(style, fontPx, bgOp, accent, hideChrome) : "";
+        }
+    }
+}
+
+void push_chat_instance(BrowserSourceInstance *inst, bool was_native)
+{
+    if (!inst) return;
+    if (was_native && !inst->is_native_chat) {
+        call_chat_id_only(g_mid_chat_destroy, inst->id);
+    } else if (!was_native && inst->is_native_chat) {
+        call_java_id_only(g_mid_destroy, inst->id);
+    }
+    if (inst->is_native_chat) {
+        push_native_chat_to_java(inst);
     } else {
-        inst->is_local_file = false;
-        inst->url = normalize_chat_url(rawUrl);
-        inst->css = applyCss ? build_chat_theme_css(style, fontPx, bgOp, accent, hideChrome) : "";
+        push_config_to_java(inst);
     }
 }
 
 void chat_get_defaults(obs_data_t *settings)
 {
     obs_data_set_default_string(settings, "url", "");
+    obs_data_set_default_bool(settings, "use_native_engine", true);
     obs_data_set_default_int(settings, "chat_style", 0);
     obs_data_set_default_int(settings, "font_size", 18);
     obs_data_set_default_int(settings, "bg_opacity", 70);
@@ -598,7 +720,8 @@ void chat_get_defaults(obs_data_t *settings)
 obs_properties_t *chat_get_properties(void *)
 {
     obs_properties_t *p = obs_properties_create();
-    obs_properties_add_text(p, "url", "URL del chat (vacío = vista previa de diseño)", OBS_TEXT_DEFAULT);
+    obs_properties_add_text(p, "url", "URL del chat (Twitch, YouTube, Kick — vacío = vista previa)", OBS_TEXT_DEFAULT);
+    obs_properties_add_bool(p, "use_native_engine", "Motor nativo (10 diseños idénticos, WebSocket/extractor)");
     obs_property_t *st = obs_properties_add_list(p, "chat_style", "Diseño del chat",
                                                  OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
     obs_property_list_add_int(st, "Aurora Neon (Gaming Pro)", 0);
@@ -612,8 +735,6 @@ obs_properties_t *chat_get_properties(void *)
     obs_property_list_add_int(st, "Podcast / Estudio Pro", 8);
     obs_property_list_add_int(st, "Burbujas Chat (Estilo App)", 9);
 
-    obs_properties_add_bool(p, "apply_css", "Aplicar diseño CSS sobre la URL (desactiva si tu widget ya tiene estilo)");
-    obs_properties_add_bool(p, "hide_chrome", "Ocultar barra superior y caja de escribir (YouTube/Twitch/Kick)");
     obs_properties_add_int_slider(p, "font_size", "Tamaño del texto (px)", 12, 72, 1);
     obs_properties_add_int_slider(p, "bg_opacity", "Opacidad del fondo (%)", 0, 100, 5);
 
@@ -629,6 +750,8 @@ obs_properties_t *chat_get_properties(void *)
 
     obs_properties_add_int(p, "width", "Ancho", 160, 1920, 10);
     obs_properties_add_int(p, "height", "Alto", 160, 1920, 10);
+    obs_properties_add_bool(p, "apply_css", "[Modo WebView] Aplicar CSS sobre la URL");
+    obs_properties_add_bool(p, "hide_chrome", "[Modo WebView] Ocultar barra superior y caja de escribir");
     obs_properties_add_button(p, "interact", "Interactuar / Iniciar sesión en el chat", on_interact_clicked);
     obs_properties_add_button(p, "refreshnocache", "Recargar chat", on_refresh_clicked);
     return p;
@@ -645,7 +768,7 @@ void *chat_create(obs_data_t *settings, obs_source_t *source)
         std::lock_guard<std::mutex> lock(g_browser_mutex);
         g_instances[inst->id] = inst;
     }
-    push_config_to_java(inst.get());
+    push_chat_instance(inst.get(), inst->is_native_chat);
     return new std::shared_ptr<BrowserSourceInstance>(std::move(inst));
 }
 } // namespace
@@ -743,8 +866,9 @@ void android_browser_register()
     chat_info.update = [](void *data, obs_data_t *settings) {
         auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
         if (holder && *holder) {
+            bool was_native = (*holder)->is_native_chat;
             apply_chat_settings(holder->get(), settings);
-            push_config_to_java(holder->get());
+            push_chat_instance(holder->get(), was_native);
         }
     };
     chat_info.get_defaults = chat_get_defaults;
@@ -759,12 +883,16 @@ void android_browser_shutdown()
     JavaVM *jvm = nullptr;
     jclass cls = nullptr;
     jmethodID mid = nullptr;
+    jclass chatCls = nullptr;
+    jmethodID chatMid = nullptr;
     std::vector<std::shared_ptr<BrowserSourceInstance>> remaining;
     {
         std::lock_guard<std::mutex> lock(g_browser_mutex);
         jvm = g_browser_jvm;
         cls = g_browser_host_class;
         mid = g_mid_destroy_all;
+        chatCls = g_chat_host_class;
+        chatMid = g_mid_chat_destroy_all;
         remaining.reserve(g_instances.size());
         for (auto &kv : g_instances) {
             if (kv.second) remaining.push_back(kv.second);
@@ -783,11 +911,42 @@ void android_browser_shutdown()
         obs_leave_graphics();
     }
     remaining.clear();
-    if (!jvm || !cls || !mid) return;
+    if (!jvm) return;
     JniAttachGuard guard(jvm);
     if (!guard.env()) return;
-    guard.env()->CallStaticVoidMethod(cls, mid);
-    if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
+    if (cls && mid) {
+        guard.env()->CallStaticVoidMethod(cls, mid);
+        if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
+    }
+    if (chatCls && chatMid) {
+        guard.env()->CallStaticVoidMethod(chatCls, chatMid);
+        if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_registerChatHost(JNIEnv *env, jclass, jclass hostClass)
+{
+    std::lock_guard<std::mutex> lock(g_browser_mutex);
+    if (g_chat_host_class) return;
+    if (!g_browser_jvm) env->GetJavaVM(&g_browser_jvm);
+    g_chat_host_class = static_cast<jclass>(env->NewGlobalRef(hostClass));
+    if (!g_chat_host_class) return;
+    auto get_mid = [&](const char *name, const char *sig) -> jmethodID {
+        jmethodID m = env->GetStaticMethodID(g_chat_host_class, name, sig);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            __android_log_print(ANDROID_LOG_ERROR, "ObsNativeChat", "Missing JNI method %s%s", name, sig);
+            return nullptr;
+        }
+        return m;
+    };
+    g_mid_chat_create_update = get_mid("createOrUpdate", "(JLjava/lang/String;IIILjava/lang/String;IIZ)V");
+    g_mid_chat_set_visible = get_mid("setVisible", "(JZ)V");
+    g_mid_chat_reload = get_mid("reload", "(J)V");
+    g_mid_chat_interact = get_mid("interact", "(J)V");
+    g_mid_chat_destroy = get_mid("destroy", "(J)V");
+    g_mid_chat_destroy_all = get_mid("destroyAll", "()V");
 }
 
 extern "C" JNIEXPORT void JNICALL

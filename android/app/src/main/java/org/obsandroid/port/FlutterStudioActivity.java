@@ -123,6 +123,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 NativeBridge.registerCaptureHost(ObsHost.class);
                 NativeBridge.registerActivityHost(ObsHost.class);
                 NativeBridge.registerBrowserHost(BrowserSourceManager.class);
+                NativeBridge.registerChatHost(NativeChatManager.class);
                 NativeBridge.registerBrowserDockHost(CustomBrowserDockManager.class);
                 NativeBridge.registerNdiHost(ObsHost.class);
                 NativeBridge.registerVtuberHost(ObsHost.class);

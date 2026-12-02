@@ -6,6 +6,7 @@ final class NativeBridge {
     static native void registerCaptureHost(Class<?> hostClass);
     static native void registerActivityHost(Class<?> hostClass);
     static native void registerBrowserHost(Class<?> hostClass);
+    static native void registerChatHost(Class<?> hostClass);
     static native void registerBrowserDockHost(Class<?> hostClass);
     static native void setPreviewFpsLimit(int fps);
     static native void setAppForeground(boolean foreground);
