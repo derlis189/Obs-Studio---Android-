@@ -36,6 +36,8 @@ import org.json.JSONObject
 import org.obsandroid.kmp.*
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -69,6 +71,8 @@ class ComposeStudioActivity : ComponentActivity() {
 
     @Volatile private var engineReady = false
     @Volatile private var switchingMode = false
+    @Volatile private var safeLockActive = false
+    @Volatile private var previewPausedByLock = false
     @Volatile private var pendingSurface: Surface? = null
     @Volatile private var pendingSurfaceW = 0
     @Volatile private var pendingSurfaceH = 0
@@ -391,6 +395,48 @@ class ComposeStudioActivity : ComponentActivity() {
             mainHandler.post { ThermalController.setEcoMode(this@ComposeStudioActivity, enabled) }
         }
 
+        override fun setSafeLockMode(locked: Boolean, pausePreview: Boolean, dimScreen: Boolean) {
+            safeLockActive = locked
+            mainHandler.post {
+                try {
+                    val lp = window.attributes
+                    val targetBrightness = if (locked && dimScreen) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    if (lp != null && lp.screenBrightness != targetBrightness) {
+                        lp.screenBrightness = targetBrightness
+                        window.attributes = lp
+                    }
+                    if (locked) ObsHost.reapplyImmersiveMode(this@ComposeStudioActivity)
+                } catch (_: Throwable) {}
+            }
+            engineExec.execute {
+                val wantPause = locked && pausePreview
+                if (wantPause) {
+                    if (!previewPausedByLock) {
+                        previewPausedByLock = true
+                        try { NativeBridge.detachFlutterPreview() } catch (_: Throwable) {}
+                    }
+                } else {
+                    if (previewPausedByLock) {
+                        previewPausedByLock = false
+                        val surf = pendingSurface
+                        val w = pendingSurfaceW
+                        val h = pendingSurfaceH
+                        if (engineReady && !switchingMode && surf != null && surf.isValid && w > 0 && h > 0) {
+                            try { NativeBridge.attachFlutterPreview(surf, w, h) } catch (_: Throwable) {}
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun getCurrentClockText(): String {
+            return try {
+                SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+            } catch (_: Throwable) {
+                ""
+            }
+        }
+
         override fun getDefaultUiMode(): String {
             return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_UI_MODE, "compose") ?: "compose"
         }
@@ -417,7 +463,9 @@ class ComposeStudioActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT,
-                OnBackInvokedCallback { moveTaskToBack(true) },
+                OnBackInvokedCallback {
+                    if (!safeLockActive) moveTaskToBack(true)
+                },
             )
         }
 
@@ -431,7 +479,7 @@ class ComposeStudioActivity : ComponentActivity() {
                     pendingSurfaceW = w
                     pendingSurfaceH = h
                     engineExec.execute {
-                        if (engineReady && !switchingMode && surface.isValid) {
+                        if (engineReady && !switchingMode && !previewPausedByLock && surface.isValid) {
                             try { NativeBridge.attachFlutterPreview(surface, w, h) } catch (_: Throwable) {}
                         }
                     }
@@ -491,7 +539,7 @@ class ComposeStudioActivity : ComponentActivity() {
                 engineReady = ok
                 Log.i(TAG, "Direct libobs boot in KMP Compose (zero Flutter, zero Qt6) ok=$ok")
                 val surf = pendingSurface
-                if (ok && surf != null && surf.isValid && pendingSurfaceW > 0 && pendingSurfaceH > 0) {
+                if (ok && !previewPausedByLock && surf != null && surf.isValid && pendingSurfaceW > 0 && pendingSurfaceH > 0) {
                     try { NativeBridge.attachFlutterPreview(surf, pendingSurfaceW, pendingSurfaceH) } catch (_: Throwable) {}
                 }
             } catch (t: Throwable) {
@@ -777,6 +825,15 @@ class ComposeStudioActivity : ComponentActivity() {
 
     override fun onDestroy() {
         sForeground = false
+        safeLockActive = false
+        previewPausedByLock = false
+        try {
+            val lp = window.attributes
+            if (lp != null && lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = lp
+            }
+        } catch (_: Throwable) {}
         ObsHost.clearIfMatches(this)
         if (isFinishing && !switchingMode) {
             engineExec.execute { shutdownDirectRuntimeLocked() }
@@ -785,6 +842,14 @@ class ComposeStudioActivity : ComponentActivity() {
         meterExec.shutdown()
         importExec.shutdown()
         super.onDestroy()
+    }
+
+    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!safeLockActive) {
+            moveTaskToBack(true)
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -918,6 +983,7 @@ class ComposeStudioActivity : ComponentActivity() {
                 baseH = j.optInt("baseH", 1080),
                 tempC = health?.optDouble("temp_c", 0.0) ?: 0.0,
                 battery = health?.optInt("battery", -1) ?: -1,
+                charging = health?.optBoolean("charging", false) ?: false,
                 ramMb = if (pss > 0) pss else fallbackRam,
                 activeScene = j.optString("activeScene", ""),
                 previewScene = j.optString("previewScene", ""),

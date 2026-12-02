@@ -60,6 +60,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private TextureRegistry.SurfaceTextureEntry mStudioPreviewEntry;
     private Surface mStudioPreviewSurface;
     private volatile boolean mEngineReady = false;
+    private volatile boolean mSafeLockActive = false;
     private boolean mSwitchingMode = false;
     private MethodChannel.Result mPendingBugMediaResult;
     private MethodChannel.Result mPendingGraphicsLogoResult;
@@ -85,7 +86,9 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 new OnBackInvokedCallback() {
                     @Override
                     public void onBackInvoked() {
-                        moveTaskToBack(true);
+                        if (!mSafeLockActive) {
+                            moveTaskToBack(true);
+                        }
                     }
                 });
         }
@@ -517,6 +520,29 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 FloatingChatOverlay.openConfig(FlutterStudioActivity.this);
                 result.success(null);
                 break;
+
+            case "setSafeLockMode": {
+                final boolean locked = Boolean.TRUE.equals(call.argument("locked"));
+                final boolean dimScreen = Boolean.TRUE.equals(call.argument("dimScreen"));
+                mSafeLockActive = locked;
+                mMainHandler.post(() -> {
+                    try {
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        float target = (locked && dimScreen)
+                            ? 0.01f
+                            : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                        if (lp != null && lp.screenBrightness != target) {
+                            lp.screenBrightness = target;
+                            getWindow().setAttributes(lp);
+                        }
+                        if (locked) {
+                            ObsHost.reapplyImmersiveMode(FlutterStudioActivity.this);
+                        }
+                    } catch (Throwable ignored) {}
+                });
+                result.success(null);
+                break;
+            }
 
             case "pickBugMedia": {
                 if (mPendingBugMediaResult != null) {
@@ -1217,6 +1243,14 @@ public final class FlutterStudioActivity extends FlutterActivity {
     @Override
     protected void onDestroy() {
         sForeground = false;
+        mSafeLockActive = false;
+        try {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            if (lp != null && lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+                getWindow().setAttributes(lp);
+            }
+        } catch (Throwable ignored) {}
         ObsHost.clearIfMatches(this);
         releasePreviewLocked();
         if (isFinishing() && !mSwitchingMode) {
@@ -1237,6 +1271,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        moveTaskToBack(true);
+        if (!mSafeLockActive) {
+            moveTaskToBack(true);
+        }
     }
 }

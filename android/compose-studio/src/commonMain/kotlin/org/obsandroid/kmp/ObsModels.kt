@@ -135,6 +135,7 @@ data class ObsStudioState(
     val baseH: Int = 1080,
     val tempC: Double = 0.0,
     val battery: Int = -1,
+    val charging: Boolean = false,
     val ramMb: Int = 0,
     val activeScene: String = "",
     val previewScene: String = "",
@@ -357,6 +358,8 @@ interface ObsStudioBridge {
     fun openGraphicsDriverSettings(): Boolean = false
     fun isEcoMode(): Boolean = false
     fun setEcoMode(enabled: Boolean) {}
+    fun setSafeLockMode(locked: Boolean, pausePreview: Boolean, dimScreen: Boolean) {}
+    fun getCurrentClockText(): String = ""
     fun getDefaultUiMode(): String = "compose"
     fun setDefaultUiMode(mode: String) {}
     fun switchUiMode(mode: String)

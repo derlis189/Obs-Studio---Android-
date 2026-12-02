@@ -299,6 +299,7 @@ class ObsStudioState {
   final String sceneCollection;
   final double tempC;
   final int battery;
+  final bool charging;
   final int ramMb;
   final int systemRamTotalMb;
   final int systemRamAvailableMb;
@@ -349,6 +350,7 @@ class ObsStudioState {
     this.sceneCollection = 'Sin_título',
     this.tempC = 0.0,
     this.battery = -1,
+    this.charging = false,
     this.ramMb = 0,
     this.systemRamTotalMb = 0,
     this.systemRamAvailableMb = 0,
@@ -425,6 +427,7 @@ class ObsStudioState {
       sceneCollection: (j['sceneCollection'] as String?) ?? 'Sin_título',
       tempC: (health['temp_c'] as num?)?.toDouble() ?? 0.0,
       battery: (health['battery'] as num?)?.toInt() ?? -1,
+      charging: (health['charging'] as bool?) ?? false,
       ramMb: (health['process_pss_mb'] as num?)?.toInt() ??
           ((health['java_heap_mb'] as num?)?.toInt() ?? 0) +
               ((health['native_heap_mb'] as num?)?.toInt() ?? 0),
@@ -1191,6 +1194,18 @@ class ObsBridge {
   Future<void> detachStudioPreview() async {
     try {
       await _channel.invokeMethod<void>('detachStudioPreview');
+    } catch (_) {}
+  }
+
+  Future<void> setSafeLockMode({
+    required bool locked,
+    required bool dimScreen,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>('setSafeLockMode', {
+        'locked': locked,
+        'dimScreen': dimScreen,
+      });
     } catch (_) {}
   }
 

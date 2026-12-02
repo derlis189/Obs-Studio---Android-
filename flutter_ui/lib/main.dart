@@ -134,6 +134,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   final GlobalKey _browserSlotKey = GlobalKey();
   final Set<int> _startedDockIds = {};
 
+  // Safe Live Lock (Modo Directo Seguro para eventos largos)
+  bool _safeLockActive = false;
+  bool _safeLockPausePreview = true;
+  bool _safeLockDimScreen = true;
+  int _lockedPollSkip = 0;
+
   @override
   void initState() {
     super.initState();
@@ -153,7 +159,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   void _syncVuMeterTimer() {
-    final wantVu = _tabController.index == 2 && _state.connected;
+    final wantVu =
+        _tabController.index == 2 && _state.connected && !_safeLockActive;
     if (wantVu && _vuTimer == null) {
       _vuTimer = Timer.periodic(
         const Duration(milliseconds: 65),
@@ -162,6 +169,56 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     } else if (!wantVu && _vuTimer != null) {
       _vuTimer?.cancel();
       _vuTimer = null;
+    }
+  }
+
+  Future<void> _enterSafeLock() async {
+    if (_safeLockActive) return;
+    setState(() => _safeLockActive = true);
+    _syncVuMeterTimer();
+    await _bridge.browserDockSuspend(true);
+    await _bridge.setSafeLockMode(locked: true, dimScreen: _safeLockDimScreen);
+    if (_safeLockPausePreview) {
+      await _detachPreview();
+    }
+  }
+
+  Future<void> _exitSafeLock() async {
+    if (!_safeLockActive) return;
+    setState(() => _safeLockActive = false);
+    await _bridge.setSafeLockMode(locked: false, dimScreen: false);
+    if (!_modalSuspended) {
+      await _bridge.browserDockSuspend(false);
+      _scheduleBrowserDockSync();
+    }
+    unawaited(_ensurePreviewAttached());
+    if (_state.studioMode) {
+      unawaited(_ensureStudioPreviewAttached());
+    }
+    _syncVuMeterTimer();
+    _showSnack('Pantalla desbloqueada');
+  }
+
+  Future<void> _updateSafeLockOptions({
+    bool? pausePreview,
+    bool? dimScreen,
+  }) async {
+    final nextPause = pausePreview ?? _safeLockPausePreview;
+    final nextDim = dimScreen ?? _safeLockDimScreen;
+    setState(() {
+      _safeLockPausePreview = nextPause;
+      _safeLockDimScreen = nextDim;
+    });
+    if (_safeLockActive) {
+      await _bridge.setSafeLockMode(locked: true, dimScreen: nextDim);
+      if (nextPause) {
+        await _detachPreview();
+      } else {
+        unawaited(_ensurePreviewAttached());
+        if (_state.studioMode) {
+          unawaited(_ensureStudioPreviewAttached());
+        }
+      }
     }
   }
 
@@ -192,6 +249,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     }
     await _refreshState();
     _pollTimer = Timer.periodic(const Duration(milliseconds: 650), (_) {
+      if (_safeLockActive) {
+        _lockedPollSkip = (_lockedPollSkip + 1) % 2;
+        if (_lockedPollSkip != 0) return;
+      }
       _refreshState();
     });
   }
@@ -203,8 +264,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       return await fn();
     } finally {
       _modalSuspended = false;
-      await _bridge.browserDockSuspend(false);
-      _scheduleBrowserDockSync();
+      if (!_safeLockActive) {
+        await _bridge.browserDockSuspend(false);
+        _scheduleBrowserDockSync();
+      }
     }
   }
 
@@ -216,7 +279,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Future<void> _syncBrowserDockBounds() async {
     final bool onPanelTab =
-        (_tabController.index == 4 || _dockExpanded) && !_modalSuspended;
+        (_tabController.index == 4 || _dockExpanded) &&
+        !_modalSuspended &&
+        !_safeLockActive;
     if (!onPanelTab || _browserDocks.isEmpty) {
       for (final id in _startedDockIds) {
         await _bridge.browserDockBounds(id, 0, 0, 0, 0, false);
@@ -281,14 +346,21 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _ensurePreviewAttached() async {
-    if (_previewTextureId != null || _attachingPreview || !_state.connected) {
+    if (_previewTextureId != null ||
+        _attachingPreview ||
+        !_state.connected ||
+        (_safeLockActive && _safeLockPausePreview)) {
       return;
     }
     _attachingPreview = true;
     try {
       final id = await _bridge.attachPreview(width: 1280, height: 720);
       if (mounted && id != null && id >= 0) {
-        setState(() => _previewTextureId = id);
+        if (_safeLockActive && _safeLockPausePreview) {
+          unawaited(_bridge.detachPreview());
+        } else {
+          setState(() => _previewTextureId = id);
+        }
       }
     } finally {
       _attachingPreview = false;
@@ -299,14 +371,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     if (_studioPreviewTextureId != null ||
         _attachingStudioPreview ||
         !_state.connected ||
-        !_state.studioMode) {
+        !_state.studioMode ||
+        (_safeLockActive && _safeLockPausePreview)) {
       return;
     }
     _attachingStudioPreview = true;
     try {
       final id = await _bridge.attachStudioPreview(width: 960, height: 540);
       if (mounted && id != null && id >= 0) {
-        setState(() => _studioPreviewTextureId = id);
+        if (_safeLockActive && _safeLockPausePreview) {
+          unawaited(_bridge.detachStudioPreview());
+        } else {
+          setState(() => _studioPreviewTextureId = id);
+        }
       }
     } finally {
       _attachingStudioPreview = false;
@@ -371,6 +448,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     _pollTimer?.cancel();
     _vuTimer?.cancel();
     _tabController.dispose();
+    unawaited(_bridge.setSafeLockMode(locked: false, dimScreen: false));
     _bridge.detachStudioPreview();
     _bridge.detachPreview();
     super.dispose();
@@ -618,6 +696,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             onThemeChanged: widget.onThemeChanged,
             onSwitchDesktop: _confirmAndSwitchToDesktop,
             onSwitchCompose: _confirmAndSwitchToCompose,
+            onOpenSafeLock: _enterSafeLock,
           ),
         ),
       );
@@ -677,120 +756,141 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       _scheduleBrowserDockSync();
     }
 
-    return Scaffold(
-      resizeToAvoidBottomInset: false,
-      body: SafeArea(
-        child: _dockExpanded
-            ? Column(
-                children: [
-                  _buildTopBar(),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: _buildBrowserDocksTab(),
-                    ),
-                  ),
-                ],
-              )
-            : Column(
-                children: [
-                  _buildTopBar(),
-                  Expanded(
-                    child: isLandscape
-                        ? Row(
-                            children: [
-                              Expanded(
-                                flex: 11,
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    10,
-                                    6,
-                                    6,
-                                    10,
-                                  ),
-                                  child: Column(
-                                    children: [
-                                      Expanded(child: _buildPreviewCard()),
-                                      if (hasSel) ...[
-                                        const SizedBox(height: 5),
-                                        _buildSelectedTransformBar(),
-                                      ],
-                                      const SizedBox(height: 6),
-                                      _buildMoscasBar(),
-                                      const SizedBox(height: 6),
-                                      _buildTransportBar(),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                flex: 10,
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    6,
-                                    6,
-                                    10,
-                                    10,
-                                  ),
-                                  child: _buildControlDeck(),
-                                ),
-                              ),
-                            ],
-                          )
-                        : Column(
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  10,
-                                  6,
-                                  10,
-                                  6,
-                                ),
-                                child: AspectRatio(
-                                  aspectRatio: 16 / 9,
-                                  child: _buildPreviewCard(),
-                                ),
-                              ),
-                              if (hasSel)
-                                Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    10,
-                                    0,
-                                    10,
-                                    6,
-                                  ),
-                                  child: _buildSelectedTransformBar(),
-                                ),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                                child: _buildMoscasBar(),
-                              ),
-                              const SizedBox(height: 6),
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                ),
-                                child: _buildTransportBar(),
-                              ),
-                              const SizedBox(height: 8),
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.fromLTRB(
-                                    10,
-                                    0,
-                                    10,
-                                    10,
-                                  ),
-                                  child: _buildControlDeck(),
-                                ),
-                              ),
-                            ],
+    return PopScope(
+      canPop: !_safeLockActive,
+      child: Stack(
+        children: [
+          Scaffold(
+            resizeToAvoidBottomInset: false,
+            body: SafeArea(
+              child: _dockExpanded
+                  ? Column(
+                      children: [
+                        _buildTopBar(),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: _buildBrowserDocksTab(),
                           ),
-                  ),
-                ],
+                        ),
+                      ],
+                    )
+                  : Column(
+                      children: [
+                        _buildTopBar(),
+                        Expanded(
+                          child: isLandscape
+                              ? Row(
+                                  children: [
+                                    Expanded(
+                                      flex: 11,
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          10,
+                                          6,
+                                          6,
+                                          10,
+                                        ),
+                                        child: Column(
+                                          children: [
+                                            Expanded(child: _buildPreviewCard()),
+                                            if (hasSel) ...[
+                                              const SizedBox(height: 5),
+                                              _buildSelectedTransformBar(),
+                                            ],
+                                            const SizedBox(height: 6),
+                                            _buildMoscasBar(),
+                                            const SizedBox(height: 6),
+                                            _buildTransportBar(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    Expanded(
+                                      flex: 10,
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          6,
+                                          6,
+                                          10,
+                                          10,
+                                        ),
+                                        child: _buildControlDeck(),
+                                      ),
+                                    ),
+                                  ],
+                                )
+                              : Column(
+                                  children: [
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        10,
+                                        6,
+                                        10,
+                                        6,
+                                      ),
+                                      child: AspectRatio(
+                                        aspectRatio: 16 / 9,
+                                        child: _buildPreviewCard(),
+                                      ),
+                                    ),
+                                    if (hasSel)
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          10,
+                                          0,
+                                          10,
+                                          6,
+                                        ),
+                                        child: _buildSelectedTransformBar(),
+                                      ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                      child: _buildMoscasBar(),
+                                    ),
+                                    const SizedBox(height: 6),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 10,
+                                      ),
+                                      child: _buildTransportBar(),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Expanded(
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          10,
+                                          0,
+                                          10,
+                                          10,
+                                        ),
+                                        child: _buildControlDeck(),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+          if (_safeLockActive)
+            Positioned.fill(
+              child: _SafeLiveLockOverlay(
+                state: _state,
+                extraLiveCount: _extraActiveStreams,
+                pausePreview: _safeLockPausePreview,
+                dimScreen: _safeLockDimScreen,
+                onPausePreviewChanged: (v) =>
+                    _updateSafeLockOptions(pausePreview: v),
+                onDimScreenChanged: (v) =>
+                    _updateSafeLockOptions(dimScreen: v),
+                onUnlock: _exitSafeLock,
               ),
+            ),
+        ],
       ),
     );
   }
@@ -954,6 +1054,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               ),
             ),
           const SizedBox(width: 4),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Modo Directo Seguro (Bloquear pantalla)',
+            onPressed: _enterSafeLock,
+            icon: Icon(Icons.lock_outline_rounded, size: 19, color: _p.recAmber),
+          ),
           IconButton(
             visualDensity: VisualDensity.compact,
             tooltip: 'Director Deck en Vivo',
@@ -3342,6 +3448,7 @@ class ObsSettingsScreen extends StatefulWidget {
   final ValueChanged<String> onThemeChanged;
   final Future<void> Function() onSwitchDesktop;
   final Future<void> Function() onSwitchCompose;
+  final Future<void> Function() onOpenSafeLock;
 
   const ObsSettingsScreen({
     super.key,
@@ -3355,6 +3462,7 @@ class ObsSettingsScreen extends StatefulWidget {
     required this.onThemeChanged,
     required this.onSwitchDesktop,
     required this.onSwitchCompose,
+    required this.onOpenSafeLock,
   });
 
   @override
@@ -4048,6 +4156,15 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           onSelectionChanged: (s) => setState(() => _uiMode = s.first),
         ),
         const SizedBox(height: 16),
+        FilledButton.tonalIcon(
+          onPressed: () async {
+            Navigator.pop(context);
+            await widget.onOpenSafeLock();
+          },
+          icon: const Icon(Icons.lock_outline_rounded),
+          label: const Text('Modo Directo Seguro (Bloquear pantalla)'),
+        ),
+        const SizedBox(height: 8),
         OutlinedButton.icon(
           onPressed: widget.bridge.openWebRemoteQr,
           icon: const Icon(Icons.qr_code_2_rounded),
@@ -4126,6 +4243,454 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Full-screen OLED Safe Live Lock overlay for long events (matches Qt SafeLock + Compose KMP).
+/// Blocks all accidental touches, dims screen brightness, pauses preview GPU rendering,
+/// applies subtle minute-by-minute anti-burn-in pixel shift, and unlocks via a 1.2 s long hold.
+class _SafeLiveLockOverlay extends StatefulWidget {
+  final ObsStudioState state;
+  final int extraLiveCount;
+  final bool pausePreview;
+  final bool dimScreen;
+  final ValueChanged<bool> onPausePreviewChanged;
+  final ValueChanged<bool> onDimScreenChanged;
+  final VoidCallback onUnlock;
+
+  const _SafeLiveLockOverlay({
+    required this.state,
+    required this.extraLiveCount,
+    required this.pausePreview,
+    required this.dimScreen,
+    required this.onPausePreviewChanged,
+    required this.onDimScreenChanged,
+    required this.onUnlock,
+  });
+
+  @override
+  State<_SafeLiveLockOverlay> createState() => _SafeLiveLockOverlayState();
+}
+
+class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
+  static const _driftOffsets = <Offset>[
+    Offset(0, 0),
+    Offset(6, -4),
+    Offset(-6, 4),
+    Offset(4, 6),
+    Offset(-4, -6),
+    Offset(8, 2),
+    Offset(-8, -2),
+    Offset(0, 5),
+  ];
+
+  Timer? _clockTimer;
+  Timer? _holdTimer;
+  String _clockText = '';
+  int _elapsedSecs = 0;
+  bool _holding = false;
+  double _holdProgress = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _clockText = _formatNow();
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {
+        _clockText = _formatNow();
+        _elapsedSecs++;
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    _holdTimer?.cancel();
+    super.dispose();
+  }
+
+  static String _formatNow() {
+    final now = DateTime.now();
+    String p2(int v) => v < 10 ? '0$v' : '$v';
+    return '${p2(now.hour)}:${p2(now.minute)}:${p2(now.second)}';
+  }
+
+  void _startHold() {
+    _holdTimer?.cancel();
+    setState(() {
+      _holding = true;
+      _holdProgress = 0.0;
+    });
+    const totalSteps = 60; // 60 * 20 ms = 1200 ms (matches Qt SafeLock)
+    int step = 0;
+    _holdTimer = Timer.periodic(const Duration(milliseconds: 20), (t) {
+      step++;
+      if (!mounted || !_holding) {
+        t.cancel();
+        return;
+      }
+      if (step >= totalSteps) {
+        t.cancel();
+        setState(() {
+          _holding = false;
+          _holdProgress = 1.0;
+        });
+        widget.onUnlock();
+      } else {
+        setState(() => _holdProgress = step / totalSteps);
+      }
+    });
+  }
+
+  void _cancelHold() {
+    _holdTimer?.cancel();
+    if (_holding || _holdProgress > 0.0) {
+      setState(() {
+        _holding = false;
+        _holdProgress = 0.0;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = widget.state;
+    final totalLive = (st.streaming ? 1 : 0) + widget.extraLiveCount;
+    final anyLive = totalLive > 0;
+    final rec = st.recording;
+
+    final String badgeText;
+    final Color badgeColor;
+    if (anyLive && rec) {
+      badgeText = totalLive > 1
+          ? '● EN VIVO ×$totalLive  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA'
+          : '● EN VIVO  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA';
+      badgeColor = const Color(0xFFF87171);
+    } else if (anyLive) {
+      badgeText = totalLive > 1
+          ? '● EN VIVO ×$totalLive  ·  PANTALLA BLOQUEADA'
+          : '● EN VIVO  ·  PANTALLA BLOQUEADA';
+      badgeColor = const Color(0xFFF87171);
+    } else if (rec) {
+      badgeText = '● GRABANDO  ·  PANTALLA BLOQUEADA';
+      badgeColor = const Color(0xFFFBBF24);
+    } else {
+      badgeText = 'MODO DIRECTO SEGURO  ·  TOQUES BLOQUEADOS';
+      badgeColor = const Color(0xFF60A5FA);
+    }
+
+    final dim = widget.dimScreen;
+    final textAlpha = dim ? 0.78 : 1.0;
+    final drift = _driftOffsets[(_elapsedSecs ~/ 60) % _driftOffsets.length];
+
+    final healthParts = <String>[];
+    if (st.battery >= 0) {
+      healthParts.add('Batería: ${st.battery}%${st.charging ? "+" : ""}');
+    }
+    if (st.tempC > 0) {
+      healthParts.add('Temp: ${st.tempC.toStringAsFixed(1)} °C');
+    }
+    if (st.fps > 0) {
+      healthParts.add('${st.fps.round()} FPS');
+    }
+    if (st.streaming && st.streamBitrateKbps > 0) {
+      healthParts.add('${st.streamBitrateKbps.round()} kbps');
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {},
+      child: Material(
+        color: dim ? Colors.black : const Color(0xFF020617),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+              child: Transform.translate(
+                offset: drift,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 460),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeColor.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: badgeColor.withValues(alpha: 0.7),
+                          ),
+                        ),
+                        child: Text(
+                          badgeText,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: badgeColor.withValues(alpha: textAlpha),
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        _clockText,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: const Color(
+                            0xFFF8FAFC,
+                          ).withValues(alpha: textAlpha),
+                          fontSize: 44,
+                          fontWeight: FontWeight.w700,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      if (st.streaming || st.recording) ...[
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            if (st.streaming)
+                              _lockTimerChip(
+                                'EN VIVO ${formatDurationHms(st.streamSec)}',
+                                const Color(0xFFF87171),
+                                textAlpha,
+                              ),
+                            if (st.recording)
+                              _lockTimerChip(
+                                'REC ${formatDurationHms(st.recSec)}',
+                                const Color(0xFFFBBF24),
+                                textAlpha,
+                              ),
+                          ],
+                        ),
+                      ],
+                      if (st.activeScene.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          'Escena activa: ${st.activeScene}',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: const Color(
+                              0xFF94A3B8,
+                            ).withValues(alpha: textAlpha),
+                            fontSize: 15,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
+                      if (healthParts.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          healthParts.join('  ·  '),
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: const Color(
+                              0xFFCBD5E1,
+                            ).withValues(alpha: textAlpha),
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 18),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(
+                            0xFF0F172A,
+                          ).withValues(alpha: dim ? 0.55 : 0.85),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(
+                              0xFF334155,
+                            ).withValues(alpha: 0.6),
+                          ),
+                        ),
+                        child: Column(
+                          children: [
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                              controlAffinity: ListTileControlAffinity.leading,
+                              value: widget.pausePreview,
+                              onChanged: (v) =>
+                                  widget.onPausePreviewChanged(v ?? true),
+                              title: Text(
+                                'Pausar vista previa principal',
+                                style: TextStyle(
+                                  color: const Color(
+                                    0xFFE2E8F0,
+                                  ).withValues(alpha: textAlpha),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Ahorra GPU, batería y calor (emisión y grabación siguen activas)',
+                                style: TextStyle(
+                                  color: const Color(
+                                    0xFF94A3B8,
+                                  ).withValues(alpha: textAlpha),
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                            CheckboxListTile(
+                              dense: true,
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                              controlAffinity: ListTileControlAffinity.leading,
+                              value: widget.dimScreen,
+                              onChanged: (v) =>
+                                  widget.onDimScreenChanged(v ?? true),
+                              title: Text(
+                                'Atenuar brillo al mínimo (OLED negro)',
+                                style: TextStyle(
+                                  color: const Color(
+                                    0xFFE2E8F0,
+                                  ).withValues(alpha: textAlpha),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                'Ideal para eventos largos en trípode o bolsillo',
+                                style: TextStyle(
+                                  color: const Color(
+                                    0xFF94A3B8,
+                                  ).withValues(alpha: textAlpha),
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Listener(
+                        onPointerDown: (_) => _startHold(),
+                        onPointerUp: (_) => _cancelHold(),
+                        onPointerCancel: (_) => _cancelHold(),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(28),
+                          child: Container(
+                            width: double.infinity,
+                            height: 56,
+                            decoration: BoxDecoration(
+                              color: const Color(
+                                0xFF1E293B,
+                              ).withValues(alpha: 0.9),
+                              borderRadius: BorderRadius.circular(28),
+                              border: Border.all(
+                                width: 1.2,
+                                color: _holding
+                                    ? const Color(0xFF60A5FA)
+                                    : const Color(
+                                        0xFF94A3B8,
+                                      ).withValues(alpha: 0.5),
+                              ),
+                            ),
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                if (_holdProgress > 0.0)
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: FractionallySizedBox(
+                                      widthFactor: _holdProgress.clamp(
+                                        0.0,
+                                        1.0,
+                                      ),
+                                      heightFactor: 1.0,
+                                      child: Container(
+                                        color: const Color(
+                                          0xFF1D4ED8,
+                                        ).withValues(alpha: 0.85),
+                                      ),
+                                    ),
+                                  ),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 18,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        _holding
+                                            ? Icons.lock_open_rounded
+                                            : Icons.lock_outline_rounded,
+                                        size: 18,
+                                        color: Colors.white.withValues(
+                                          alpha: textAlpha,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Flexible(
+                                        child: Text(
+                                          _holding
+                                              ? 'Manteniendo... soltá para cancelar'
+                                              : 'Mantener pulsado 1.2 s para desbloquear',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: Colors.white.withValues(
+                                              alpha: textAlpha,
+                                            ),
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _lockTimerChip(String label, Color color, double alpha) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.75)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color.withValues(alpha: alpha),
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
     );
   }
 }

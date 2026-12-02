@@ -46,9 +46,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -112,9 +114,27 @@ fun ObsStudioApp(
         var editingBugIndex by remember { mutableStateOf<Int?>(null) }
         var toastMsg by remember { mutableStateOf<String?>(null) }
 
+        // Safe Live Lock (Modo Directo Seguro para eventos largos)
+        var safeLockOpen by remember { mutableStateOf(false) }
+        var safeLockPausePreview by remember { mutableStateOf(true) }
+        var safeLockDimScreen by remember { mutableStateOf(true) }
+
+        LaunchedEffect(safeLockOpen, safeLockPausePreview, safeLockDimScreen) {
+            bridge.setSafeLockMode(
+                locked = safeLockOpen,
+                pausePreview = safeLockPausePreview,
+                dimScreen = safeLockDimScreen,
+            )
+        }
+        DisposableEffect(Unit) {
+            onDispose {
+                bridge.setSafeLockMode(locked = false, pausePreview = false, dimScreen = false)
+            }
+        }
+
         val anyModalOpen = propsSource != null || filterTarget != null || showAddSource ||
             showAddScene || showSettings || showMultistream || showUiSwitcher ||
-            confirmSwitchTarget != null || editingBugIndex != null
+            confirmSwitchTarget != null || editingBugIndex != null || safeLockOpen
 
         fun executeUiSwitch(targetMode: String, stopOutputsFirst: Boolean) {
             val label = if (targetMode == "flutter") "Flutter Studio" else "Qt Escritorio"
@@ -157,22 +177,22 @@ fun ObsStudioApp(
             }
         }
 
-        // Zero UI/JNI/disk polling while backgrounded (cuts background CPU & heat while gaming/recording)
-        LaunchedEffect(isForeground) {
+        // Zero UI/JNI/disk polling while backgrounded; slower low-power polling while Safe Lock is active
+        LaunchedEffect(isForeground, safeLockOpen) {
             if (!isForeground) return@LaunchedEffect
             var tick = 0
             while (true) {
                 if (!canvasDragging) {
-                    refreshNow(includeMultistream = (tick % 5 == 0))
+                    refreshNow(includeMultistream = (tick % (if (safeLockOpen) 3 else 5) == 0))
                     tick++
                 }
-                delay(650)
+                delay(if (safeLockOpen) 1500L else 650L)
             }
         }
 
-        // Only poll stereo VU meters while foreground AND Audio tab is visible (0% overhead otherwise)
-        LaunchedEffect(isForeground, state.connected, activeTab) {
-            if (!isForeground || !state.connected || activeTab != StudioTab.Audio) return@LaunchedEffect
+        // Only poll stereo VU meters while foreground AND Audio tab is visible AND not locked (0% overhead otherwise)
+        LaunchedEffect(isForeground, state.connected, activeTab, safeLockOpen) {
+            if (!isForeground || !state.connected || activeTab != StudioTab.Audio || safeLockOpen) return@LaunchedEffect
             while (true) {
                 levels = bridge.getAudioLevels()
                 delay(75)
@@ -358,9 +378,13 @@ fun ObsStudioApp(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ObsColors.BgCanvas)
-                .windowInsetsPadding(WindowInsets.systemBars),
+                .background(if (safeLockOpen && safeLockDimScreen) Color.Black else ObsColors.BgCanvas),
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.systemBars),
+            ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isLandscape = maxWidth > maxHeight && maxWidth >= 600.dp
 
@@ -369,6 +393,7 @@ fun ObsStudioApp(
                         state = state,
                         extraLiveCount = extraLiveCount,
                         onOpenUiSwitcher = { showUiSwitcher = true },
+                        onOpenSafeLock = { safeLockOpen = true },
                         onOpenMultistream = { showMultistream = true },
                         onOpenDocks = { activeTab = StudioTab.Panels },
                         onOpenFloatingChat = { bridge.openFloatingChat() },
@@ -488,6 +513,7 @@ fun ObsStudioApp(
                                             onOpenProps = { propsSource = it },
                                             onOpenFilters = { name, audioFirst -> filterTarget = FilterTarget(name, audioFirst) },
                                             onOpenSettings = { showSettings = true },
+                                            onOpenSafeLock = { safeLockOpen = true },
                                             onOpenMultistream = { showMultistream = true },
                                             onOpenDocks = { activeTab = StudioTab.Panels },
                                             onConfigureBug = { editingBugIndex = it.index },
@@ -614,6 +640,7 @@ fun ObsStudioApp(
                                             onOpenProps = { propsSource = it },
                                             onOpenFilters = { name, audioFirst -> filterTarget = FilterTarget(name, audioFirst) },
                                             onOpenSettings = { showSettings = true },
+                                            onOpenSafeLock = { safeLockOpen = true },
                                             onOpenMultistream = { showMultistream = true },
                                             onOpenDocks = { activeTab = StudioTab.Panels },
                                             onConfigureBug = { editingBugIndex = it.index },
@@ -629,7 +656,7 @@ fun ObsStudioApp(
                 }
             }
 
-            if (toastMsg != null) {
+            if (toastMsg != null && !safeLockOpen) {
                 Surface(
                     modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
                     shape = RoundedCornerShape(999.dp),
@@ -644,6 +671,24 @@ fun ObsStudioApp(
                     )
                 }
             }
+            }
+
+            // Fullscreen edge-to-edge Safe Live Lock overlay (blocks all touches, dims OLED, pauses preview)
+            if (safeLockOpen) {
+                SafeLiveLockOverlay(
+                    state = state,
+                    extraLiveCount = extraLiveCount,
+                    bridge = bridge,
+                    pausePreview = safeLockPausePreview,
+                    dimScreen = safeLockDimScreen,
+                    onPausePreviewChange = { safeLockPausePreview = it },
+                    onDimScreenChange = { safeLockDimScreen = it },
+                    onUnlock = {
+                        safeLockOpen = false
+                        toastMsg = "Pantalla desbloqueada"
+                    },
+                )
+            }
         }
     }
 }
@@ -653,6 +698,7 @@ private fun TopTelemetryBar(
     state: ObsStudioState,
     extraLiveCount: Int,
     onOpenUiSwitcher: () -> Unit,
+    onOpenSafeLock: () -> Unit,
     onOpenMultistream: () -> Unit,
     onOpenDocks: () -> Unit,
     onOpenFloatingChat: () -> Unit,
@@ -718,6 +764,9 @@ private fun TopTelemetryBar(
             Text("UI", color = ObsColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.width(2.dp))
+        IconButton(onClick = onOpenSafeLock, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Default.Lock, contentDescription = "Bloquear pantalla (Modo Directo Seguro)", tint = ObsColors.RecAmber, modifier = Modifier.size(17.dp))
+        }
         IconButton(onClick = onOpenMultistream, modifier = Modifier.size(32.dp)) {
             Icon(Icons.Default.CellTower, contentDescription = "Multistream", tint = ObsColors.Purple, modifier = Modifier.size(18.dp))
         }
@@ -1497,6 +1546,7 @@ private fun DockContent(
     onOpenProps: (String) -> Unit,
     onOpenFilters: (sourceName: String, audioFirst: Boolean) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSafeLock: () -> Unit,
     onOpenMultistream: () -> Unit,
     onOpenDocks: () -> Unit,
     onConfigureBug: (ObsBugSlot) -> Unit,
@@ -1701,6 +1751,12 @@ private fun DockContent(
 
                 HorizontalDivider(color = ObsColors.SurfaceBorder, modifier = Modifier.padding(vertical = 2.dp))
                 Text("Producción en Vivo", color = ObsColors.TextSecondary, fontSize = 12.sp)
+                ToolRow(
+                    "Modo Directo Seguro (Bloqueo)",
+                    "Bloquea toques, pausa vista previa y atenúa brillo para eventos largos",
+                    Icons.Default.Lock,
+                    onOpenSafeLock,
+                )
                 ToolRow("Multistreaming y Vertical 9:16", "Transmite a varios RTMP + TikTok/Shorts a la vez", Icons.Default.CellTower, onOpenMultistream)
                 ToolRow("Paneles Personalizados (Firefox)", "YouTube Studio, Twitch Dashboard, StreamElements", Icons.Default.Web, onOpenDocks)
                 ToolRow("Logotipos en Esquina (Moscas 1–4)", "Configura logos PNG/GIF/MP4 sobre el Programa", Icons.Default.BrandingWatermark) {
@@ -2653,6 +2709,307 @@ private fun UiSwitcherBottomSheet(
             }
             ToolRow("Qt Escritorio", "Interfaz clásica completa de OBS PC", Icons.Default.DesktopWindows) {
                 onSwitchUi("qt")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SafeLiveLockOverlay(
+    state: ObsStudioState,
+    extraLiveCount: Int,
+    bridge: ObsStudioBridge,
+    pausePreview: Boolean,
+    dimScreen: Boolean,
+    onPausePreviewChange: (Boolean) -> Unit,
+    onDimScreenChange: (Boolean) -> Unit,
+    onUnlock: () -> Unit,
+) {
+    val latestOnUnlock by rememberUpdatedState(onUnlock)
+    var clockText by remember { mutableStateOf(bridge.getCurrentClockText().ifEmpty { "--:--:--" }) }
+    var minuteTick by remember { mutableStateOf(0) }
+    var holding by remember { mutableStateOf(false) }
+    var holdProgress by remember { mutableStateOf(0f) }
+
+    LaunchedEffect(Unit) {
+        var secs = 0
+        while (true) {
+            val t = bridge.getCurrentClockText()
+            if (t.isNotEmpty()) clockText = t
+            if (secs > 0 && secs % 60 == 0) minuteTick++
+            secs++
+            delay(1000L)
+        }
+    }
+
+    LaunchedEffect(holding) {
+        if (!holding) {
+            holdProgress = 0f
+            return@LaunchedEffect
+        }
+        val steps = 60 // 60 * 20ms = 1200ms (matches Qt SafeLock)
+        for (i in 1..steps) {
+            delay(20L)
+            holdProgress = i / steps.toFloat()
+        }
+        latestOnUnlock()
+    }
+
+    val totalLive = (if (state.streaming) 1 else 0) + extraLiveCount
+    val anyLive = totalLive > 0
+    val rec = state.recording
+    val badgeText = when {
+        anyLive && rec -> if (totalLive > 1) "● EN VIVO ×$totalLive  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA"
+            else "● EN VIVO  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA"
+        anyLive -> if (totalLive > 1) "● EN VIVO ×$totalLive  ·  PANTALLA BLOQUEADA"
+            else "● EN VIVO  ·  PANTALLA BLOQUEADA"
+        rec -> "● GRABANDO  ·  PANTALLA BLOQUEADA"
+        else -> "MODO DIRECTO SEGURO  ·  TOQUES BLOQUEADOS"
+    }
+    val badgeColor = when {
+        anyLive -> ObsColors.LiveRed
+        rec -> ObsColors.RecAmber
+        else -> ObsColors.Accent
+    }
+
+    // Subtle anti-burn-in OLED pixel shift every minute for multi-hour broadcasts
+    val driftOffsets = remember {
+        listOf(
+            0 to 0, 6 to -4, -6 to 4, 4 to 6, -4 to -6, 8 to 2, -8 to -2, 0 to 5,
+        )
+    }
+    val drift = driftOffsets[minuteTick % driftOffsets.size]
+    val bgColor = if (dimScreen) Color.Black else Color(0xFF020617)
+    val textAlpha = if (dimScreen) 0.78f else 1f
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(100f)
+            .background(bgColor)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        ev.changes.forEach { it.consume() }
+                    }
+                }
+            }
+            .windowInsetsPadding(WindowInsets.systemBars)
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 460.dp)
+                .fillMaxWidth()
+                .offset(x = drift.first.dp, y = drift.second.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Live / Rec / Lock status badge
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(badgeColor.copy(alpha = 0.16f))
+                    .border(1.dp, badgeColor.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    color = badgeColor.copy(alpha = textAlpha),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            // Large readable clock
+            Text(
+                text = clockText,
+                color = Color(0xFFF8FAFC).copy(alpha = textAlpha),
+                fontSize = 44.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                textAlign = TextAlign.Center,
+            )
+
+            // Active live/rec elapsed timers
+            if (state.streaming || state.recording) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state.streaming) {
+                        StatusPill("EN VIVO ${formatTimer(state.streamSec)}", ObsColors.LiveRed.copy(alpha = textAlpha))
+                    }
+                    if (state.recording) {
+                        StatusPill("REC ${formatTimer(state.recSec)}", ObsColors.RecAmber.copy(alpha = textAlpha))
+                    }
+                }
+            }
+
+            if (state.activeScene.isNotEmpty()) {
+                Text(
+                    text = "Escena activa: ${state.activeScene}",
+                    color = Color(0xFF94A3B8).copy(alpha = textAlpha),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            // Device health & stream telemetry
+            val healthParts = buildList {
+                if (state.battery >= 0) {
+                    add("Batería: ${state.battery}%${if (state.charging) "+" else ""}")
+                }
+                if (state.tempC > 0.0) {
+                    val t1 = (state.tempC * 10.0).roundToInt() / 10.0
+                    add("Temp: $t1 °C")
+                }
+                if (state.fps > 0.0) {
+                    add("${state.fps.roundToInt()} FPS")
+                }
+                if (state.streaming && state.streamBitrateKbps > 0.0) {
+                    add("${state.streamBitrateKbps.roundToInt()} kbps")
+                }
+            }
+            if (healthParts.isNotEmpty()) {
+                Text(
+                    text = healthParts.joinToString("  ·  "),
+                    color = Color(0xFFCBD5E1).copy(alpha = textAlpha),
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            // Power & thermal saving controls for multi-hour events
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF0F172A).copy(alpha = if (dimScreen) 0.55f else 0.85f))
+                    .border(1.dp, Color(0xFF334155).copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPausePreviewChange(!pausePreview) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = pausePreview,
+                        onCheckedChange = onPausePreviewChange,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Pausar vista previa principal",
+                            color = Color(0xFFE2E8F0).copy(alpha = textAlpha),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Ahorra GPU, batería y calor (emisión y grabación siguen activas)",
+                            color = Color(0xFF94A3B8).copy(alpha = textAlpha),
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onDimScreenChange(!dimScreen) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = dimScreen,
+                        onCheckedChange = onDimScreenChange,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Atenuar brillo al mínimo (OLED negro)",
+                            color = Color(0xFFE2E8F0).copy(alpha = textAlpha),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            "Ideal para eventos largos en trípode o bolsillo",
+                            color = Color(0xFF94A3B8).copy(alpha = textAlpha),
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+
+            // Hold-to-unlock 1.2s pill button with live progress fill
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Color(0xFF1E293B).copy(alpha = 0.9f))
+                    .border(
+                        width = 1.2.dp,
+                        color = if (holding) Color(0xFF60A5FA) else Color(0xFF94A3B8).copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(28.dp),
+                    )
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            holding = true
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    if (ev.changes.none { it.pressed }) break
+                                    ev.changes.forEach { it.consume() }
+                                }
+                            } finally {
+                                holding = false
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (holdProgress > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .fillMaxHeight()
+                            .fillMaxWidth(holdProgress.coerceIn(0f, 1f))
+                            .background(Color(0xFF1D4ED8).copy(alpha = 0.85f)),
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                ) {
+                    Icon(
+                        if (holding) Icons.Default.LockOpen else Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = textAlpha),
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = if (holding) "Manteniendo... soltá para cancelar"
+                        else "Mantener pulsado 1.2 s para desbloquear",
+                        color = Color.White.copy(alpha = textAlpha),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
             }
         }
     }
