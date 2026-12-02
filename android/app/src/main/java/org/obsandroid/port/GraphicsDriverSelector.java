@@ -215,6 +215,8 @@ final class GraphicsDriverSelector {
                 }
                 if (activity instanceof FlutterStudioActivity) {
                     ((FlutterStudioActivity) activity).applyGraphicsDriverAndRestart(selectedChoice);
+                } else if (activity instanceof ComposeStudioActivity) {
+                    ((ComposeStudioActivity) activity).applyGraphicsDriverAndRestart(selectedChoice);
                 } else if (activity instanceof QtObsActivity) {
                     ((QtObsActivity) activity).applyGraphicsDriverAndRestart(selectedChoice);
                 } else {

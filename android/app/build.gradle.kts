@@ -1,4 +1,8 @@
-plugins { id("com.android.application") }
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
 val withOmt = providers.gradleProperty("withOmt").map(String::toBoolean).orElse(false)
 val withSceneSwitcher = providers.gradleProperty("withSceneSwitcher").map(String::toBoolean).orElse(false)
 val distributableAssets = tasks.register<Sync>("stageDistributableAssets") {
@@ -55,6 +59,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
 tasks.named("preBuild") { dependsOn(distributableAssets) }
 
 dependencies {
@@ -69,4 +78,8 @@ dependencies {
     implementation("com.google.mediapipe:tasks-vision:0.10.35")
     // Flutter Add-to-App Studio UI (AOT release ARM64 for smooth 60 FPS UI & low RAM)
     implementation("org.obsandroid.obs_flutter_ui:flutter_release:1.0")
+    // Compose Multiplatform (KMP) Studio UI prototype
+    implementation(project(":compose-studio"))
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 }

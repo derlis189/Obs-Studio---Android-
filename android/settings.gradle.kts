@@ -11,3 +11,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ObsAndroidPort"
 include(":app")
+include(":compose-studio")

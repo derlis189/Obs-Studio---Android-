@@ -864,10 +864,14 @@ class ObsBridge {
     await _channel.invokeMethod<void>('switchToQt');
   }
 
+  Future<void> switchToCompose() async {
+    await _channel.invokeMethod<void>('switchToCompose');
+  }
+
   Future<String> getDefaultUiMode() async {
     try {
       final mode = await _channel.invokeMethod<String>('getDefaultUiMode');
-      if (mode == 'qt' || mode == 'flutter') return mode!;
+      if (mode == 'qt' || mode == 'flutter' || mode == 'compose') return mode!;
     } catch (_) {}
     return 'flutter';
   }

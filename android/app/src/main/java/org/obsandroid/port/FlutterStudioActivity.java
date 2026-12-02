@@ -479,7 +479,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
             case "switchToQt":
                 if (mSwitchingMode) { result.error("busy", "Ya se está cambiando la interfaz", null); break; }
                 mSwitchingMode = true;
-                shutdownAndSwitchToDesktop(result);
+                shutdownAndSwitchToMode("qt", result);
+                break;
+
+            case "switchToCompose":
+                if (mSwitchingMode) { result.error("busy", "Ya se está cambiando la interfaz", null); break; }
+                mSwitchingMode = true;
+                shutdownAndSwitchToMode("compose", result);
                 break;
 
             case "getDefaultUiMode": {
@@ -490,7 +496,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "setDefaultUiMode": {
                 String mode = call.argument("mode");
-                if ("qt".equals(mode) || "flutter".equals(mode)) {
+                if ("qt".equals(mode) || "flutter".equals(mode) || "compose".equals(mode)) {
                     SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                     prefs.edit().putString(KEY_UI_MODE, mode).apply();
                 }
@@ -835,7 +841,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         });
     }
 
-    private void shutdownAndSwitchToDesktop(MethodChannel.Result result) {
+    private void shutdownAndSwitchToMode(String targetMode, MethodChannel.Result result) {
         mEngineExec.execute(() -> {
             boolean ready = false;
             try { ready = ObsHost.reserveUiSwitchAfterExports() && NativeBridge.beginUiSwitch(); }
@@ -849,12 +855,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 });
                 return;
             }
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_UI_MODE, targetMode).apply();
             shutdownDirectRuntimeLocked();
             NativeBridge.prepareUiSwitch();
             mMainHandler.post(() -> {
                 releasePreviewLocked();
                 result.success(null);
-                ObsHost.switchUiProcess(FlutterStudioActivity.this, "qt");
+                ObsHost.switchUiProcess(FlutterStudioActivity.this, targetMode);
             });
         });
     }
@@ -872,6 +879,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         try { LiveGraphicsManager.destroyAll(); } catch (Throwable ignored) {}
         try { PtzControlManager.shutdown(); } catch (Throwable ignored) {}
         try { BrowserSourceManager.destroyAll(); } catch (Throwable ignored) {}
+        try { NativeChatManager.destroyAll(); } catch (Throwable ignored) {}
         try { CustomBrowserDockManager.destroyAll(); } catch (Throwable ignored) {}
         try { ThermalController.stop(); } catch (Throwable ignored) {}
         try { NativeBridge.flutterStopEngine(); } catch (Throwable ignored) {}
@@ -1166,6 +1174,12 @@ public final class FlutterStudioActivity extends FlutterActivity {
                     .putExtra("active", false));
             } catch (Throwable ignored) {}
         }
+        if (CaptureService.needsCameraRecovery()) {
+            try {
+                startService(new Intent(this, CaptureService.class)
+                    .setAction(CaptureService.CAMERA_RECOVER));
+            } catch (Throwable ignored) {}
+        }
     }
 
     @Override
@@ -1182,17 +1196,19 @@ public final class FlutterStudioActivity extends FlutterActivity {
         releasePreviewLocked();
         if (!mSwitchingMode && !isFinishing()) {
             FloatingSceneOverlay.onAppBackgrounded(this);
-            try {
-                Intent keepalive = new Intent(this, CaptureService.class)
-                    .setAction(CaptureService.SESSION_KEEPALIVE)
-                    .putExtra("active", true);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(keepalive);
-                } else {
-                    startService(keepalive);
+            if (!CaptureService.hasHardwareOrBroadcastForeground()) {
+                try {
+                    Intent keepalive = new Intent(this, CaptureService.class)
+                        .setAction(CaptureService.SESSION_KEEPALIVE)
+                        .putExtra("active", true);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(keepalive);
+                    } else {
+                        startService(keepalive);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "Background keepalive skipped: " + t.getMessage());
                 }
-            } catch (Throwable t) {
-                Log.w(TAG, "Background keepalive skipped: " + t.getMessage());
             }
         }
         super.onStop();

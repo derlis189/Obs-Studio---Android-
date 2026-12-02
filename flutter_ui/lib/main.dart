@@ -391,7 +391,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     );
   }
 
-  Future<void> _confirmAndSwitchToDesktop() async {
+  Future<void> _confirmAndSwitchToDesktop() =>
+      _confirmAndSwitchToMode('qt', 'Escritorio (Qt)');
+
+  Future<void> _confirmAndSwitchToCompose() =>
+      _confirmAndSwitchToMode('compose', 'Compose KMP (Nativo)');
+
+  Future<void> _confirmAndSwitchToMode(String targetMode, String label) async {
     final outputs = await _bridge.getMultistream();
     if (!mounted) return;
     if (_state.streaming ||
@@ -408,10 +414,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           ),
           backgroundColor: const Color(0xFF111827),
           title: const Text('Transmisión o grabación activa'),
-          content: const Text(
-            'El modo Escritorio corre en un proceso independiente sin Flutter. '
+          content: Text(
+            'La interfaz $label corre en un proceso independiente sin Flutter. '
             'Si cambiás ahora, se detendrá la transmisión/grabación actual.\n\n'
-            '¿Deseás detenerla y abrir Escritorio?',
+            '¿Deseás detenerla y abrir $label?',
           ),
           actions: [
             TextButton(
@@ -423,7 +429,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 backgroundColor: const Color(0xFFDC2626),
               ),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Detener e ir a Escritorio'),
+              child: Text('Detener e ir a $label'),
             ),
           ],
         ),
@@ -440,9 +446,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         });
         if (!recording.ok) throw StateError(recording.error);
       }
-      await _bridge.switchToDesktop();
+      if (targetMode == 'compose') {
+        await _bridge.switchToCompose();
+      } else {
+        await _bridge.switchToDesktop();
+      }
     } catch (error) {
-      _showSnack('No se pudo abrir Escritorio: $error', isError: true);
+      _showSnack('No se pudo abrir $label: $error', isError: true);
       await _ensurePreviewAttached();
     }
   }
@@ -607,6 +617,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             onUiModeChanged: (m) => setState(() => _defaultUiMode = m),
             onThemeChanged: widget.onThemeChanged,
             onSwitchDesktop: _confirmAndSwitchToDesktop,
+            onSwitchCompose: _confirmAndSwitchToCompose,
           ),
         ),
       );
@@ -896,6 +907,29 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 style: TextStyle(color: Color(0xFFE5AF24), fontSize: 11.5),
               ),
             ),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              backgroundColor: _p.bgButton,
+              foregroundColor: _p.text,
+              side: BorderSide(color: _p.borderStrong),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(4),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              minimumSize: const Size(0, 30),
+            ),
+            onPressed: _confirmAndSwitchToCompose,
+            icon: Icon(
+              Icons.bolt_rounded,
+              size: 14,
+              color: _p.primaryLight,
+            ),
+            label: const Text(
+              'Compose',
+              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+            ),
+          ),
+          const SizedBox(width: 4),
           if (_hasDesktopFallback)
             OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
@@ -3307,6 +3341,7 @@ class ObsSettingsScreen extends StatefulWidget {
   final ValueChanged<String> onUiModeChanged;
   final ValueChanged<String> onThemeChanged;
   final Future<void> Function() onSwitchDesktop;
+  final Future<void> Function() onSwitchCompose;
 
   const ObsSettingsScreen({
     super.key,
@@ -3319,6 +3354,7 @@ class ObsSettingsScreen extends StatefulWidget {
     required this.onUiModeChanged,
     required this.onThemeChanged,
     required this.onSwitchDesktop,
+    required this.onSwitchCompose,
   });
 
   @override
@@ -3995,12 +4031,17 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
             ButtonSegment(
               value: 'flutter',
               icon: Icon(Icons.phone_android_rounded),
-              label: Text('Modo Móvil'),
+              label: Text('Flutter'),
+            ),
+            ButtonSegment(
+              value: 'compose',
+              icon: Icon(Icons.bolt_rounded),
+              label: Text('Compose'),
             ),
             ButtonSegment(
               value: 'qt',
               icon: Icon(Icons.desktop_windows_rounded),
-              label: Text('Escritorio'),
+              label: Text('Qt'),
             ),
           ],
           selected: {_uiMode},
@@ -4025,6 +4066,15 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
           label: const Text('Chat Flotante (Modo Gaming)'),
         ),
         const SizedBox(height: 12),
+        FilledButton.tonalIcon(
+          onPressed: () async {
+            Navigator.pop(context);
+            await widget.onSwitchCompose();
+          },
+          icon: const Icon(Icons.bolt_rounded),
+          label: const Text('Cambiar ahora a Compose KMP (Nativo)'),
+        ),
+        const SizedBox(height: 8),
         if (widget.hasDesktopFallback)
           FilledButton.tonalIcon(
             onPressed: () async {

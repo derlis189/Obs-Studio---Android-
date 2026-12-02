@@ -888,6 +888,17 @@ public final class QtObsActivity extends QtActivity {
     }
 
     public void openFlutterStudioUi() {
+        new AlertDialog.Builder(this)
+            .setTitle("Elegir Modo Móvil")
+            .setItems(new CharSequence[]{
+                "Compose KMP (Nativo — menos RAM)",
+                "Flutter Studio"
+            }, (dialog, which) -> switchToMobileMode(which == 0 ? "compose" : "flutter"))
+            .setNegativeButton("Cancelar", null)
+            .show();
+    }
+
+    private void switchToMobileMode(String targetMode) {
         if (!ObsHost.reserveUiSwitch()) {
             Toast.makeText(this, "Esperá a que terminen las grabaciones o exportaciones antes de cambiar de interfaz.", Toast.LENGTH_LONG).show();
             return;
@@ -902,7 +913,8 @@ public final class QtObsActivity extends QtActivity {
                     "Detené las salidas y esperá las operaciones pendientes antes de cambiar de interfaz.", Toast.LENGTH_LONG).show());
                 return;
             }
-            runOnUiThread(() -> completeProcessSwitch("flutter"));
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_UI_MODE, targetMode).apply();
+            runOnUiThread(() -> completeProcessSwitch(targetMode));
         }, "obs-ui-switch").start();
     }
 
@@ -957,6 +969,7 @@ public final class QtObsActivity extends QtActivity {
             PtzControlManager.shutdown();
             NdiDiscoveryManager.stopDiscovery();
             BrowserSourceManager.destroyAll();
+            NativeChatManager.destroyAll();
             CustomBrowserDockManager.destroyAll();
             ExternalDisplayManager.stop(this);
             ThermalController.stop();
@@ -989,6 +1002,12 @@ public final class QtObsActivity extends QtActivity {
                     .putExtra("active", false));
             } catch (Throwable ignored) {}
         }
+        if (CaptureService.needsCameraRecovery()) {
+            try {
+                startService(new Intent(this, CaptureService.class)
+                    .setAction(CaptureService.CAMERA_RECOVER));
+            } catch (Throwable ignored) {}
+        }
     }
 
     @Override
@@ -1003,19 +1022,21 @@ public final class QtObsActivity extends QtActivity {
     protected void onStop() {
         try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
         LiveGraphicsManager.saveState();
-        if (!isFinishing() && !FlutterStudioActivity.isForeground()) {
+        if (!isFinishing() && !FlutterStudioActivity.isForeground() && !ComposeStudioActivity.isForeground()) {
             FloatingSceneOverlay.onAppBackgrounded(this);
-            try {
-                Intent keepalive = new Intent(this, CaptureService.class)
-                    .setAction(CaptureService.SESSION_KEEPALIVE)
-                    .putExtra("active", true);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(keepalive);
-                } else {
-                    startService(keepalive);
+            if (!CaptureService.hasHardwareOrBroadcastForeground()) {
+                try {
+                    Intent keepalive = new Intent(this, CaptureService.class)
+                        .setAction(CaptureService.SESSION_KEEPALIVE)
+                        .putExtra("active", true);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(keepalive);
+                    } else {
+                        startService(keepalive);
+                    }
+                } catch (Throwable t) {
+                    Log.w("QtObsActivity", "Background session keepalive skipped: " + t.getMessage());
                 }
-            } catch (Throwable t) {
-                Log.w("QtObsActivity", "Background session keepalive skipped: " + t.getMessage());
             }
         }
         super.onStop();
@@ -1046,6 +1067,7 @@ public final class QtObsActivity extends QtActivity {
             PtzControlManager.shutdown();
             NdiDiscoveryManager.stopDiscovery();
             BrowserSourceManager.destroyAll();
+            NativeChatManager.destroyAll();
             CustomBrowserDockManager.destroyAll();
             ExternalDisplayManager.stop(this);
             ThermalController.stop();

@@ -30,6 +30,7 @@ import java.util.Comparator;
 import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class CameraController {
     private static volatile CameraController sActiveInstance;
@@ -59,6 +60,12 @@ final class CameraController {
     private int rotation;
     private volatile int deviceOrientationDegrees = -1;
     private boolean loggedDataSpace;
+    private final AtomicInteger inFlightImages = new AtomicInteger();
+    private int readerMaxImages = 8;
+    private long lastBusyDropLogMs;
+    private Runnable onOpenedCallback;
+
+    void setOnOpenedCallback(Runnable callback) { this.onOpenedCallback = callback; }
 
     CameraController(Context context, boolean front, Runnable failure) {
         this(context, front ? "front" : "default", 1.0f, 0, failure);
@@ -303,7 +310,10 @@ final class CameraController {
             StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) throw new IllegalStateException("Camera output formats unavailable");
             Size[] sizes = map.getOutputSizes(ImageFormat.YUV_420_888);
-            final int tgtH = Math.max(480, Math.min(2160, requestedHeight));
+            final boolean eco = ThermalController.isEcoMode();
+            final int effectiveHeight = eco ? Math.min(requestedHeight, 720) : requestedHeight;
+            final int effectiveFps = eco ? 30 : requestedFps;
+            final int tgtH = Math.max(480, Math.min(2160, effectiveHeight));
             final int tgtW = (tgtH == 480) ? 854 : (tgtH == 1080 ? 1920 : (tgtH >= 1440 ? 2560 : 1280));
             final int maxW = tgtH >= 1440 ? 3840 : (tgtH >= 1080 ? 1920 : (tgtH >= 720 ? 1280 : 960));
             final int maxH = tgtH >= 1440 ? 2160 : (tgtH >= 1080 ? 1080 : (tgtH >= 720 ? 720 : 540));
@@ -323,13 +333,15 @@ final class CameraController {
                 long usage = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
                     | (cpuReadEnabled ? android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN : 0L);
                 try {
-                    reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 4, usage);
+                    readerMaxImages = 8;
+                    reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, readerMaxImages, usage);
                 } catch (Exception ignored) {
                     reader = null;
                 }
             }
             if (reader == null) {
-                reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 3);
+                readerMaxImages = 5;
+                reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, readerMaxImages);
                 cpuReadEnabled = front;
             }
             reader.setOnImageAvailableListener(this::frame, handler);
@@ -350,7 +362,7 @@ final class CameraController {
                             request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
                         Range<Integer>[] ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
                         if (ranges != null) {
-                            final int wantFps = requestedFps;
+                            final int wantFps = effectiveFps;
                             Arrays.stream(ranges).filter(range -> range.contains(wantFps))
                                 .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - wantFps) * 100 + Math.abs(wantFps - range.getLower())))
                                 .or(() -> Arrays.stream(ranges).filter(range -> range.contains(30))
@@ -366,8 +378,11 @@ final class CameraController {
                             @Override public void onConfigured(CameraCaptureSession configured) {
                                 if (stopped) { configured.close(); return; }
                                 session = configured;
-                                try { session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler); }
-                                catch (Exception error) { failed(error); }
+                                try {
+                                    session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
+                                    Runnable cb = onOpenedCallback;
+                                    if (cb != null) cb.run();
+                                } catch (Exception error) { failed(error); }
                             }
                             @Override public void onConfigureFailed(CameraCaptureSession configured) { configured.close(); failed(new IllegalStateException("Camera session failed")); }
                         }, handler);
@@ -380,9 +395,20 @@ final class CameraController {
     }
 
     private void frame(ImageReader source) {
-        try (GpuImageLease lease = GpuImageLease.acquire(source)) {
+        if (stopped || source != reader) return;
+        final int maxAsync = Math.max(1, readerMaxImages - 3);
+        try (GpuImageLease lease = GpuImageLease.tryAcquire(source, inFlightImages, maxAsync)) {
+            if (lease == null || lease.image == null || stopped) {
+                if (!stopped && lease == null && inFlightImages.get() > 0) {
+                    long nowMs = SystemClock.uptimeMillis();
+                    if (nowMs - lastBusyDropLogMs >= 5000) {
+                        lastBusyDropLogMs = nowMs;
+                        Log.w("ObsCamera", "Dropping transient camera frame while GPU drains (" + inFlightImages.get() + "/" + readerMaxImages + " in-flight)");
+                    }
+                }
+                return;
+            }
             Image image = lease.image;
-            if (image == null || stopped) return;
             long timestamp = realtime ? image.getTimestamp() + (System.nanoTime() - SystemClock.elapsedRealtimeNanos()) : System.nanoTime();
             int displayRot = computeDisplayRelativeRotation();
             boolean deliveredZeroCopy = false;
@@ -422,7 +448,20 @@ final class CameraController {
             if (front && cpuReadEnabled && VtuberSourceManager.isFaceTrackingNeeded()) {
                 try { FaceTrackerManager.onFrontCameraYuv(image, true); } catch (Exception ignored) {}
             }
-        } catch (IllegalStateException error) { if (!stopped) failed(error); }
+        } catch (IllegalStateException error) {
+            if (!stopped) {
+                String msg = error.getMessage();
+                if (msg != null && (msg.contains("maxImages") || msg.contains("already been acquired") || msg.contains("closed"))) {
+                    long nowMs = SystemClock.uptimeMillis();
+                    if (nowMs - lastBusyDropLogMs >= 5000) {
+                        lastBusyDropLogMs = nowMs;
+                        Log.w("ObsCamera", "Ignoring transient ImageReader state: " + msg);
+                    }
+                } else {
+                    failed(error);
+                }
+            }
+        }
     }
 
     void setZoom(float value) {

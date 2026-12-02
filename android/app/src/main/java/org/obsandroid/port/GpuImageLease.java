@@ -13,24 +13,52 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class GpuImageLease implements AutoCloseable {
     static { System.loadLibrary("obs-gpu-sync"); }
     private static native boolean waitAndCloseFence(int fd);
-    private static final Semaphore BUDGET = new Semaphore(16);
+    private static final Semaphore BUDGET = new Semaphore(24);
     private static final AtomicInteger PENDING = new AtomicInteger();
-    private static final ExecutorService RELEASE = Executors.newFixedThreadPool(2, task -> {
+    private static final ExecutorService RELEASE = Executors.newFixedThreadPool(4, task -> {
         Thread thread = new Thread(task, "obs-gpu-image-release");
         thread.setDaemon(true);
         return thread;
     });
     final Image image;
+    private final AtomicInteger readerInFlight;
     private final boolean reserved;
     private int fence = -1;
     private boolean closed;
 
-    private GpuImageLease(Image image) {
+    private GpuImageLease(Image image, AtomicInteger readerInFlight, int maxAsyncInFlight) {
         this.image = image;
-        reserved = image != null && BUDGET.tryAcquire();
+        this.readerInFlight = readerInFlight;
+        boolean ok = false;
+        if (image != null) {
+            if (readerInFlight != null) {
+                if (readerInFlight.get() < maxAsyncInFlight && BUDGET.tryAcquire()) {
+                    readerInFlight.incrementAndGet();
+                    ok = true;
+                }
+            } else {
+                ok = BUDGET.tryAcquire();
+            }
+        }
+        this.reserved = ok;
     }
     static GpuImageLease acquire(ImageReader reader) {
-        return new GpuImageLease(reader.acquireLatestImage());
+        return new GpuImageLease(reader.acquireLatestImage(), null, Integer.MAX_VALUE);
+    }
+    /**
+     * Acquire the latest image safely without throwing on transient maxImages saturation.
+     * Caps per-reader async GPU leases to maxAsyncInFlight so the reader never starves under
+     * heavy background gaming/recording load; excess frames fall back to synchronous GPU wait.
+     */
+    static GpuImageLease tryAcquire(ImageReader reader, AtomicInteger readerInFlight, int maxAsyncInFlight) {
+        final Image img;
+        try {
+            img = reader.acquireLatestImage();
+        } catch (IllegalStateException busy) {
+            return null;
+        }
+        if (img == null) return null;
+        return new GpuImageLease(img, readerInFlight, Math.max(1, maxAsyncInFlight));
     }
     boolean allowAsync() { return reserved; }
     // -2 means rejected; -1 means accepted and already synchronized; fd >= 0 is owned here.
@@ -40,12 +68,18 @@ final class GpuImageLease implements AutoCloseable {
     }
     static int pendingImages() { return PENDING.get(); }
 
+    private void releaseReservation() {
+        if (!reserved) return;
+        if (readerInFlight != null) readerInFlight.decrementAndGet();
+        BUDGET.release();
+    }
+
     @Override public void close() {
         if (closed) return;
         closed = true;
         if (image == null) return;
         if (fence < 0) {
-            try { image.close(); } finally { if (reserved) BUDGET.release(); }
+            try { image.close(); } finally { releaseReservation(); }
             return;
         }
         final int ownedFd = fence;
@@ -57,7 +91,7 @@ final class GpuImageLease implements AutoCloseable {
             } finally {
                 try { image.close(); } catch (IllegalStateException ignored) { /* Reader already stopped. */ }
                 PENDING.decrementAndGet();
-                if (reserved) BUDGET.release();
+                releaseReservation();
             }
         });
     }

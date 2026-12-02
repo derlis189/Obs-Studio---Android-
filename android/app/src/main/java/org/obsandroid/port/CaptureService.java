@@ -20,10 +20,12 @@ import android.util.Log;
 public final class CaptureService extends Service {
     static final String CAMERA = "org.obsandroid.port.CAMERA", MIC = "org.obsandroid.port.MIC", SCREEN = "org.obsandroid.port.SCREEN",
         STOP = "org.obsandroid.port.STOP", SWITCH_CAMERA = "org.obsandroid.port.SWITCH_CAMERA", ZOOM = "org.obsandroid.port.ZOOM", EXPOSURE = "org.obsandroid.port.EXPOSURE",
-        CAMERA_CONFIG = "org.obsandroid.port.CAMERA_CONFIG", MIC_CONFIG = "org.obsandroid.port.MIC_CONFIG", UVC_CONFIG = "org.obsandroid.port.UVC_CONFIG",
+        CAMERA_CONFIG = "org.obsandroid.port.CAMERA_CONFIG", CAMERA_RECOVER = "org.obsandroid.port.CAMERA_RECOVER",
+        CAMERA_RECONFIGURE = "org.obsandroid.port.CAMERA_RECONFIGURE",
+        MIC_CONFIG = "org.obsandroid.port.MIC_CONFIG", UVC_CONFIG = "org.obsandroid.port.UVC_CONFIG",
         SCREEN_AUDIO = "org.obsandroid.port.SCREEN_AUDIO", STREAM_KEEPALIVE = "org.obsandroid.port.STREAM_KEEPALIVE",
         SESSION_KEEPALIVE = "org.obsandroid.port.SESSION_KEEPALIVE";
-    static volatile boolean cameraActive, microphoneActive, screenActive, uvcActive, qtBroadcastActive, sessionBgActive;
+    static volatile boolean cameraActive, cameraDesired, microphoneActive, screenActive, uvcActive, qtBroadcastActive, sessionBgActive;
     private static volatile boolean nativeShutdownRequested;
     private static volatile CaptureService instance;
     private CameraController camera;
@@ -38,7 +40,11 @@ public final class CaptureService extends Service {
     private PowerManager.WakeLock wakeLock;
     private AudioDeviceCallback audioHotplugCb;
     private boolean audioHotplugPrimed;
+    private boolean foregroundStarted;
+    private int activeForegroundTypes;
+    private int cameraRetryAttempt;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable cameraRetryRunnable = this::attemptCameraReconnect;
 
     static void prepareForNativeShutdown() {
         nativeShutdownRequested = true;
@@ -127,6 +133,13 @@ public final class CaptureService extends Service {
         if (u != null) STOP_EXECUTOR.execute(() -> { try { u.stop(); } catch (Throwable ignored) {} });
     }
     static boolean isCapturing() { return cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive || sessionBgActive; }
+    static boolean hasHardwareOrBroadcastForeground() {
+        return cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive;
+    }
+    static boolean needsCameraRecovery() {
+        CaptureService svc = instance;
+        return cameraDesired && (!cameraActive || svc == null || svc.camera == null);
+    }
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
@@ -195,19 +208,55 @@ public final class CaptureService extends Service {
             }
         } catch (Throwable ignored) {}
     }
+    private void startCameraControllerLocked(String devId, float zoom, int exposure) {
+        main.removeCallbacks(cameraRetryRunnable);
+        CameraController oldCam = camera;
+        final CameraController[] ref = new CameraController[1];
+        CameraController nextCam = new CameraController(this, devId, zoom, exposure, () -> failed("camera", ref[0]));
+        nextCam.setOnOpenedCallback(() -> main.post(() -> {
+            if (camera == nextCam) {
+                cameraRetryAttempt = 0;
+            }
+        }));
+        ref[0] = nextCam;
+        camera = nextCam;
+        STOP_EXECUTOR.execute(() -> {
+            try { FaceTrackerManager.stopBackgroundFrontCamera(); } catch (Throwable ignored) {}
+            if (oldCam != null) { try { oldCam.stop(); } catch (Throwable ignored) {} }
+            main.post(() -> {
+                if (camera == nextCam && cameraActive && cameraDesired && !nativeShutdownRequested) {
+                    nextCam.start();
+                }
+            });
+        });
+    }
+
+    private void attemptCameraReconnect() {
+        if (!cameraDesired || nativeShutdownRequested) return;
+        if (camera != null && cameraActive) return;
+        Log.i("ObsCaptureService", "Reconnecting camera (attempt=" + cameraRetryAttempt + ", dev=" + currentCameraId + ")");
+        cameraActive = true;
+        foreground();
+        startCameraControllerLocked(currentCameraId, currentZoom, currentExposure);
+    }
+
     private void foreground() {
-        int specialFlag = android.os.Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
-        int types = (cameraActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0) |
-            (microphoneActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0) |
-            (screenActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0) |
-            ((uvcActive || qtBroadcastActive || sessionBgActive) ? specialFlag : 0);
         boolean anyWork = isCapturing();
         if (!anyWork) {
             if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+            foregroundStarted = false;
+            activeForegroundTypes = 0;
             try { stopForeground(STOP_FOREGROUND_REMOVE); } catch (Throwable ignored) {}
             stopSelf();
             return;
         }
+        int specialFlag = android.os.Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
+        // Include SPECIAL_USE upfront alongside hardware/broadcast FGS types on API 34+ so transitioning
+        // to background or toggling broadcast/recording never triggers a background FGS type mutation.
+        int types = (cameraActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0) |
+            (microphoneActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0) |
+            (screenActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0) |
+            specialFlag;
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, LauncherActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, CaptureService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         String statusText = (qtBroadcastActive)
@@ -226,24 +275,46 @@ public final class CaptureService extends Service {
             nb.addAction(android.R.drawable.ic_media_pause, "Detener captura", stop);
         }
         Notification notification = nb.build();
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= 29 && types != 0) {
-                startForeground(301, notification, types);
-            } else {
-                startForeground(301, notification);
-            }
-        } catch (Throwable t) {
-            Log.w("ObsCaptureService", "startForeground fallback (types=" + types + "): " + t.getMessage());
+        // If already foreground with the exact same FGS types, just update the notification without
+        // calling startForeground() again (which on Android 14-16 from background can trigger WIU checks).
+        if (foregroundStarted && activeForegroundTypes == types) {
             try {
-                if (android.os.Build.VERSION.SDK_INT >= 34) {
-                    startForeground(301, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                NotificationManager nm = getSystemService(NotificationManager.class);
+                if (nm != null) nm.notify(301, notification);
+            } catch (Throwable ignored) {}
+        } else {
+            try {
+                if (android.os.Build.VERSION.SDK_INT >= 29 && types != 0) {
+                    startForeground(301, notification, types);
                 } else {
                     startForeground(301, notification);
                 }
-            } catch (Throwable t2) {
-                Log.w("ObsCaptureService", "startForeground specialUse fallback failed: " + t2.getMessage());
-                stopSelf();
-                return;
+                foregroundStarted = true;
+                activeForegroundTypes = types;
+            } catch (Throwable t) {
+                Log.w("ObsCaptureService", "startForeground fallback (types=" + types + "): " + t.getMessage());
+                if (foregroundStarted && activeForegroundTypes != 0) {
+                    // Never downgrade an active CAMERA/MIC/MEDIA_PROJECTION FGS to SPECIAL_USE-only!
+                    try {
+                        NotificationManager nm = getSystemService(NotificationManager.class);
+                        if (nm != null) nm.notify(301, notification);
+                    } catch (Throwable ignored) {}
+                } else {
+                    try {
+                        if (android.os.Build.VERSION.SDK_INT >= 34) {
+                            startForeground(301, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                            activeForegroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+                        } else {
+                            startForeground(301, notification);
+                            activeForegroundTypes = 0;
+                        }
+                        foregroundStarted = true;
+                    } catch (Throwable t2) {
+                        Log.w("ObsCaptureService", "startForeground specialUse fallback failed: " + t2.getMessage());
+                        stopSelf();
+                        return;
+                    }
+                }
             }
         }
         if (wakeLock != null && (cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive)) {
@@ -256,7 +327,19 @@ public final class CaptureService extends Service {
         main.post(() -> {
             Log.e("ObsCaptureService", "Capture stopped: " + source);
             if ("camera".equals(source) && (controller == null || controller == camera)) {
-                cameraActive = false; CameraController c = camera; camera = null; stopCameraAsync(c);
+                CameraController c = camera;
+                camera = null;
+                stopCameraAsync(c);
+                if (cameraDesired && !nativeShutdownRequested && cameraRetryAttempt < 4) {
+                    long delayMs = 1000L << cameraRetryAttempt; // 1s, 2s, 4s, 8s
+                    cameraRetryAttempt++;
+                    Log.w("ObsCaptureService", "Camera interrupted unexpectedly; scheduling auto-reconnect in " + delayMs + "ms (attempt " + cameraRetryAttempt + "/4)");
+                    main.removeCallbacks(cameraRetryRunnable);
+                    main.postDelayed(cameraRetryRunnable, delayMs);
+                    // Keep cameraActive=true during retry window so FOREGROUND_SERVICE_TYPE_CAMERA stays alive
+                    return;
+                }
+                cameraActive = false;
             } else if ("microphone".equals(source)) {
                 if (controller == null) {
                     microphoneActive = false;
@@ -307,6 +390,20 @@ public final class CaptureService extends Service {
                 foreground();
                 return START_NOT_STICKY;
             }
+            if (CAMERA_RECOVER.equals(action)) {
+                if (cameraDesired && (!cameraActive || camera == null)) {
+                    cameraRetryAttempt = 0;
+                    attemptCameraReconnect();
+                }
+                return START_NOT_STICKY;
+            }
+            if (CAMERA_RECONFIGURE.equals(action)) {
+                if (cameraDesired && cameraActive && camera != null) {
+                    cameraRetryAttempt = 0;
+                    startCameraControllerLocked(currentCameraId, currentZoom, currentExposure);
+                }
+                return START_NOT_STICKY;
+            }
             if (CAMERA_CONFIG.equals(action)) {
                 boolean enabled = intent.getBooleanExtra("enabled", true);
                 String devId = intent.getStringExtra("deviceId");
@@ -314,30 +411,25 @@ public final class CaptureService extends Service {
                 float zoom = intent.getFloatExtra("zoom", 1.0f);
                 int exposure = intent.getIntExtra("exposure", 0);
                 if (!enabled) {
+                    cameraDesired = false;
                     cameraActive = false;
+                    cameraRetryAttempt = 0;
+                    main.removeCallbacks(cameraRetryRunnable);
                     CameraController oldCam = camera; camera = null;
                     stopCameraAsync(oldCam);
                     foreground();
                     VtuberSourceManager.onMainCameraStateChanged(this, false);
                 } else if (!cameraActive || camera == null || !devId.equals(currentCameraId)) {
+                    cameraDesired = true;
+                    cameraRetryAttempt = 0;
                     currentCameraId = devId;
                     currentZoom = zoom;
                     currentExposure = exposure;
                     cameraActive = true;
                     foreground();
-                    CameraController oldCam = camera;
-                    final CameraController[] ref = new CameraController[1];
-                    CameraController nextCam = new CameraController(this, devId, zoom, exposure, () -> failed("camera", ref[0]));
-                    ref[0] = nextCam;
-                    camera = nextCam;
-                    STOP_EXECUTOR.execute(() -> {
-                        try { FaceTrackerManager.stopBackgroundFrontCamera(); } catch (Throwable ignored) {}
-                        if (oldCam != null) { try { oldCam.stop(); } catch (Throwable ignored) {} }
-                        main.post(() -> {
-                            if (camera == nextCam && cameraActive) nextCam.start();
-                        });
-                    });
+                    startCameraControllerLocked(devId, zoom, exposure);
                 } else {
+                    cameraDesired = true;
                     if (Math.abs(zoom - currentZoom) > 0.01f) {
                         currentZoom = zoom;
                         camera.setZoom(zoom);
@@ -429,8 +521,11 @@ public final class CaptureService extends Service {
                 }
             } else if (CAMERA.equals(action)) {
                 cameraActive = !cameraActive;
+                cameraDesired = cameraActive;
+                cameraRetryAttempt = 0;
+                main.removeCallbacks(cameraRetryRunnable);
                 foreground();
-                if (cameraActive) { camera = new CameraController(this, front, () -> failed("camera")); camera.start(); }
+                if (cameraActive) { startCameraControllerLocked(front ? "front" : "default", currentZoom, currentExposure); }
                 else { CameraController oldCam = camera; camera = null; stopCameraAsync(oldCam); }
             } else if (MIC.equals(action)) {
                 microphoneActive = !microphoneActive;
@@ -465,9 +560,8 @@ public final class CaptureService extends Service {
                 front = !front;
                 currentCameraId = front ? "front" : "default";
                 if (cameraActive) {
-                    CameraController oldCam = camera; camera = null;
-                    stopCameraAsync(oldCam);
-                    camera = new CameraController(this, currentCameraId, currentZoom, currentExposure, () -> failed("camera")); camera.start();
+                    cameraRetryAttempt = 0;
+                    startCameraControllerLocked(currentCameraId, currentZoom, currentExposure);
                 }
             } else if (ZOOM.equals(action) && camera != null) {
                 currentZoom = intent.getFloatExtra("zoom", 1f);
@@ -514,9 +608,13 @@ public final class CaptureService extends Service {
         }
     }
     @Override public void onDestroy() {
+        main.removeCallbacks(cameraRetryRunnable);
+        cameraDesired = false;
         cameraActive = microphoneActive = screenActive = uvcActive = false;
         qtBroadcastActive = false;
         sessionBgActive = false;
+        foregroundStarted = false;
+        activeForegroundTypes = 0;
         try {
             AudioManager am = getSystemService(AudioManager.class);
             if (am != null && audioHotplugCb != null) {

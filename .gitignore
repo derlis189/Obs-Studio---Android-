@@ -3,8 +3,10 @@
 /upstream/
 **/local.properties
 /android/.gradle/
+/android/.kotlin/
 /android/build/
 /android/app/build/
+/android/compose-studio/build/
 /android/app/.cxx/
 /android/app/src/main/assets/libobs/
 /android/app/src/main/assets/obs-studio/

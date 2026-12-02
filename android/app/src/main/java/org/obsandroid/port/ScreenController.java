@@ -18,6 +18,7 @@ import android.util.Log;
 import android.view.WindowManager;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 final class ScreenController {
     private final Context context;
@@ -36,6 +37,9 @@ final class ScreenController {
     private long lastFrame;
     private long lastFpsCheck;
     private long minFrameIntervalNs = 31_000_000L; // Matches OBS canvas FPS (default 30 fps)
+    private final AtomicInteger inFlightImages = new AtomicInteger();
+    private int readerMaxImages = 8;
+    private long lastBusyDropLogMs;
     ScreenController(Context context, Runnable stoppedCallback) { this.context = context; this.stoppedCallback = stoppedCallback; }
     void start(int resultCode, Intent permission, boolean captureAudio) {
         start(resultCode, permission, captureAudio, 1920);
@@ -80,14 +84,16 @@ final class ScreenController {
             ImageReader next = null;
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 try {
-                    next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, 6,
+                    readerMaxImages = 8;
+                    next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, readerMaxImages,
                         android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
                 } catch (Exception ignored) {
                     next = null;
                 }
             }
             if (next == null) {
-                next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, 4);
+                readerMaxImages = 5;
+                next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, readerMaxImages);
             }
             next.setOnImageAvailableListener(this::frame, handler);
             int density = context.getResources().getDisplayMetrics().densityDpi;
@@ -101,10 +107,32 @@ final class ScreenController {
     }
     private void frame(ImageReader source) {
         if (source != reader || stopped) return;
-        try (GpuImageLease lease = GpuImageLease.acquire(source)) {
+        final long now = System.nanoTime();
+        if (now - lastFpsCheck > 2_000_000_000L) {
+            lastFpsCheck = now;
+            int fps = 30;
+            try { fps = NativeBridge.targetVideoFps(); } catch (Throwable ignored) {}
+            if (fps < 15 || fps > 60) fps = 30;
+            if (ThermalController.isEcoMode() && fps > 30) fps = 30;
+            minFrameIntervalNs = Math.max(15_500_000L, (1_000_000_000L / fps) - 1_500_000L);
+        }
+        final int maxAsync = Math.max(1, readerMaxImages - 3);
+        try (GpuImageLease lease = GpuImageLease.tryAcquire(source, inFlightImages, maxAsync)) {
+            if (lease == null || lease.image == null || stopped) {
+                if (!stopped && lease == null && inFlightImages.get() > 0) {
+                    long nowMs = android.os.SystemClock.uptimeMillis();
+                    if (nowMs - lastBusyDropLogMs >= 5000) {
+                        lastBusyDropLogMs = nowMs;
+                        Log.w("ObsScreen", "Dropping transient screen frame while GPU drains (" + inFlightImages.get() + "/" + readerMaxImages + " in-flight)");
+                    }
+                }
+                return;
+            }
+            // Enforce target OBS FPS cap BEFORE GPU blit so 90/120Hz displays never blit excess frames
+            // into a 30/60fps OBS canvas (closes image immediately via try-with-resources with zero GPU work).
+            if (now - lastFrame < minFrameIntervalNs) return;
+            lastFrame = now;
             Image image = lease.image;
-            if (image == null || stopped) return;
-            long now = System.nanoTime();
             // GPU blit completes asynchronously; the lease retains the input until its release fence signals.
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
@@ -117,18 +145,23 @@ final class ScreenController {
                     return;
                 }
             }
-            if (now - lastFpsCheck > 2_000_000_000L) {
-                lastFpsCheck = now;
-                int fps = 30;
-                try { fps = NativeBridge.targetVideoFps(); } catch (Throwable ignored) {}
-                if (fps < 15 || fps > 120) fps = 30;
-                minFrameIntervalNs = Math.max(14_000_000L, (1_000_000_000L / fps) - 2_000_000L);
-            }
-            if (now - lastFrame < minFrameIntervalNs) return;
-            lastFrame = now;
             Image.Plane plane = image.getPlanes()[0];
             if (plane.getPixelStride() != 4) throw new IllegalStateException("Unsupported projection pixel stride");
             NativeBridge.screenFrame(plane.getBuffer().slice(), plane.getRowStride(), image.getWidth(), image.getHeight(), now);
+        } catch (IllegalStateException busy) {
+            if (!stopped && source == reader) {
+                String msg = busy.getMessage();
+                if (msg != null && (msg.contains("maxImages") || msg.contains("already been acquired"))) {
+                    long nowMs = android.os.SystemClock.uptimeMillis();
+                    if (nowMs - lastBusyDropLogMs >= 5000) {
+                        lastBusyDropLogMs = nowMs;
+                        Log.w("ObsScreen", "Ignoring transient Screen ImageReader state: " + msg);
+                    }
+                } else {
+                    Log.e("ObsScreen", "Projection frame", busy);
+                    stoppedCallback.run();
+                }
+            }
         } catch (Exception error) {
             if (!stopped && source == reader) { Log.e("ObsScreen", "Projection frame", error); stoppedCallback.run(); }
         }
