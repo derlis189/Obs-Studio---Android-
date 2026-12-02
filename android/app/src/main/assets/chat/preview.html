@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%; height: 100%; overflow: hidden;
+    background: transparent !important;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: #f8fafc;
+    -webkit-font-smoothing: antialiased;
+  }
+  #list {
+    display: flex; flex-direction: column; justify-content: flex-end;
+    height: 100%; padding: 12px; gap: 10px;
+  }
+  .msg {
+    position: relative; width: 100%; max-width: 100%; min-width: 0;
+    white-space: normal; word-break: break-word; overflow-wrap: anywhere;
+    animation: slideIn .34s cubic-bezier(.22, 1, .36, 1);
+  }
+  .row { display: flex; align-items: flex-start; gap: 0.55em; width: 100%; max-width: 100%; min-width: 0; }
+  .avatar {
+    flex: 0 0 auto; width: 1.55em; height: 1.55em; border-radius: 50%;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 0.65em; font-weight: 800; color: #fff;
+    box-shadow: 0 2px 6px rgba(0,0,0,.35);
+    margin-top: 0.08em;
+  }
+  .body { flex: 1 1 auto; min-width: 0; max-width: 100%; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+  .meta { display: inline-flex; align-items: center; gap: 0.3em; flex-wrap: wrap; max-width: 100%; min-width: 0; }
+  .author { font-weight: 800; letter-spacing: -0.01em; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+  .badge {
+    display: inline-flex; align-items: center;
+    font-size: 0.60em; font-weight: 800; letter-spacing: 0.04em;
+    padding: 0.14em 0.42em; border-radius: 5px; line-height: 1.1;
+    text-transform: uppercase;
+  }
+  .text { font-weight: 500; white-space: normal; word-break: break-word; overflow-wrap: anywhere; }
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateY(12px) scale(.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+</style>
+</head>
+<body>
+<div id="list"></div>
+<script>
+(function(){
+  const p = new URLSearchParams(location.search);
+  const style = parseInt(p.get('style') || '0', 10);
+  const font = Math.max(12, Math.min(72, parseInt(p.get('font') || '18', 10)));
+  const op = Math.max(0, Math.min(100, parseInt(p.get('opacity') || '70', 10))) / 100;
+  const accent = '#' + (p.get('accent') || '38BDF8').replace(/[^0-9a-fA-F]/g, '').slice(0, 6);
+
+  function hexToRgb(h) {
+    const n = parseInt(h.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  const [ar, ag, ab] = hexToRgb(accent.length === 7 ? accent : '#38BDF8');
+  const acRgba = (a) => `rgba(${ar},${ag},${ab},${a.toFixed(2)})`;
+  const opHi = (op <= 0.001 ? 0 : Math.min(0.95, op + 0.14)).toFixed(2);
+  const opLo = (op <= 0.001 ? 0 : Math.max(0.10, op * 0.28)).toFixed(2);
+
+  const st = document.createElement('style');
+  let css = `body { font-size: ${font}px; line-height: 1.38; }`;
+
+  if (style === 0) {
+    // 0: Aurora Neon (Gaming Pro)
+    css += `
+      .msg {
+        background: linear-gradient(135deg, rgba(12,17,32,${opHi}), rgba(18,24,44,${op.toFixed(2)}));
+        border: 1px solid ${acRgba(0.35)};
+        border-left: 4px solid ${accent};
+        border-radius: 12px; padding: 9px 13px;
+        box-shadow: 0 6px 18px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.10);
+      }
+      .meta { margin-right: 6px; }
+      .author { color: ${accent}; text-shadow: 0 0 10px ${acRgba(0.45)}; }
+      .badge { background: ${acRgba(0.22)}; color: ${accent}; border: 1px solid ${acRgba(0.55)}; }
+      .text { color: #f1f5f9; }`;
+  } else if (style === 1) {
+    // 1: Nombre Flotante (Streamer Top)
+    css += `
+      #list { gap: 0.75em; }
+      .msg { padding-top: 0.72em; }
+      .avatar { display: none; }
+      .meta {
+        position: absolute; top: 0; left: 0.6em; z-index: 2;
+        background: linear-gradient(135deg, ${accent}, ${acRgba(0.82)});
+        padding: 0.14em 0.65em; border-radius: 999px;
+        box-shadow: 0 3px 10px ${acRgba(0.45)};
+      }
+      .author { color: #090d16; font-size: 0.76em; font-weight: 900; }
+      .badge { background: rgba(0,0,0,.25); color: #fff; font-size: 0.54em; padding: 0.1em 0.35em; }
+      .body {
+        background: rgba(13,16,26,${opHi});
+        border: 1px solid rgba(255,255,255,.12);
+        border-radius: 4px 16px 16px 16px;
+        padding: 0.92em 0.85em 0.55em 0.85em;
+        box-shadow: 0 6px 16px rgba(0,0,0,.36);
+      }
+      .text { display: block; color: #fff; }`;
+  } else if (style === 2) {
+    // 2: Cristal Frosted (Glassmorphism)
+    css += `
+      .msg {
+        background: linear-gradient(135deg, rgba(255,255,255,${(op * 0.22).toFixed(2)}), rgba(255,255,255,${(op * 0.10).toFixed(2)}));
+        border: 1px solid rgba(255,255,255,${Math.min(0.42, op * 0.48 + 0.10).toFixed(2)});
+        border-radius: 16px; padding: 9px 14px;
+        box-shadow: 0 8px 22px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.32);
+        text-shadow: 0 1px 3px rgba(0,0,0,.85);
+      }
+      .meta { margin-right: 6px; }
+      .author { color: ${accent}; }
+      .badge { background: ${accent}; color: #0b1120; border-radius: 999px; }`;
+  } else if (style === 3) {
+    // 3: Minimal Flotante (Sin cajas)
+    css += `
+      #list { gap: 6px; }
+      .msg {
+        background: transparent; padding: 2px 4px;
+        text-shadow: 0 2px 6px rgba(0,0,0,.95), 0 1px 2px rgba(0,0,0,1);
+      }
+      .avatar { width: 22px; height: 22px; font-size: 0.58em; }
+      .meta { margin-right: 6px; }
+      .author { color: ${accent}; }
+      .badge { background: ${accent}; color: #050814; border-radius: 4px; }
+      .text { color: #ffffff; font-weight: 600; }`;
+  } else if (style === 4) {
+    // 4: Esports HUD (Cyber Clean)
+    css += `
+      .msg {
+        background: linear-gradient(90deg, rgba(14,18,30,${opHi}), rgba(10,13,22,${op.toFixed(2)}));
+        border: 1px solid ${acRgba(0.45)};
+        border-left: 4px solid ${accent};
+        clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%);
+        padding: 8px 14px;
+        box-shadow: 0 6px 16px rgba(0,0,0,.42);
+      }
+      .avatar { border-radius: 6px; }
+      .meta { display: flex; margin-bottom: 2px; }
+      .author { color: ${accent}; text-transform: uppercase; font-size: 0.80em; letter-spacing: 0.06em; }
+      .badge { background: ${accent}; color: #050814; border-radius: 2px; }
+      .text { display: block; color: #f8fafc; }`;
+  } else if (style === 5) {
+    // 5: Kawaii / VTuber Soft
+    css += `
+      .msg {
+        background: rgba(255,248,253,${opHi});
+        color: #3b234a;
+        border: 2px solid ${acRgba(0.65)};
+        border-radius: 20px; padding: 9px 14px;
+        box-shadow: 0 6px 16px rgba(59,35,74,.20), inset 0 2px 0 rgba(255,255,255,.9);
+      }
+      .avatar { border: 2px solid #fff; }
+      .meta { margin-right: 6px; }
+      .author { color: #be185d; }
+      .badge { background: ${accent}; color: #fff; border-radius: 999px; }
+      .text { color: #3b234a; font-weight: 600; }`;
+  } else if (style === 6) {
+    // 6: YouTube / Twitch Limpio
+    css += `
+      #list {
+        background: rgba(15,17,24,${op.toFixed(2)});
+        border: 1px solid rgba(255,255,255,.08);
+        border-radius: 14px; padding: 10px 12px; gap: 6px;
+      }
+      .msg { padding: 5px 6px; border-radius: 8px; background: rgba(255,255,255,.03); }
+      .avatar { width: 24px; height: 24px; font-size: 0.60em; }
+      .meta { margin-right: 6px; }
+      .author { color: ${accent}; }
+      .badge { background: ${acRgba(0.25)}; color: ${accent}; }
+      .text { color: #e2e8f0; }`;
+  } else if (style === 7) {
+    // 7: Degradado Neón (RGB Glow)
+    css += `
+      .msg {
+        background: linear-gradient(rgba(13,14,26,${opHi}), rgba(13,14,26,${opHi})) padding-box,
+                    linear-gradient(135deg, ${accent}, #A855F7, #EC4899) border-box;
+        border: 2px solid transparent;
+        border-radius: 14px; padding: 9px 13px;
+        box-shadow: 0 6px 20px ${acRgba(0.28)};
+      }
+      .meta { margin-right: 6px; }
+      .author { color: ${accent}; }
+      .badge { background: linear-gradient(135deg, ${accent}, #EC4899); color: #fff; border-radius: 999px; }
+      .text { color: #fff; }`;
+  } else if (style === 8) {
+    // 8: Podcast / Estudio Pro
+    css += `
+      .msg {
+        background: rgba(15,23,42,${opHi});
+        border-left: 3px solid ${accent};
+        border-radius: 6px; padding: 9px 13px;
+        box-shadow: 0 6px 18px rgba(0,0,0,.35);
+      }
+      .avatar { display: none; }
+      .meta { display: flex; margin-bottom: 3px; }
+      .author { color: ${accent}; font-size: 0.80em; text-transform: uppercase; letter-spacing: 0.05em; }
+      .badge { background: rgba(255,255,255,.12); color: #e2e8f0; border-radius: 3px; }
+      .text { display: block; color: #f8fafc; font-weight: 400; }`;
+  } else {
+    // 9: Burbujas Chat (Estilo App)
+    css += `
+      .msg { display: flex; flex-direction: column; align-items: flex-start; }
+      .row { align-items: flex-end; }
+      .body {
+        background: linear-gradient(135deg, rgba(24,30,48,${opHi}), rgba(17,22,36,${op.toFixed(2)}));
+        border: 1px solid rgba(255,255,255,.12);
+        border-radius: 18px 18px 18px 4px;
+        padding: 8px 14px;
+        box-shadow: 0 5px 14px rgba(0,0,0,.30);
+      }
+      .meta { display: flex; margin-bottom: 2px; }
+      .author { color: ${accent}; font-size: 0.78em; }
+      .badge { background: ${acRgba(0.25)}; color: ${accent}; border-radius: 999px; }
+      .text { display: block; color: #f8fafc; }`;
+  }
+
+  if (op <= 0.001) {
+    css += `
+      #list, .msg, .body {
+        background: transparent !important;
+        border: none !important;
+        box-shadow: none !important;
+      }
+      .msg { text-shadow: 0 2px 5px rgba(0,0,0,.95), 0 1px 2px #000 !important; }
+      .text { color: #ffffff !important; }`;
+  }
+
+  st.textContent = css;
+  document.head.appendChild(st);
+
+  const sample = [
+    ['MOD', 'AlexGG', '#38BDF8', '¡Bienvenidos al directo! 🔥'],
+    ['VIP', 'LunaPlay', '#A855F7', 'Se ve súper fluido a 60 FPS'],
+    ['', 'Carlos_99', '#22C55E', 'Pega tu link de YouTube, Twitch o Kick en Propiedades'],
+    ['SUB', 'SofiStream', '#EC4899', '¡Me encanta este diseño de chat! ✨']
+  ];
+  const list = document.getElementById('list');
+  let idx = 0;
+  function pushNext() {
+    const [b, a, col, t] = sample[idx % sample.length];
+    idx++;
+    const div = document.createElement('div');
+    div.className = 'msg';
+    const ini = a.slice(0, 2).toUpperCase();
+    div.innerHTML =
+      `<div class="row">` +
+        `<div class="avatar" style="background:${col}">${ini}</div>` +
+        `<div class="body">` +
+          `<span class="meta">${b ? `<span class="badge">${b}</span>` : ''}<span class="author">${a}</span></span>` +
+          `<span class="text">${t}</span>` +
+        `</div>` +
+      `</div>`;
+    list.appendChild(div);
+    requestAnimationFrame(() => {
+      const topBound = list.getBoundingClientRect().top;
+      while (list.children.length > 5 ||
+             (list.children.length > 1 && list.firstElementChild.getBoundingClientRect().top < topBound - 1)) {
+        list.removeChild(list.firstChild);
+      }
+    });
+  }
+  for (let i = 0; i < 4; i++) pushNext();
+  setInterval(pushNext, 3400);
+})();
+</script>
+</body>
+</html>

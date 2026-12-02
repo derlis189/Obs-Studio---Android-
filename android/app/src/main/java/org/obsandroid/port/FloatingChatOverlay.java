@@ -186,8 +186,8 @@ public final class FloatingChatOverlay {
         layout.addView(fontLabel);
 
         SeekBar fontBar = new SeekBar(act);
-        fontBar.setMax(16); // 8..24 px
-        fontBar.setProgress(Math.max(0, Math.min(16, savedFontPx - 8)));
+        fontBar.setMax(40); // 8..48 px
+        fontBar.setProgress(Math.max(0, Math.min(40, savedFontPx - 8)));
         fontBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
                 fontLabel.setText("Tamaño del texto: " + (p + 8) + " px");
@@ -247,7 +247,7 @@ public final class FloatingChatOverlay {
     public static void show(Context ctx, String url, int alphaPct, int sizePreset, int fontPx, boolean secure) {
         if (ctx == null || url == null || url.isEmpty()) return;
         sAppCtx = ctx.getApplicationContext();
-        sCurrentFontPx = Math.max(8, Math.min(24, fontPx));
+        sCurrentFontPx = Math.max(8, Math.min(48, fontPx));
         sMain.post(() -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(sAppCtx)) {
                 Toast.makeText(sAppCtx, "Falta permiso de ventana flotante", Toast.LENGTH_SHORT).show();
@@ -287,14 +287,14 @@ public final class FloatingChatOverlay {
             sParams.alpha = 1.0f;
 
             final int bgAlphaByte = Math.round(Math.max(0, Math.min(100, alphaPct)) * 2.55f);
-            final int borderAlphaByte = Math.min(220, Math.max(40, bgAlphaByte));
+            final int borderAlphaByte = bgAlphaByte == 0 ? 0 : Math.min(220, bgAlphaByte);
 
             sRoot = new LinearLayout(sAppCtx);
             sRoot.setOrientation(LinearLayout.VERTICAL);
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(Color.argb(bgAlphaByte, 15, 23, 42));
             bg.setCornerRadius(10 * d);
-            bg.setStroke(Math.round(1 * d), Color.argb(borderAlphaByte, 56, 189, 248));
+            bg.setStroke(bgAlphaByte == 0 ? 0 : Math.round(1 * d), Color.argb(borderAlphaByte, 56, 189, 248));
             sRoot.setBackground(bg);
 
             // Compact draggable header bar
@@ -339,10 +339,9 @@ public final class FloatingChatOverlay {
             ws.setDomStorageEnabled(true);
             ws.setMediaPlaybackRequiresUserGesture(true);
             ws.setCacheMode(WebSettings.LOAD_DEFAULT);
-            ws.setUseWideViewPort(true);
-            ws.setLoadWithOverviewMode(true);
-            ws.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING);
-            ws.setTextZoom(Math.max(60, Math.min(180, Math.round(sCurrentFontPx * 7.5f))));
+            ws.setUseWideViewPort(false);
+            ws.setLoadWithOverviewMode(false);
+            ws.setTextZoom(100);
             try {
                 CookieManager.getInstance().setAcceptThirdPartyCookies(sWebView, true);
             } catch (Throwable ignored) {}
@@ -371,14 +370,13 @@ public final class FloatingChatOverlay {
     }
 
     private static void adjustFontSize(int delta) {
-        sCurrentFontPx = Math.max(8, Math.min(24, sCurrentFontPx + delta));
+        sCurrentFontPx = Math.max(8, Math.min(48, sCurrentFontPx + delta));
         if (sAppCtx != null) {
             sAppCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putInt(KEY_FONT_PX, sCurrentFontPx).apply();
         }
         if (sWebView != null) {
             try {
-                sWebView.getSettings().setTextZoom(Math.max(60, Math.min(180, Math.round(sCurrentFontPx * 7.5f))));
                 applyChatCss(sWebView, sCurrentFontPx);
             } catch (Throwable ignored) {}
         }
@@ -386,18 +384,29 @@ public final class FloatingChatOverlay {
 
     private static void applyChatCss(WebView view, int fontPx) {
         if (view == null) return;
+        int avPx = Math.max(18, Math.round(fontPx * 1.45f));
+        int emPx = Math.max(16, Math.round(fontPx * 1.35f));
+        int bdPx = Math.max(12, Math.round(fontPx * 0.95f));
         String js = "(function(){"
             + "var st=document.getElementById('obs-float-chat-css')||document.createElement('style');"
             + "st.id='obs-float-chat-css';"
             + "st.textContent='"
-            + "html,body,yt-live-chat-app,yt-live-chat-renderer,#chat,#items,#item-scroller,#contents,"
+            + "html,body,yt-live-chat-app,yt-live-chat-renderer,yt-live-chat-item-list-renderer,#chat,#items,#item-scroller,#contents,"
             + ".chat-room,.chat-scrollable-area__message-container,[class*=chat],[class*=Chat]"
             + "{background:transparent !important;background-color:transparent !important;"
-            + "max-width:100vw !important;overflow-x:hidden !important;box-sizing:border-box !important;}"
-            + "body,p,span,div,yt-live-chat-text-message-renderer,#message,#author-name,.chat-line__message"
-            + "{font-size:" + fontPx + "px !important;line-height:1.28 !important;"
+            + "max-width:100% !important;overflow-x:hidden !important;box-sizing:border-box !important;}"
+            + "p,span,a,yt-formatted-string,yt-live-chat-text-message-renderer,#content,#message,#author-name,.chat-line__message,.text-fragment,.chat-entry,.message-row,.chat-message"
+            + "{font-size:" + fontPx + "px !important;line-height:1.32 !important;"
+            + "max-width:100% !important;box-sizing:border-box !important;white-space:normal !important;"
             + "word-break:break-word !important;overflow-wrap:anywhere !important;"
             + "text-shadow:0 1px 3px rgba(0,0,0,0.95) !important;}"
+            + "yt-live-chat-text-message-renderer #author-photo,yt-live-chat-text-message-renderer #author-photo img,"
+            + "yt-img-shadow#author-photo,yt-img-shadow#author-photo img,.chat-entry-avatar,.avatar"
+            + "{width:" + avPx + "px !important;height:" + avPx + "px !important;min-width:" + avPx + "px !important;border-radius:50% !important;object-fit:cover !important;}"
+            + "#message img.emoji,img.emoji,.chat-line__message--emote,.chat-image,img[class*=emote],img[class*=emoji],.emote"
+            + "{width:auto !important;height:" + emPx + "px !important;max-height:" + emPx + "px !important;vertical-align:middle !important;}"
+            + "yt-live-chat-author-badge-renderer,yt-live-chat-author-badge-renderer img,yt-live-chat-author-badge-renderer yt-icon,.chat-badge,img.chat-badge"
+            + "{width:" + bdPx + "px !important;height:" + bdPx + "px !important;vertical-align:middle !important;}"
             + "yt-live-chat-header-renderer,yt-live-chat-message-input-renderer,#ticker"
             + "{display:none !important;}';"
             + "(document.head||document.documentElement).appendChild(st);"

@@ -327,6 +327,327 @@ void browser_hide(void *data)
     (*holder)->showing = false;
     call_java_id_bool(g_mid_set_visible, (*holder)->id, false);
 }
+
+// ---------- Chat en Vivo (Diseños) OBS Source ----------
+std::string build_chat_theme_css(int style, int font_px, int opacity_pct, const std::string &accent_hex, bool hide_chrome)
+{
+    const double op = std::max(0, std::min(100, opacity_pct)) / 100.0;
+    const std::string hex = (accent_hex.size() == 6) ? accent_hex : "38BDF8";
+    const std::string ac = std::string("#") + hex;
+    unsigned int ar = 56, ag = 189, ab = 248;
+    std::sscanf(hex.c_str(), "%02x%02x%02x", &ar, &ag, &ab);
+    auto acRgba = [&](double a) {
+        char buf[48];
+        std::snprintf(buf, sizeof(buf), "rgba(%u,%u,%u,%.2f)", ar, ag, ab, a);
+        return std::string(buf);
+    };
+    char opBuf[16], opGlass1[16], opGlass2[16], opHi[16];
+    const double opHiVal = (op <= 0.001) ? 0.0 : std::min(0.95, op + 0.14);
+    std::snprintf(opBuf, sizeof(opBuf), "%.2f", op);
+    std::snprintf(opGlass1, sizeof(opGlass1), "%.2f", op * 0.22);
+    std::snprintf(opGlass2, sizeof(opGlass2), "%.2f", op * 0.10);
+    std::snprintf(opHi, sizeof(opHi), "%.2f", opHiVal);
+    const int clampedFont = std::max(12, std::min(72, font_px));
+    const std::string fpx = std::to_string(clampedFont);
+    const std::string avPx = std::to_string(std::max(20, static_cast<int>(clampedFont * 1.45)));
+    const std::string emPx = std::to_string(std::max(18, static_cast<int>(clampedFont * 1.35)));
+    const std::string bdPx = std::to_string(std::max(14, static_cast<int>(clampedFont * 0.95)));
+
+    std::string css =
+        ":root,html,body,yt-live-chat-app,yt-live-chat-renderer{"
+        "--yt-live-chat-background-color:transparent!important;"
+        "--yt-live-chat-action-panel-background-color:transparent!important;"
+        "--yt-live-chat-header-background-color:transparent!important;"
+        "--yt-live-chat-primary-text-color:#f8fafc!important;"
+        "--yt-live-chat-secondary-text-color:#cbd5e1!important;"
+        "--yt-live-chat-tertiary-text-color:#94a3b8!important;}"
+        "html,body,yt-live-chat-app,yt-live-chat-renderer,yt-live-chat-item-list-renderer,#chat,#items,#item-scroller,#contents,"
+        ".chat-room,.chat-list--default,.chat-scrollable-area__message-container,#chatroom,.chatroom-container,"
+        "[class*='chat-scrollable'],[class*='chatroom']"
+        "{background:transparent!important;background-color:transparent!important;"
+        "max-width:100%!important;overflow-x:hidden!important;box-sizing:border-box!important;}"
+        "yt-live-chat-item-list-renderer #items{padding:8px!important;}"
+        "yt-live-chat-text-message-renderer{display:flex!important;align-items:flex-start!important;gap:0.45em!important;}"
+        "yt-live-chat-text-message-renderer #author-photo,yt-live-chat-text-message-renderer #author-photo img,"
+        "yt-img-shadow#author-photo,yt-img-shadow#author-photo img,.chat-entry-avatar,.avatar"
+        "{width:" + avPx + "px!important;height:" + avPx + "px!important;min-width:" + avPx + "px!important;"
+        "border-radius:50%!important;margin:0.1em 0.35em 0 0!important;flex:0 0 auto!important;object-fit:cover!important;}"
+        "#message img.emoji,img.emoji,.chat-line__message--emote,.chat-image,img[class*='emote'],img[class*='emoji'],.emote"
+        "{width:auto!important;height:" + emPx + "px!important;max-height:" + emPx + "px!important;vertical-align:middle!important;}"
+        "yt-live-chat-author-badge-renderer,yt-live-chat-author-badge-renderer img,yt-live-chat-author-badge-renderer yt-icon,"
+        ".chat-badge,img.chat-badge"
+        "{width:" + bdPx + "px!important;height:" + bdPx + "px!important;vertical-align:middle!important;}"
+        "yt-live-chat-text-message-renderer #content{flex:1 1 auto!important;min-width:0!important;}"
+        "yt-live-chat-author-chip{margin-right:6px!important;}"
+        "yt-live-chat-text-message-renderer,yt-live-chat-text-message-renderer #content,"
+        "#message,#author-name,yt-formatted-string,.chat-line__message,.text-fragment,.chat-entry,.message-row,.chat-message"
+        "{font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif!important;"
+        "font-size:" + fpx + "px!important;line-height:1.38!important;"
+        "max-width:100%!important;box-sizing:border-box!important;white-space:normal!important;"
+        "word-break:break-word!important;overflow-wrap:anywhere!important;}";
+
+    if (hide_chrome) {
+        css += "yt-live-chat-header-renderer,yt-live-chat-message-input-renderer,yt-live-chat-ticker-renderer,"
+               "yt-live-chat-banner-manager,yt-live-chat-viewer-engagement-message-renderer,"
+               "#timestamp,#menu,#ticker,#action-panel,#input-panel,#show-more,"
+               ".stream-chat-header,.chat-input,.channel-leaderboard,.community-highlight-header,"
+               ".chat-line__timestamp,[data-a-target='chat-welcome-message'],"
+               "#chatroom-header,#chatroom-footer,.chatroom-banner,[data-testid='chat-input']"
+               "{display:none!important;}";
+    }
+
+    const std::string msgSel = "yt-live-chat-text-message-renderer,.chat-line__message,.chat-entry,.message-row,.chat-message";
+    const std::string authSel = "#author-name,.chat-author__display-name,.chat-entry-username,.username,.author";
+    const std::string txtSel = "#message,.text-fragment,.chat-entry-content,.message";
+
+    if (style == 0) {
+        // 0: Aurora Neon (Gaming Pro)
+        css += msgSel + "{background:linear-gradient(135deg,rgba(12,17,32," + std::string(opHi) + "),rgba(18,24,44," + std::string(opBuf) + "))!important;"
+               "border:1px solid " + acRgba(0.35) + "!important;border-left:4px solid " + ac + "!important;"
+               "border-radius:12px!important;margin:7px 6px!important;padding:9px 13px!important;"
+               "box-shadow:0 6px 18px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.10)!important;color:#f1f5f9!important;}"
+               + authSel + "{color:" + ac + "!important;font-weight:800!important;text-shadow:0 0 10px " + acRgba(0.45) + "!important;}"
+               + txtSel + "{color:#f1f5f9!important;}";
+    } else if (style == 1) {
+        // 1: Nombre Flotante (Streamer Top)
+        css += msgSel + "{background:rgba(13,16,26," + std::string(opHi) + ")!important;"
+               "border:1px solid rgba(255,255,255,.12)!important;border-radius:4px 16px 16px 16px!important;"
+               "margin:10px 6px!important;padding:10px 14px!important;box-shadow:0 6px 16px rgba(0,0,0,.36)!important;color:#fff!important;}"
+               + authSel + "{display:inline-block!important;background:linear-gradient(135deg," + ac + "," + acRgba(0.82) + ")!important;"
+               "color:#090d16!important;padding:2px 10px!important;border-radius:999px!important;font-weight:900!important;"
+               "margin-right:8px!important;box-shadow:0 3px 10px " + acRgba(0.45) + "!important;}"
+               + txtSel + "{color:#fff!important;}";
+    } else if (style == 2) {
+        // 2: Cristal Frosted (Glassmorphism)
+        css += msgSel + "{background:linear-gradient(135deg,rgba(255,255,255," + std::string(opGlass1) + "),rgba(255,255,255," + std::string(opGlass2) + "))!important;"
+               "border:1px solid rgba(255,255,255,.35)!important;border-radius:16px!important;"
+               "margin:7px 6px!important;padding:9px 14px!important;color:#fff!important;"
+               "box-shadow:0 8px 22px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.32)!important;"
+               "text-shadow:0 1px 3px rgba(0,0,0,.85)!important;}"
+               + authSel + "{color:" + ac + "!important;font-weight:800!important;}"
+               + txtSel + "{color:#fff!important;}";
+    } else if (style == 3) {
+        // 3: Minimal Flotante (Sin cajas)
+        css += msgSel + "{background:transparent!important;margin:3px 4px!important;padding:2px 4px!important;"
+               "color:#fff!important;text-shadow:0 2px 6px rgba(0,0,0,.95),0 1px 2px #000!important;}"
+               + authSel + "{color:" + ac + "!important;font-weight:800!important;}"
+               + txtSel + "{color:#fff!important;font-weight:600!important;}";
+    } else if (style == 4) {
+        // 4: Esports HUD (Cyber Clean)
+        css += msgSel + "{background:linear-gradient(90deg,rgba(14,18,30," + std::string(opHi) + "),rgba(10,13,22," + std::string(opBuf) + "))!important;"
+               "border:1px solid " + acRgba(0.45) + "!important;border-left:4px solid " + ac + "!important;"
+               "clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,0 100%)!important;"
+               "margin:7px 6px!important;padding:8px 14px!important;box-shadow:0 6px 16px rgba(0,0,0,.42)!important;color:#f8fafc!important;}"
+               + authSel + "{color:" + ac + "!important;text-transform:uppercase!important;letter-spacing:.05em!important;font-weight:800!important;}"
+               + txtSel + "{color:#f8fafc!important;}";
+    } else if (style == 5) {
+        // 5: Kawaii / VTuber Soft
+        css += msgSel + "{background:rgba(255,248,253," + std::string(opHi) + ")!important;"
+               "color:#3b234a!important;border:2px solid " + acRgba(0.65) + "!important;border-radius:20px!important;"
+               "margin:7px 6px!important;padding:9px 14px!important;"
+               "box-shadow:0 6px 16px rgba(59,35,74,.20),inset 0 2px 0 rgba(255,255,255,.9)!important;}"
+               + authSel + "{color:#be185d!important;font-weight:800!important;}"
+               + txtSel + "{color:#3b234a!important;font-weight:600!important;}";
+    } else if (style == 6) {
+        // 6: YouTube / Twitch Limpio
+        css += "body{background:rgba(15,17,24," + std::string(opBuf) + ")!important;border-radius:14px!important;}"
+               + msgSel + "{background:rgba(255,255,255,.03)!important;border-radius:8px!important;"
+               "margin:4px 8px!important;padding:6px 8px!important;color:#e2e8f0!important;}"
+               + authSel + "{color:" + ac + "!important;font-weight:800!important;}"
+               + txtSel + "{color:#e2e8f0!important;}";
+    } else if (style == 7) {
+        // 7: Degradado Neón (RGB Glow)
+        css += msgSel + "{background:linear-gradient(rgba(13,14,26," + std::string(opHi) + "),rgba(13,14,26," + std::string(opHi) + ")) padding-box,"
+               "linear-gradient(135deg," + ac + ",#A855F7,#EC4899) border-box!important;"
+               "border:2px solid transparent!important;border-radius:14px!important;"
+               "margin:7px 6px!important;padding:9px 13px!important;box-shadow:0 6px 20px " + acRgba(0.28) + "!important;color:#fff!important;}"
+               + authSel + "{color:" + ac + "!important;font-weight:800!important;}"
+               + txtSel + "{color:#fff!important;}";
+    } else if (style == 8) {
+        // 8: Podcast / Estudio Pro
+        css += msgSel + "{background:rgba(15,23,42," + std::string(opHi) + ")!important;"
+               "border-left:3px solid " + ac + "!important;border-radius:6px!important;"
+               "margin:7px 6px!important;padding:9px 13px!important;box-shadow:0 6px 18px rgba(0,0,0,.35)!important;color:#f8fafc!important;}"
+               + authSel + "{color:" + ac + "!important;text-transform:uppercase!important;letter-spacing:.05em!important;font-weight:800!important;}"
+               + txtSel + "{color:#f8fafc!important;}";
+    } else {
+        // 9: Burbujas Chat (Estilo App)
+        css += msgSel + "{background:linear-gradient(135deg,rgba(24,30,48," + std::string(opHi) + "),rgba(17,22,36," + std::string(opBuf) + "))!important;"
+               "border:1px solid rgba(255,255,255,.12)!important;border-radius:18px 18px 18px 4px!important;"
+               "margin:7px 6px!important;padding:8px 14px!important;box-shadow:0 5px 14px rgba(0,0,0,.30)!important;color:#f8fafc!important;}"
+               + authSel + "{color:" + ac + "!important;font-weight:800!important;}"
+               + txtSel + "{color:#f8fafc!important;}";
+    }
+    if (op <= 0.001) {
+        // At 0% background opacity, strip every card box, border and shadow so only crisp text remains
+        css += "body," + msgSel + "{background:transparent!important;background-color:transparent!important;"
+               "border:none!important;box-shadow:none!important;"
+               "text-shadow:0 2px 5px rgba(0,0,0,.95),0 1px 2px #000!important;}"
+               + txtSel + "{color:#fff!important;}";
+    }
+    return css;
+}
+
+std::string trim_copy(const char *s)
+{
+    if (!s) return "";
+    std::string out(s);
+    const auto first = out.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return "";
+    const auto last = out.find_last_not_of(" \t\r\n");
+    return out.substr(first, last - first + 1);
+}
+
+std::string normalize_chat_url(std::string url)
+{
+    if (url.find("://") == std::string::npos) {
+        url = std::string("https://") + url;
+    }
+    // Auto-convert standard YouTube watch/live links to clean popout live chat
+    if (url.find("youtube.com/watch") != std::string::npos || url.find("youtu.be/") != std::string::npos ||
+        url.find("youtube.com/live/") != std::string::npos) {
+        std::string vid;
+        auto pos = url.find("v=");
+        if (pos != std::string::npos) {
+            vid = url.substr(pos + 2);
+        } else if ((pos = url.find("youtu.be/")) != std::string::npos) {
+            vid = url.substr(pos + 9);
+        } else if ((pos = url.find("youtube.com/live/")) != std::string::npos) {
+            vid = url.substr(pos + 17);
+        }
+        auto amp = vid.find_first_of("&?#/");
+        if (amp != std::string::npos) vid = vid.substr(0, amp);
+        if (!vid.empty()) {
+            return "https://www.youtube.com/live_chat?is_popout=1&v=" + vid;
+        }
+    }
+    // Auto-convert standard Twitch channel link (https://www.twitch.tv/channel) to popout chat
+    auto twPos = url.find("twitch.tv/");
+    if (twPos != std::string::npos && url.find("/popout/") == std::string::npos && url.find("/embed/") == std::string::npos) {
+        std::string rest = url.substr(twPos + 10);
+        auto end = rest.find_first_of("/?#");
+        std::string ch = (end == std::string::npos) ? rest : rest.substr(0, end);
+        if (!ch.empty() && ch != "videos" && ch != "directory" && ch != "moderator") {
+            return "https://www.twitch.tv/popout/" + ch + "/chat?popout=";
+        }
+    }
+    // Auto-convert standard Kick channel link (https://kick.com/channel) to popout chat
+    auto kkPos = url.find("kick.com/");
+    if (kkPos != std::string::npos && url.find("/popout/") == std::string::npos) {
+        std::string rest = url.substr(kkPos + 9);
+        auto end = rest.find_first_of("/?#");
+        std::string ch = (end == std::string::npos) ? rest : rest.substr(0, end);
+        if (!ch.empty() && ch != "categories" && ch != "browse") {
+            return "https://kick.com/popout/" + ch + "/chat";
+        }
+    }
+    return url;
+}
+
+void apply_chat_settings(BrowserSourceInstance *inst, obs_data_t *settings)
+{
+    std::string rawUrl = trim_copy(obs_data_get_string(settings, "url"));
+    int style = static_cast<int>(obs_data_get_int(settings, "chat_style"));
+    int fontPx = static_cast<int>(obs_data_get_int(settings, "font_size"));
+    int bgOp = static_cast<int>(obs_data_get_int(settings, "bg_opacity"));
+    bool applyCss = obs_data_get_bool(settings, "apply_css");
+    bool hideChrome = obs_data_get_bool(settings, "hide_chrome");
+    const char *ac = obs_data_get_string(settings, "accent_color");
+    std::string accent = (ac && *ac) ? ac : "38BDF8";
+    if (fontPx < 12) fontPx = 18;
+    if (fontPx > 72) fontPx = 72;
+    if (bgOp < 0) bgOp = 0;
+    if (bgOp > 100) bgOp = 100;
+
+    inst->width = static_cast<int>(obs_data_get_int(settings, "width"));
+    inst->height = static_cast<int>(obs_data_get_int(settings, "height"));
+    if (inst->width < 120) inst->width = 460;
+    if (inst->height < 120) inst->height = 720;
+    inst->fps = 20;
+    inst->transparent = true;
+    inst->capture_audio = false;
+    inst->shutdown_when_hidden = false;
+
+    if (rawUrl.empty()) {
+        inst->is_local_file = false;
+        inst->url = "file:///android_asset/chat/preview.html?style=" + std::to_string(style)
+            + "&font=" + std::to_string(fontPx)
+            + "&opacity=" + std::to_string(bgOp)
+            + "&accent=" + accent;
+        inst->css.clear();
+    } else {
+        inst->is_local_file = false;
+        inst->url = normalize_chat_url(rawUrl);
+        inst->css = applyCss ? build_chat_theme_css(style, fontPx, bgOp, accent, hideChrome) : "";
+    }
+}
+
+void chat_get_defaults(obs_data_t *settings)
+{
+    obs_data_set_default_string(settings, "url", "");
+    obs_data_set_default_int(settings, "chat_style", 0);
+    obs_data_set_default_int(settings, "font_size", 18);
+    obs_data_set_default_int(settings, "bg_opacity", 70);
+    obs_data_set_default_bool(settings, "apply_css", true);
+    obs_data_set_default_bool(settings, "hide_chrome", true);
+    obs_data_set_default_string(settings, "accent_color", "38BDF8");
+    obs_data_set_default_int(settings, "width", 460);
+    obs_data_set_default_int(settings, "height", 720);
+}
+
+obs_properties_t *chat_get_properties(void *)
+{
+    obs_properties_t *p = obs_properties_create();
+    obs_properties_add_text(p, "url", "URL del chat (vacío = vista previa de diseño)", OBS_TEXT_DEFAULT);
+    obs_property_t *st = obs_properties_add_list(p, "chat_style", "Diseño del chat",
+                                                 OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(st, "Aurora Neon (Gaming Pro)", 0);
+    obs_property_list_add_int(st, "Nombre Flotante (Streamer Top)", 1);
+    obs_property_list_add_int(st, "Cristal Frosted (Glassmorphism)", 2);
+    obs_property_list_add_int(st, "Minimal Flotante (Sin cajas)", 3);
+    obs_property_list_add_int(st, "Esports HUD (Cyber Clean)", 4);
+    obs_property_list_add_int(st, "Kawaii / VTuber Soft", 5);
+    obs_property_list_add_int(st, "YouTube / Twitch Limpio", 6);
+    obs_property_list_add_int(st, "Degradado Neón (RGB Glow)", 7);
+    obs_property_list_add_int(st, "Podcast / Estudio Pro", 8);
+    obs_property_list_add_int(st, "Burbujas Chat (Estilo App)", 9);
+
+    obs_properties_add_bool(p, "apply_css", "Aplicar diseño CSS sobre la URL (desactiva si tu widget ya tiene estilo)");
+    obs_properties_add_bool(p, "hide_chrome", "Ocultar barra superior y caja de escribir (YouTube/Twitch/Kick)");
+    obs_properties_add_int_slider(p, "font_size", "Tamaño del texto (px)", 12, 72, 1);
+    obs_properties_add_int_slider(p, "bg_opacity", "Opacidad del fondo (%)", 0, 100, 5);
+
+    obs_property_t *ac = obs_properties_add_list(p, "accent_color", "Color de acento",
+                                                 OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(ac, "Cian Neón", "38BDF8");
+    obs_property_list_add_string(ac, "Morado Twitch", "A855F7");
+    obs_property_list_add_string(ac, "Rojo YouTube", "F43F5E");
+    obs_property_list_add_string(ac, "Verde Kick", "22C55E");
+    obs_property_list_add_string(ac, "Dorado", "F59E0B");
+    obs_property_list_add_string(ac, "Rosa Neón", "EC4899");
+    obs_property_list_add_string(ac, "Blanco", "FFFFFF");
+
+    obs_properties_add_int(p, "width", "Ancho", 160, 1920, 10);
+    obs_properties_add_int(p, "height", "Alto", 160, 1920, 10);
+    obs_properties_add_button(p, "interact", "Interactuar / Iniciar sesión en el chat", on_interact_clicked);
+    obs_properties_add_button(p, "refreshnocache", "Recargar chat", on_refresh_clicked);
+    return p;
+}
+
+void *chat_create(obs_data_t *settings, obs_source_t *source)
+{
+    auto inst = std::make_shared<BrowserSourceInstance>();
+    inst->id = ++g_browser_id_seq;
+    inst->source = source;
+    inst->showing = obs_source_showing(source);
+    apply_chat_settings(inst.get(), settings);
+    {
+        std::lock_guard<std::mutex> lock(g_browser_mutex);
+        g_instances[inst->id] = inst;
+    }
+    push_config_to_java(inst.get());
+    return new std::shared_ptr<BrowserSourceInstance>(std::move(inst));
+}
 } // namespace
 
 void android_browser_register()
@@ -413,6 +734,23 @@ void android_browser_register()
     };
     info.icon_type = OBS_ICON_TYPE_BROWSER;
     obs_register_source(&info);
+
+    obs_source_info chat_info = info;
+    chat_info.id = "android_chat_source";
+    chat_info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB | OBS_SOURCE_DO_NOT_DUPLICATE;
+    chat_info.get_name = [](void *) { return "Chat en Vivo (Diseños)"; };
+    chat_info.create = chat_create;
+    chat_info.update = [](void *data, obs_data_t *settings) {
+        auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
+        if (holder && *holder) {
+            apply_chat_settings(holder->get(), settings);
+            push_config_to_java(holder->get());
+        }
+    };
+    chat_info.get_defaults = chat_get_defaults;
+    chat_info.get_properties = chat_get_properties;
+    obs_register_source(&chat_info);
+
     g_browser_registered = true;
 }
 

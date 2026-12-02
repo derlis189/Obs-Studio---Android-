@@ -306,9 +306,9 @@ public final class BrowserSourceManager {
                     }
                 }, captureHandlerFor(id));
                 DisplayManager manager = (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
-                int displayDpi = (id < 0)
-                    ? DisplayMetrics.DENSITY_DEFAULT
-                    : activity.getResources().getDisplayMetrics().densityDpi;
+                // Always use 160 dpi (1.0x scale) so source width/height match CSS pixels 1:1 like desktop OBS,
+                // avoiding 3x zoom / clipped text on high-DPI phones (e.g. 460px becoming 153 CSS px).
+                int displayDpi = DisplayMetrics.DENSITY_DEFAULT;
                 virtualDisplay = manager.createVirtualDisplay("OBS Browser " + id, surfW, surfH,
                     displayDpi, displayReader.getSurface(),
                     DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY |
@@ -371,7 +371,8 @@ public final class BrowserSourceManager {
             String js = "(function(){"
                 + "var id='obs-android-custom-css';"
                 + "var el=document.getElementById(id);"
-                + "if(!el){el=document.createElement('style');el.id=id;(document.head||document.documentElement).appendChild(el);}"
+                + "if(!el){el=document.createElement('style');el.id=id;}"
+                + "(document.head||document.documentElement).appendChild(el);"
                 + "try{el.textContent=decodeURIComponent(escape(atob('" + b64 + "')));}catch(e){el.textContent=atob('" + b64 + "');}"
                 + "})();";
             webView.evaluateJavascript(js, null);
@@ -479,13 +480,14 @@ public final class BrowserSourceManager {
         settings.setAllowFileAccessFromFileURLs(false);
         settings.setAllowUniversalAccessFromFileURLs(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setUseWideViewPort(inst.id > 0);
+        // Avoid Chromium's 980px virtual desktop viewport on narrow sources (e.g. 460px chat)
+        // which causes lines to overflow past the right edge instead of wrapping to the next line.
+        settings.setUseWideViewPort(inst.id > 0 && inst.width >= 980);
         settings.setLoadWithOverviewMode(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
-        if (inst.id < 0) {
-            wv.setInitialScale(100);
-        }
+        settings.setTextZoom(100);
+        wv.setInitialScale(100);
         String ua = settings.getUserAgentString();
         if (ua != null) {
             ua = ua.replace("Mobile ", "").replace("; wv", "") + " OBS/31.0";
@@ -496,6 +498,13 @@ public final class BrowserSourceManager {
         wv.setOverScrollMode(View.OVER_SCROLL_NEVER);
         wv.setLayerType(View.LAYER_TYPE_HARDWARE, null);
         wv.setBackgroundColor(inst.transparent ? Color.TRANSPARENT : Color.BLACK);
+        if (inst.id > 0) {
+            try {
+                android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+                cm.setAcceptCookie(true);
+                cm.setAcceptThirdPartyCookies(wv, true);
+            } catch (Throwable ignored) {}
+        }
         wv.getViewTreeObserver().addOnDrawListener(() -> {
             // The private display supplies frame notifications normally. During
             // interaction WebView belongs to the main dialog's window instead.
@@ -530,8 +539,18 @@ public final class BrowserSourceManager {
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
                 inst.injectCustomCss();
+                if (inst.customCss != null && !inst.customCss.isEmpty()) {
+                    // Re-inject once after SPA chat frameworks (YouTube/Twitch/Kick) finish mounting late styles
+                    sMain.postDelayed(() -> {
+                        if (!inst.destroyed && inst.webView != null) {
+                            inst.injectCustomCss();
+                            inst.markFrameChanged();
+                        }
+                    }, 1500);
+                }
                 if (inst.captureAudio && audioScript != null) view.evaluateJavascript(audioScript, null);
                 if (inst.onPageReady != null) inst.onPageReady.run();
+                inst.markFrameChanged();
             }
 
             @Override
@@ -655,6 +674,7 @@ public final class BrowserSourceManager {
                 }
             } else {
                 inst.webView.setBackgroundColor(inst.transparent ? Color.TRANSPARENT : Color.BLACK);
+                inst.webView.getSettings().setUseWideViewPort(inst.id > 0 && inst.width >= 980);
             }
 
             inst.ensurePresentation(activity);

@@ -453,15 +453,14 @@ void frame_video_render(void *data, gs_effect_t *)
 	const bool outer_srgb = gs_framebuffer_srgb_enabled();
 	const bool outer_linear = gs_get_linear_srgb();
 
-	// Fast 1-pass path when source_blur is 0
+	// Fast 1-pass path when source_blur is 0: OBS_SOURCE_SRGB ensures matched
+	// GL_DECODE_EXT read + GL_FRAMEBUFFER_SRGB write (zero gamma washout on Adreno).
 	if (f->source_blur_pct < 0.5f) {
-		gs_enable_framebuffer_srgb(false);
 		set_frame_uniforms(f, sw, sh, ow, oh);
 		gs_blend_state_push();
 		gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 		obs_source_process_filter_tech_end(f->context, f->effect, ow, oh, "DrawFrame");
 		gs_blend_state_pop();
-		gs_enable_framebuffer_srgb(outer_srgb);
 		return;
 	}
 
@@ -470,14 +469,13 @@ void frame_video_render(void *data, gs_effect_t *)
 	if (!f->blur_h_tr) f->blur_h_tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 	if (!f->blur_v_tr) f->blur_v_tr = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
 
-	// Copy upstream filter texture into f->src_tr (non-sRGB to prevent multi-pass gamma washout)
 	gs_texrender_reset(f->src_tr);
 	if (!gs_texrender_begin(f->src_tr, sw, sh)) {
 		obs_source_process_filter_end(f->context, obs_get_base_effect(OBS_EFFECT_DEFAULT), ow, oh);
 		return;
 	}
-	gs_enable_framebuffer_srgb(false);
-	gs_set_linear_srgb(false);
+	gs_enable_framebuffer_srgb(true);
+	gs_set_linear_srgb(true);
 	vec4 zero{};
 	vec4_zero(&zero);
 	gs_clear(GS_CLEAR_COLOR, &zero, 0.0f, 0);
@@ -494,21 +492,20 @@ void frame_video_render(void *data, gs_effect_t *)
 	if (!src_tex)
 		return;
 
-	// Downsample blur buffers by 2x for large blurs -> super smooth & 4x faster on mobile GPU
 	uint32_t bw = std::max(16u, sw / 2);
 	uint32_t bh = std::max(16u, sh / 2);
 	float spread = 0.5f + (f->source_blur_pct / 100.0f) * 3.5f;
 
-	// Horizontal blur pass
+	// Horizontal blur pass (linear sRGB decode + sRGB framebuffer write)
 	gs_texrender_reset(f->blur_h_tr);
 	if (gs_texrender_begin(f->blur_h_tr, bw, bh)) {
-		gs_enable_framebuffer_srgb(false);
+		gs_enable_framebuffer_srgb(true);
 		gs_clear(GS_CLEAR_COLOR, &zero, 0.0f, 0);
 		gs_ortho(0.0f, float(bw), 0.0f, float(bh), -100.0f, 100.0f);
 		gs_blend_state_push();
 		gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
 		vec2 step_h{spread / float(bw), 0.0f};
-		gs_effect_set_texture(f->p_image, src_tex);
+		gs_effect_set_texture_srgb(f->p_image, src_tex);
 		gs_effect_set_vec2(f->p_blur_step, &step_h);
 		while (gs_effect_loop(f->effect, "Blur1D")) {
 			gs_draw_sprite(src_tex, 0, bw, bh);
@@ -523,13 +520,13 @@ void frame_video_render(void *data, gs_effect_t *)
 	if (h_tex) {
 		gs_texrender_reset(f->blur_v_tr);
 		if (gs_texrender_begin(f->blur_v_tr, bw, bh)) {
-			gs_enable_framebuffer_srgb(false);
+			gs_enable_framebuffer_srgb(true);
 			gs_clear(GS_CLEAR_COLOR, &zero, 0.0f, 0);
 			gs_ortho(0.0f, float(bw), 0.0f, float(bh), -100.0f, 100.0f);
 			gs_blend_state_push();
 			gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
 			vec2 step_v{0.0f, spread / float(bh)};
-			gs_effect_set_texture(f->p_image, h_tex);
+			gs_effect_set_texture_srgb(f->p_image, h_tex);
 			gs_effect_set_vec2(f->p_blur_step, &step_v);
 			while (gs_effect_loop(f->effect, "Blur1D")) {
 				gs_draw_sprite(h_tex, 0, bw, bh);
@@ -543,15 +540,16 @@ void frame_video_render(void *data, gs_effect_t *)
 	}
 
 	// Final SDF Frame + Border + Shadow pass directly to current OBS render target
-	gs_enable_framebuffer_srgb(false);
+	gs_enable_framebuffer_srgb(true);
 	set_frame_uniforms(f, sw, sh, ow, oh);
-	gs_effect_set_texture(f->p_image, final_src);
+	gs_effect_set_texture_srgb(f->p_image, final_src);
 	gs_blend_state_push();
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	while (gs_effect_loop(f->effect, "DrawFrame")) {
 		gs_draw_sprite(final_src, 0, ow, oh);
 	}
 	gs_blend_state_pop();
+	gs_set_linear_srgb(outer_linear);
 	gs_enable_framebuffer_srgb(outer_srgb);
 }
 
@@ -562,7 +560,7 @@ void android_frame_style_filter_register()
 	static obs_source_info info{};
 	info.id = "android_frame_style_filter";
 	info.type = OBS_SOURCE_TYPE_FILTER;
-	info.output_flags = OBS_SOURCE_VIDEO;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_SRGB;
 	info.get_name = frame_get_name;
 	info.create = frame_create;
 	info.destroy = frame_destroy;

@@ -707,6 +707,7 @@ void bg_video_render(void *data, gs_effect_t *)
 		gs_draw_sprite(src_tex, 0, sw, sh);
 	}
 	gs_blend_state_pop();
+	gs_set_linear_srgb(outer_linear);
 	gs_enable_framebuffer_srgb(outer_srgb);
 }
 

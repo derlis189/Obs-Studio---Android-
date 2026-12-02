@@ -934,7 +934,7 @@ void mask_render(void *data, gs_effect_t *)
     obs_source_t *target = obs_filter_get_target(f->context);
     uint32_t w = target ? obs_source_get_base_width(target) : 0;
     uint32_t h = target ? obs_source_get_base_height(target) : 0;
-    if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_ALLOW_DIRECT_RENDERING))
+    if (!obs_source_process_filter_begin(f->context, GS_RGBA, OBS_NO_DIRECT_RENDERING))
         return;
 
     {
@@ -1146,7 +1146,7 @@ void android_graphics_register()
     obs_source_info maskInfo{};
     maskInfo.id = "android_shape_mask_filter";
     maskInfo.type = OBS_SOURCE_TYPE_FILTER;
-    maskInfo.output_flags = OBS_SOURCE_VIDEO;
+    maskInfo.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_SRGB;
     maskInfo.get_name = mask_get_name;
     maskInfo.create = mask_create;
     maskInfo.destroy = mask_destroy;
