@@ -36,6 +36,8 @@ public final class BgSegmenterManager {
         byte[] maskBytes;
         byte[] stagingRgba;
         long lastTimestampMs;
+        final SourceWorkBudget workBudget = new SourceWorkBudget();
+        volatile long nextInferenceNs;
 
         WorkerInstance(long id, Context context) {
             this.id = id;
@@ -112,7 +114,8 @@ public final class BgSegmenterManager {
                 return;
             }
         }
-        if (worker.closed.get() || !worker.busy.compareAndSet(false, true)) return;
+        if (worker.closed.get() || System.nanoTime() < worker.nextInferenceNs
+                || !worker.busy.compareAndSet(false, true)) return;
 
         final WorkerInstance current = worker;
         final int length = width * height * 4;
@@ -123,6 +126,7 @@ public final class BgSegmenterManager {
 
         try {
             current.executor.execute(() -> {
+                final long workStartedNs = System.nanoTime();
                 if (current.closed.get()) {
                     current.busy.set(false);
                     return;
@@ -158,12 +162,29 @@ public final class BgSegmenterManager {
                 } catch (Throwable t) {
                     Log.w(TAG, "MediaPipe segmentation failed", t);
                 } finally {
+                    long finishedNs = System.nanoTime();
+                    current.workBudget.observe(finishedNs - workStartedNs, finishedNs - workStartedNs);
+                    int interval = current.workBudget.intervalMs(30, 30, Math.max(1, sInstances.size()), finishedNs, true);
+                    current.nextInferenceNs = Math.max(finishedNs, workStartedNs + interval * 1_000_000L);
                     current.busy.set(false);
                 }
             });
         } catch (Throwable t) {
             current.busy.set(false);
         }
+    }
+
+    static org.json.JSONObject performanceStats() {
+        org.json.JSONObject stats = new org.json.JSONObject();
+        double worst = 0;
+        long samples = 0;
+        for (WorkerInstance worker : sInstances.values()) {
+            worst = Math.max(worst, worker.workBudget.serviceMs());
+            samples += worker.workBudget.samples();
+        }
+        try { stats.put("workers", sInstances.size()).put("max_service_ms", worst).put("samples", samples); }
+        catch (org.json.JSONException ignored) { }
+        return stats;
     }
 
     public static void destroyInstance(long instanceId) {

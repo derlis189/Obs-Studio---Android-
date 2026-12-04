@@ -521,6 +521,11 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 result.success(null);
                 break;
 
+            case "requestScreenCapture":
+                ScreenCaptureController.request(this);
+                result.success(null);
+                break;
+
             case "setSafeLockMode": {
                 final boolean locked = Boolean.TRUE.equals(call.argument("locked"));
                 final boolean dimScreen = Boolean.TRUE.equals(call.argument("dimScreen"));

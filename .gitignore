@@ -16,6 +16,7 @@
 *.apk
 *.aab
 **/node_modules/
+**/__pycache__/
 /android/app/src/main/assets/vtuber/**/live2dcubismcore.min.js
 /flutter_ui/build/
 /flutter_ui/.dart_tool/

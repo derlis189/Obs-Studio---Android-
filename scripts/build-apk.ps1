@@ -1,9 +1,20 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$RegressionApp)
+param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$RegressionApp,
+      [ValidateSet('OFF', 'GENERATE', 'USE')][string]$PgoMode = 'OFF', [string]$PgoProfile)
 . (Join-Path $PSScriptRoot 'common.ps1')
 $flutterExecutable = Resolve-FlutterSdk $FlutterPath
 $SdkRoot = Resolve-AndroidSdk $SdkRoot
+$pgoStamp = Join-Path $ProjectRoot 'out/libobs-arm64/pgo-build.json'
+if (Test-Path -LiteralPath $pgoStamp) {
+    $pgoBuild = Get-Content -LiteralPath $pgoStamp -Raw | ConvertFrom-Json
+    if ($pgoBuild.mode -ne $PgoMode) { throw 'Core/JNI PGO modes differ. Rebuild libobs with the same -PgoMode.' }
+} elseif ($PgoMode -ne 'OFF') { throw 'Build libobs with the requested PGO mode first.' }
+if ($PgoMode -eq 'USE') {
+    if (-not $PgoProfile -or -not (Test-Path -LiteralPath $PgoProfile -PathType Leaf)) { throw 'PGO USE requires a merged .profdata file.' }
+    $PgoProfile = (Resolve-Path -LiteralPath $PgoProfile).Path
+    if ((Get-FileHash -LiteralPath $PgoProfile -Algorithm SHA256).Hash -ne $pgoBuild.profileSha256) { throw 'Core and JNI must use the same PGO profile.' }
+}
 $env:JAVA_HOME = Resolve-JavaHome
 if (-not $GradlePath) {
     $GradlePath = Join-Path $ProjectRoot 'android/gradlew.bat'
@@ -155,7 +166,16 @@ if (Test-Path -LiteralPath (Join-Path $flutterDir 'pubspec.yaml')) {
         }
     }
 }
-$gradleArgs = @('-p', (Join-Path $ProjectRoot 'android'), ':app:assembleDebug', '--console=plain')
+# Identify the actual local sources, including uncommitted Android/UI changes.
+$buildIdentityFiles = @(Get-ChildItem -LiteralPath (Join-Path $ProjectRoot 'android/app/src'), (Join-Path $ProjectRoot 'android/compose-studio/src'), (Join-Path $ProjectRoot 'flutter_ui/lib') -Recurse -File |
+    Where-Object { $_.Extension -in '.cpp', '.h', '.java', '.kt', '.dart' })
+$buildIdentityFiles += Get-Item -LiteralPath (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/utility/android-tools.cpp'), (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/utility/android-touch-crop.hpp'), (Join-Path $ProjectRoot 'out/src/obs-studio/frontend/widgets/OBSBasic_SceneCollections.cpp')
+$buildIdentityText = (($buildIdentityFiles | Sort-Object FullName | ForEach-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }) -join '')
+$buildIdentityHasher = [System.Security.Cryptography.SHA256]::Create()
+try { $buildRevision = [BitConverter]::ToString($buildIdentityHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($buildIdentityText))).Replace('-', '').Substring(0, 12).ToLowerInvariant() }
+finally { $buildIdentityHasher.Dispose() }
+$gradleArgs = @('-p', (Join-Path $ProjectRoot 'android'), ':app:assembleDebug', '--console=plain', "-PobsBuildRevision=$buildRevision")
+$gradleArgs += @("-PobsPgoMode=$PgoMode", "-PobsPgoProfile=$PgoProfile")
 if ($RegressionApp) { $gradleArgs += '-PegmRegressionApp=true' }
 if ($WithSceneSwitcher) {
     $switcherStage = Join-Path $ProjectRoot 'out/android-scene-switcher'

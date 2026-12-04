@@ -120,6 +120,12 @@ public final class BrowserSourceManager {
         volatile long nextCaptureAtMs;
         long lastCaptureReportMs;
         volatile long lastCaptureWarningMs;
+        final SourceWorkBudget workBudget = new SourceWorkBudget();
+        volatile float captureScale = 1;
+        volatile boolean adaptiveCapture = true;
+        volatile int captureIntervalMs = 34;
+        volatile int capturedWidth, capturedHeight;
+        long nextScaleQueryMs;
         String url = "";
         String customCss = "";
         int width = 1280;
@@ -201,8 +207,6 @@ public final class BrowserSourceManager {
                     bitmap = null;
                 }
                 bitmap = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
-                width = cw;
-                height = ch;
             }
         }
 
@@ -290,6 +294,8 @@ public final class BrowserSourceManager {
                                     hb.close();
                                 }
                                 if (accepted) {
+                                    capturedWidth = image.getWidth();
+                                    capturedHeight = image.getHeight();
                                     ++capturedFrames;
                                     if (capturedFrames == 1 || now - lastCaptureReportMs >= 10000) {
                                         lastCaptureReportMs = now;
@@ -396,9 +402,19 @@ public final class BrowserSourceManager {
                     return;
                 }
                 final Bitmap frameBitmap;
+                // PixelCopy scales the result, while WebView keeps its original
+                // CSS viewport. Never scale VTuber's packed alpha or interaction.
+                long nowMs = SystemClock.uptimeMillis();
+                if (id > 0 && nowMs >= nextScaleQueryMs) {
+                    float hint = NativeBridge.getBrowserCaptureScale(id);
+                    adaptiveCapture = hint >= 0;
+                    captureScale = hint > 0 ? hint : 1;
+                    nextScaleQueryMs = nowMs + 100;
+                }
+                float scale = adaptiveCapture && transparent && id > 0 && !interacting ? captureScale : 1;
                 synchronized (frameLock) {
                     if (destroyed || capturePending) return;
-                    ensureBuffers(width, height);
+                    ensureBuffers(SourceWorkBudget.captureDimension(width, scale), SourceWorkBudget.captureDimension(height, scale));
                     frameBitmap = bitmap;
                     if (frameBitmap == null || frameBitmap.isRecycled()) return;
                     capturePending = true;
@@ -409,22 +425,28 @@ public final class BrowserSourceManager {
                     location[1] + webView.getHeight());
                 final long copiedRevision = frameGate.revision();
                 int activeCount = activeVisibleBrowserCount();
-                int effFps = fps;
-                if (activeCount >= 3) effFps = Math.min(effFps, 24);
-                long baseInterval = ThermalBudget.captureIntervalMs(effFps, sThermalFpsCap);
+                long baseInterval = workBudget.intervalMs(fps, sThermalFpsCap, activeCount,
+                    System.nanoTime(), adaptiveCapture && id > 0);
+                captureIntervalMs = (int) baseInterval;
                 // Stagger multi-guest captures slightly so multiple PixelCopy calls don't collide on the same vsync
                 long stagger = activeCount > 1 ? ((Math.abs(id) % activeCount) * Math.max(4L, baseInterval / (activeCount * 2L))) : 0L;
                 nextCaptureAtMs = SystemClock.uptimeMillis() + baseInterval + (capturedFrames == 0 ? stagger : 0L);
                 // Copy the window surface, before the virtual display compositor flattens
                 // alpha against black. This preserves transparent HTML and captures video/WebGL.
+                final long captureStartedNs = System.nanoTime();
                 PixelCopy.request(target, rect, frameBitmap, result -> {
                     try {
                         synchronized (frameLock) {
                             if (!destroyed && captureActive() && result == PixelCopy.SUCCESS && !frameBitmap.isRecycled()) {
+                                long copyStartedNs = System.nanoTime();
                                 boolean accepted = id < 0 ? NativeBridge.pushVtuberBitmap(-id, frameBitmap)
                                     : NativeBridge.pushBrowserBitmap(id, frameBitmap);
+                                long completedNs = System.nanoTime();
+                                if (capturedFrames >= 3) workBudget.observe(completedNs - captureStartedNs, completedNs - copyStartedNs);
                                 if (accepted) {
                                     frameGate.delivered(copiedRevision);
+                                    capturedWidth = frameBitmap.getWidth();
+                                    capturedHeight = frameBitmap.getHeight();
                                     ++capturedFrames;
                                     long now = SystemClock.uptimeMillis();
                                     if (capturedFrames == 1 || now - lastCaptureReportMs >= 10000) {
@@ -698,6 +720,15 @@ public final class BrowserSourceManager {
         createOrUpdateInternal(-id, url, width, height, fps, !zeroCopyAlphaPack, "", true, true, false, zeroCopyAlphaPack, ready);
     }
 
+    public static void requestCaptureRefresh(long id) {
+        sMain.post(() -> {
+            BrowserInstance inst = sInstances.get(id);
+            if (inst == null || inst.destroyed || !inst.captureActive()) return;
+            inst.nextScaleQueryMs = 0;
+            inst.markFrameChanged();
+        });
+    }
+
     public static void setVisible(long id, boolean visible) {
         sMain.post(() -> {
             BrowserInstance inst = sInstances.get(id);
@@ -712,6 +743,28 @@ public final class BrowserSourceManager {
         sMain.post(() -> {
             for (BrowserInstance inst : sInstances.values()) inst.scheduleTick();
         });
+    }
+
+    static org.json.JSONArray performanceStats() {
+        org.json.JSONArray result = new org.json.JSONArray();
+        for (BrowserInstance inst : sInstances.values()) {
+            if (result.length() >= 12) break;
+            if (inst.destroyed || !inst.captureActive() || inst.surfaceZeroCopy) continue;
+            org.json.JSONObject item = new org.json.JSONObject();
+            try {
+                item.put("id", inst.id);
+                item.put("scale", inst.captureScale);
+                item.put("interval_ms", inst.captureIntervalMs);
+                item.put("service_ms", inst.workBudget.serviceMs());
+                item.put("copy_ms", inst.workBudget.workMs());
+                item.put("samples", inst.workBudget.samples());
+                item.put("frames", inst.capturedFrames);
+                item.put("capture_width", inst.capturedWidth);
+                item.put("capture_height", inst.capturedHeight);
+                result.put(item);
+            } catch (org.json.JSONException ignored) { }
+        }
+        return result;
     }
 
     public static void reload(long id, boolean noCache) {

@@ -44,6 +44,13 @@ context.nodeEvent.on('donePublish', id => {
   sessions.delete(id);
 });
 const control = http.createServer((request, response) => {
+  if (request.url === '/fixture.html' || request.url === '/static-fixture.html') {
+    let html = fs.readFileSync(path.join(__dirname, '../../android/test-assets/performance-browser.html'), 'utf8');
+    if (request.url === '/static-fixture.html') html = html.replace(/<script>let x=0;[\s\S]*?<\/script>/, '');
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    response.end(html);
+    return;
+  }
   if (request.method === 'POST' && request.url === '/drop') {
     for (const id of [...sessions.keys()]) context.sessions.get(id)?.stop();
     response.end('dropped');

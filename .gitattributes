@@ -1,0 +1,2 @@
+# Unified diffs contain intentional whitespace in their context lines.
+*.patch text eol=lf -whitespace

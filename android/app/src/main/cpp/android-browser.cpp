@@ -7,11 +7,15 @@
 #include "android-browser.h"
 #include <obs-module.h>
 #include <graphics/graphics.h>
+#include <graphics/matrix4.h>
+#include <util/platform.h>
 #include <jni.h>
 #include <android/log.h>
 #include <android/hardware_buffer.h>
 #include <android/hardware_buffer_jni.h>
 #include <atomic>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -60,6 +64,7 @@ jmethodID g_mid_reload = nullptr;
 jmethodID g_mid_interact = nullptr;
 jmethodID g_mid_destroy = nullptr;
 jmethodID g_mid_destroy_all = nullptr;
+jmethodID g_mid_capture_refresh = nullptr;
 
 jclass g_chat_host_class = nullptr;
 jmethodID g_mid_chat_create_update = nullptr;
@@ -94,7 +99,47 @@ struct BrowserSourceInstance {
     std::atomic<bool> capture_audio{false};
     bool shutdown_when_hidden{false};
     std::atomic<bool> showing{true};
+    std::atomic<bool> adaptive_capture{true};
+    std::atomic<float> capture_scale{1.0f};
+    // Graphics-thread-only accumulation: preserve the largest use of a shared
+    // source (Program, Preview, nested scenes, vertical output and filters).
+    float scale_peak{};
+    uint64_t scale_window_ns{};
 };
+
+void call_java_id_only(jmethodID mid, int64_t id);
+
+void update_capture_scale(BrowserSourceInstance &inst)
+{
+    if (!inst.adaptive_capture.load() || inst.is_native_chat) return;
+    matrix4 m;
+    gs_matrix_get(&m);
+    // Upper bound of the 2D transform's largest singular value, including shear
+    // and rotation. An offscreen filter rendering at identity stays full size.
+    const float norm1 = std::max(std::abs(m.x.x) + std::abs(m.x.y), std::abs(m.y.x) + std::abs(m.y.y));
+    const float normInf = std::max(std::abs(m.x.x) + std::abs(m.y.x), std::abs(m.x.y) + std::abs(m.y.y));
+    float scale = std::sqrt(norm1 * normInf);
+    obs_video_info video{};
+    if (obs_get_video_info(&video) && video.base_width && video.base_height) {
+        scale *= std::max({1.0f, float(video.output_width) / video.base_width,
+                          float(video.output_height) / video.base_height});
+    }
+    if (!std::isfinite(scale)) scale = 1.0f;
+    scale = std::max(0.25f, std::min(1.0f, std::ceil(scale * 4.0f) / 4.0f));
+    inst.scale_peak = std::max(inst.scale_peak, scale);
+    if (scale > inst.capture_scale.load()) {
+        inst.capture_scale.store(scale);
+        // A static page may never produce another frame after being enlarged.
+        call_java_id_only(g_mid_capture_refresh, inst.id);
+    }
+    const uint64_t now = os_gettime_ns();
+    if (!inst.scale_window_ns) inst.scale_window_ns = now;
+    if (now - inst.scale_window_ns >= 2000000000ULL) {
+        inst.capture_scale.store(inst.scale_peak);
+        inst.scale_peak = 0;
+        inst.scale_window_ns = now;
+    }
+}
 
 std::unordered_map<int64_t, std::shared_ptr<BrowserSourceInstance>> g_instances;
 
@@ -252,6 +297,7 @@ void browser_get_defaults(obs_data_t *settings)
     obs_data_set_default_int(settings, "height", 720);
     obs_data_set_default_int(settings, "fps", 30);
     obs_data_set_default_bool(settings, "transparent", true);
+    obs_data_set_default_bool(settings, "adaptive_capture", true);
     obs_data_set_default_bool(settings, "capture_audio", false);
     obs_data_set_default_string(
         settings, "css",
@@ -308,6 +354,7 @@ obs_properties_t *browser_get_properties(void *data)
     obs_properties_add_int(props, "height", "Alto", 64, 2160, 1);
     obs_properties_add_int(props, "fps", "FPS", 1, 60, 1);
     obs_properties_add_bool(props, "transparent", "Fondo transparente (RGBA)");
+    obs_properties_add_bool(props, "adaptive_capture", "Optimizar captura según tamaño y carga");
     obs_properties_add_bool(props, "capture_audio", "Capturar audio de esta página (Web Audio)");
     obs_properties_add_text(props, "audio_help", "Audio HTML5 y WebRTC accesible a la página. Los medios de otro origen necesitan permiso CORS. Evita duplicarlo con Audio interno.", OBS_TEXT_INFO);
     obs_properties_add_text(props, "css", "CSS personalizado", OBS_TEXT_MULTILINE);
@@ -341,8 +388,12 @@ void apply_settings(BrowserSourceInstance *inst, obs_data_t *settings)
     inst->fps = static_cast<int>(obs_data_get_int(settings, "fps"));
     if (inst->width < 64) inst->width = 1280;
     if (inst->height < 64) inst->height = 720;
+    if (inst->width > 3840) inst->width = 3840;
+    if (inst->height > 2160) inst->height = 2160;
     if (inst->fps < 1) inst->fps = 30;
     inst->transparent = obs_data_get_bool(settings, "transparent");
+    inst->adaptive_capture = obs_data_get_bool(settings, "adaptive_capture");
+    inst->capture_scale.store(1.0f);
     inst->capture_audio = obs_data_get_bool(settings, "capture_audio");
     inst->shutdown_when_hidden = obs_data_get_bool(settings, "shutdown");
 }
@@ -400,6 +451,7 @@ void browser_show(void *data)
     auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
     if (!holder || !*holder) return;
     (*holder)->showing = true;
+    (*holder)->capture_scale.store(1.0f);
     if ((*holder)->is_native_chat)
         call_chat_id_bool(g_mid_chat_set_visible, (*holder)->id, true);
     else
@@ -773,6 +825,17 @@ void *chat_create(obs_data_t *settings, obs_source_t *source)
 }
 } // namespace
 
+extern "C" JNIEXPORT jfloat JNICALL
+Java_org_obsandroid_port_NativeBridge_getBrowserCaptureScale(JNIEnv *, jclass, jlong id)
+{
+    AndroidCallbackScope callback;
+    if (!callback) return 1.0f;
+    std::lock_guard<std::mutex> lock(g_browser_mutex);
+    auto found = g_instances.find(id);
+    if (found == g_instances.end()) return 1.0f;
+    return found->second->adaptive_capture.load() ? found->second->capture_scale.load() : -1.0f;
+}
+
 void android_browser_register()
 {
     std::lock_guard<std::mutex> lock(g_browser_mutex);
@@ -804,7 +867,7 @@ void android_browser_register()
             uint32_t hwW = inst->hw.reported_w.load(std::memory_order_relaxed);
             if (hwW > 0) return hwW;
         }
-        return inst->frame.width() ? inst->frame.width() : uint32_t(inst->width);
+        return uint32_t(inst->width);
     };
     info.get_height = [](void *data) -> uint32_t {
         auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
@@ -814,7 +877,7 @@ void android_browser_register()
             uint32_t hwH = inst->hw.reported_h.load(std::memory_order_relaxed);
             if (hwH > 0) return hwH;
         }
-        return inst->frame.height() ? inst->frame.height() : uint32_t(inst->height);
+        return uint32_t(inst->height);
     };
     info.video_render = [](void *data, gs_effect_t *effect) {
         auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
@@ -853,7 +916,8 @@ void android_browser_register()
                 return;
             }
         }
-        inst->frame.render();
+        update_capture_scale(*inst);
+        inst->frame.render(uint32_t(inst->width), uint32_t(inst->height));
     };
     info.icon_type = OBS_ICON_TYPE_BROWSER;
     obs_register_source(&info);
@@ -967,6 +1031,7 @@ Java_org_obsandroid_port_NativeBridge_registerBrowserHost(JNIEnv *env, jclass, j
         return m;
     };
     g_mid_create_update = get_mid("createOrUpdate", "(JLjava/lang/String;IIIZLjava/lang/String;ZZZ)V");
+    g_mid_capture_refresh = get_mid("requestCaptureRefresh", "(J)V");
     g_mid_set_visible = get_mid("setVisible", "(JZ)V");
     g_mid_reload = get_mid("reload", "(JZ)V");
     g_mid_interact = get_mid("interact", "(J)V");

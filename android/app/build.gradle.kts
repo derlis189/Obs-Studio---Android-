@@ -5,6 +5,9 @@ plugins {
 }
 val withOmt = providers.gradleProperty("withOmt").map(String::toBoolean).orElse(false)
 val withSceneSwitcher = providers.gradleProperty("withSceneSwitcher").map(String::toBoolean).orElse(false)
+val obsPgoMode = providers.gradleProperty("obsPgoMode").orElse("OFF").get()
+require(obsPgoMode in listOf("OFF", "GENERATE", "USE")) { "Invalid obsPgoMode" }
+val obsPgoProfile = providers.gradleProperty("obsPgoProfile").orElse("").get()
 val distributableAssets = tasks.register<Sync>("stageDistributableAssets") {
     from("src/main/assets")
     if (withOmt.get()) {
@@ -25,15 +28,22 @@ android {
     namespace = "org.obsandroid.port"
     compileSdk = 36
     ndkVersion = "29.0.14206865"
+    buildFeatures { buildConfig = true }
     defaultConfig {
         applicationId = if (providers.gradleProperty("egmRegressionApp").orNull == "true")
             "org.obsandroid.port.egmtest" else "org.obsandroid.port"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.0.1-dev"
+        versionCode = 2026120401
+        versionName = "0.1.0-dev.20261204+" + providers.gradleProperty("obsBuildRevision").orElse("local").get().also {
+            require(it.matches(Regex("[a-zA-Z0-9.-]{1,48}"))) { "Invalid build revision" }
+        }
+        buildConfigField("String", "OBS_PGO_MODE", "\"$obsPgoMode\"")
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
+        externalNativeBuild { cmake {
+            arguments += listOf("-DOBS_ANDROID_PGO_MODE=$obsPgoMode", "-DOBS_ANDROID_PGO_PROFILE=$obsPgoProfile")
+        } }
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.30.8" } }
     sourceSets.getByName("main").jniLibs.srcDir("../../out/android/jniLibs")

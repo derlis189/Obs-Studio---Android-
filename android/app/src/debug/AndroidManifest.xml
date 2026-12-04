@@ -1,6 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <receiver android:name=".PgoProfileReceiver" android:exported="true">
+            <intent-filter><action android:name="org.obsandroid.port.DUMP_PGO" /></intent-filter>
+        </receiver>
         <activity android:name=".EgmRegressionActivity" android:process=":egmtest" android:exported="true" android:label="OBS EGM regression" />
-        <activity android:name=".PerformanceProbeActivity" android:exported="true" android:label="OBS performance verification" />
+        <activity android:name=".PerformanceProbeActivity" android:exported="true"
+            android:label="OBS performance verification" android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|density|uiMode|locale|layoutDirection|fontScale" />
     </application>
 </manifest>

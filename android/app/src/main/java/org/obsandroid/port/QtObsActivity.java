@@ -310,6 +310,10 @@ public final class QtObsActivity extends QtActivity {
 
     public static String getDeviceHealthJson() { return ObsHost.getDeviceHealthJson(); }
 
+    public static String getBuildIdentity() { return "OBS Android " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")"; }
+
+    public static void requestScreenCapture() { ScreenCaptureController.request(sInstance); }
+
     public static void pickNdiLibrary() { ObsHost.pickNdiLibrary(); }
 
     public static void openWebRemoteQr() {
@@ -671,19 +675,7 @@ public final class QtObsActivity extends QtActivity {
                         if (parsed >= 720 && parsed <= 2560) pendingScreenMaxDim = parsed;
                     } catch (NumberFormatException ignored) {}
                 }
-                if (enabled && !CaptureService.screenActive) {
-                    MediaProjectionManager mgr = getSystemService(MediaProjectionManager.class);
-                    if (mgr != null) {
-                        startActivityForResult(mgr.createScreenCaptureIntent(), wantAudio ? 203 : 202);
-                    }
-                } else if (enabled && CaptureService.screenActive && kind == 2) {
-                    startService(new Intent(this, CaptureService.class)
-                        .setAction(CaptureService.SCREEN_AUDIO)
-                        .putExtra("audio", wantAudio)
-                        .putExtra("maxDim", pendingScreenMaxDim));
-                } else if (!enabled && CaptureService.screenActive) {
-                    startService(new Intent(this, CaptureService.class).setAction(CaptureService.SCREEN));
-                }
+                ScreenCaptureController.configure(this, kind, enabled, wantAudio, pendingScreenMaxDim);
             } else if (kind == 4) {
                 if (!enabled && !CaptureService.isCapturing()) return;
                 startService(new Intent(this, CaptureService.class)
@@ -891,7 +883,7 @@ public final class QtObsActivity extends QtActivity {
         new AlertDialog.Builder(this)
             .setTitle("Elegir Modo Móvil")
             .setItems(new CharSequence[]{
-                "Compose KMP (Nativo — menos RAM)",
+                "Compose KMP (Nativo)",
                 "Flutter Studio"
             }, (dialog, which) -> switchToMobileMode(which == 0 ? "compose" : "flutter"))
             .setNegativeButton("Cancelar", null)

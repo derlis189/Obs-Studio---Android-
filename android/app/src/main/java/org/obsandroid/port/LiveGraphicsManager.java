@@ -55,7 +55,7 @@ public final class LiveGraphicsManager {
         sRenderThread.start();
         sRender = new Handler(sRenderThread.getLooper());
     }
-    private static final Map<Long, GfxSourceInstance> sInstances = new HashMap<>();
+    private static final Map<Long, GfxSourceInstance> sInstances = new java.util.concurrent.ConcurrentHashMap<>();
     private static final Object sStateLock = new Object();
     private static volatile Context sAppCtx;
     private static volatile boolean sStateLoaded = false;
@@ -252,14 +252,22 @@ public final class LiveGraphicsManager {
         long atLastTickMs = 0L;
         long atOnAirSinceMs = 0L;
         float atTickerX = 0f;
-        boolean showing = false;
+        volatile boolean showing = false;
         volatile boolean destroyed = false;
+        final SourceWorkBudget workBudget = new SourceWorkBudget();
 
         final Runnable tick = new Runnable() {
             @Override
             public void run() {
                 if (destroyed || !showing) return;
+                long startedNs = System.nanoTime();
                 long next = renderFrame(GfxSourceInstance.this);
+                long finishedNs = System.nanoTime();
+                workBudget.observe(finishedNs - startedNs, finishedNs - startedNs);
+                int active = 0;
+                for (GfxSourceInstance other : sInstances.values()) if (other.showing && !other.destroyed) ++active;
+                int interval = workBudget.intervalMs(30, 30, active, finishedNs, true);
+                if (next > 0) next = Math.max(next, Math.max(1, interval - (finishedNs - startedNs) / 1_000_000L));
                 if (next > 0 && showing && !destroyed) sRender.postDelayed(this, next);
             }
         };
@@ -587,6 +595,22 @@ public final class LiveGraphicsManager {
             sLoadedAwayLogoPath = "";
             sLoadedAtLogoPath = "";
         });
+    }
+
+    static JSONObject performanceStats() {
+        JSONObject stats = new JSONObject();
+        int active = 0;
+        double worst = 0;
+        long samples = 0;
+        for (GfxSourceInstance inst : sInstances.values()) {
+            if (!inst.showing || inst.destroyed) continue;
+            ++active;
+            worst = Math.max(worst, inst.workBudget.serviceMs());
+            samples += inst.workBudget.samples();
+        }
+        try { stats.put("active", active).put("max_service_ms", worst).put("samples", samples); }
+        catch (Exception ignored) { }
+        return stats;
     }
 
     private static void refreshFrames() {

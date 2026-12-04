@@ -2,7 +2,7 @@
     "files":  [
                   {
                       "path":  "cmake/android/compilerconfig.cmake",
-                      "sha256Lf":  "c898d55280f79349fe58dabbabbfc8d02d80263fabba1fdb78895ec101405e80"
+                      "sha256Lf":  "99499e9459f0345b3d148a6371baa3a514dca07c819324550fe1d6ade0823a1a"
                   },
                   {
                       "path":  "cmake/android/defaults.cmake",
@@ -121,8 +121,12 @@
                       "sha256Lf":  "9559a539ce27cf47104aa49c6a8d509c6408619d0a6ceac61738e80b74f28362"
                   },
                   {
+                      "path":  "frontend/utility/android-touch-crop.hpp",
+                      "sha256Lf":  "0c8be6a0b65e124922e8ec2eb769b962e874d01fc81f853a8235733b4e89560d"
+                  },
+                  {
                       "path":  "frontend/utility/android-tools.cpp",
-                      "sha256Lf":  "d0b85fe903c03be3bfd02e34c6f13f2d214f1fbc7e1a6dd7640445781042016e"
+                      "sha256Lf":  "ba7db34f3c0473df2ac7dd7b52d1a04494ffca141c5997b87f0c11819d456920"
                   },
                   {
                       "path":  "frontend/utility/audio-encoders.cpp",
@@ -186,7 +190,7 @@
                   },
                   {
                       "path":  "frontend/widgets/OBSBasic_SceneCollections.cpp",
-                      "sha256Lf":  "24d3a3b4055cc64897af8cc63e3bf3dd8d49744e0ed7e2789d94015faf89ec8d"
+                      "sha256Lf":  "68147d3f22706e1e6a15f7b933b7fc1d6c4561956586d189c7c609941cd6ab12"
                   },
                   {
                       "path":  "frontend/widgets/OBSBasic_Service.cpp",

@@ -10,6 +10,7 @@ import '../theme/obs_theme.dart';
 
 import 'studio_sheets.dart';
 import 'text_prompt_dialog.dart';
+import 'touch_crop_editor.dart';
 
 String formatDurationHms(int totalSec) {
   final s = totalSec < 0 ? 0 : totalSec;
@@ -492,6 +493,8 @@ class CanvasTransformToolbar extends StatelessWidget {
   final VoidCallback onFineTune;
 
   final VoidCallback onClose;
+  final VoidCallback? onUndo;
+  final VoidCallback? onRedo;
 
   const CanvasTransformToolbar({
     super.key,
@@ -507,6 +510,8 @@ class CanvasTransformToolbar extends StatelessWidget {
     required this.onFineTune,
 
     required this.onClose,
+    this.onUndo,
+    this.onRedo,
   });
 
   @override
@@ -542,11 +547,18 @@ class CanvasTransformToolbar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 6),
+          TextButton.icon(
+            onPressed: onFineTune,
+            icon: const Icon(Icons.crop_rounded, size: 18),
+            label: const Text('Recortar'),
+          ),
           Expanded(
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
+                  IconButton(tooltip: 'Deshacer edición', onPressed: onUndo, icon: const Icon(Icons.undo)),
+                  IconButton(tooltip: 'Rehacer edición', onPressed: onRedo, icon: const Icon(Icons.redo)),
                   _toolBtn(
                     icon: source.locked
                         ? Icons.lock_open_rounded
@@ -586,7 +598,7 @@ class CanvasTransformToolbar extends StatelessWidget {
                   ),
                   _toolBtn(
                     icon: Icons.crop_rounded,
-                    tip: 'Recorte / Precisión',
+                    tip: 'Recortar con los dedos',
                     onTap: onFineTune,
                   ),
                   _toolBtn(
@@ -600,7 +612,7 @@ class CanvasTransformToolbar extends StatelessWidget {
           ),
           IconButton(
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
             tooltip: 'Deseleccionar',
             onPressed: onClose,
             icon: Icon(Icons.close_rounded, size: 16, color: palette.textMuted),
@@ -624,7 +636,9 @@ class CanvasTransformToolbar extends StatelessWidget {
         onTap: onTap,
         child: Container(
           margin: const EdgeInsets.symmetric(horizontal: 2),
-          padding: const EdgeInsets.all(5),
+          constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
             color: palette.bgButton,
             borderRadius: BorderRadius.circular(4),
@@ -644,210 +658,12 @@ class CanvasTransformToolbar extends StatelessWidget {
 // ============================================================================
 
 Future<void> showTransformEditorSheet({
-  required BuildContext context,
-
-  required ObsBridge bridge,
-
-  required ObsThemePalette palette,
-
-  required ObsSourceItem source,
-
-  required Future<void> Function() onUpdated,
-}) async {
-  double rot = source.rot.clamp(0, 360);
-
-  double cropL = source.cropLeft.toDouble().clamp(0, 1000);
-
-  double cropR = source.cropRight.toDouble().clamp(0, 1000);
-
-  double cropT = source.cropTop.toDouble().clamp(0, 1000);
-
-  double cropB = source.cropBottom.toDouble().clamp(0, 1000);
-
-  final maxCropX = (source.srcW > 40 ? source.srcW * 0.45 : 400.0).clamp(
-    100.0,
-
-    1600.0,
-  );
-
-  final maxCropY = (source.srcH > 40 ? source.srcH * 0.45 : 400.0).clamp(
-    100.0,
-
-    1600.0,
-  );
-
-  await showModalBottomSheet<void>(
-    context: context,
-
-    isScrollControlled: true,
-
-    backgroundColor: palette.bgBase,
-
-    shape: RoundedRectangleBorder(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
-      side: BorderSide(color: palette.borderStrong),
-    ),
-
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setSheet) {
-        Future<void> push(bool save) async {
-          await bridge.sceneSourceAction({
-            'action': 'transform_set',
-            'id': source.id,
-            'rot': rot,
-            'cropLeft': cropL.round(),
-            'cropRight': cropR.round(),
-            'cropTop': cropT.round(),
-            'cropBottom': cropB.round(),
-            'save': save,
-          });
-          if (save) await onUpdated();
-        }
-
-        Widget sliderRow(
-          String label,
-          double val,
-          double max,
-          String unit,
-          ValueChanged<double> onChanged,
-        ) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Text(
-                    label,
-                    style: TextStyle(fontSize: 12, color: palette.text),
-                  ),
-                  const Spacer(),
-                  Text(
-                    '${val.round()}$unit',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: palette.primaryLight,
-                    ),
-                  ),
-                ],
-              ),
-              Slider(
-                value: val.clamp(0, max),
-                min: 0,
-                max: max,
-                onChanged: (v) {
-                  setSheet(() => onChanged(v));
-                  unawaited(push(false));
-                },
-                onChangeEnd: (_) => push(true),
-              ),
-            ],
-          );
-        }
-
-        return keyboardSafeSheetFrame(
-          ctx,
-          maxFraction: 0.82,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Icon(
-                      Icons.crop_rotate_rounded,
-                      color: palette.primaryLight,
-                      size: 19,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Transformación y recorte · ${source.name}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w800,
-                          color: palette.text,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => Navigator.pop(ctx),
-                      icon: Icon(Icons.close_rounded, color: palette.textMuted),
-                    ),
-                  ],
-                ),
-                const Divider(height: 12),
-                sliderRow('Rotación', rot, 360, '°', (v) => rot = v),
-                sliderRow(
-                  'Recorte Izquierda',
-                  cropL,
-                  maxCropX,
-                  ' px',
-                  (v) => cropL = v,
-                ),
-                sliderRow(
-                  'Recorte Derecha',
-                  cropR,
-                  maxCropX,
-                  ' px',
-                  (v) => cropR = v,
-                ),
-                sliderRow(
-                  'Recorte Arriba',
-                  cropT,
-                  maxCropY,
-                  ' px',
-                  (v) => cropT = v,
-                ),
-                sliderRow(
-                  'Recorte Abajo',
-                  cropB,
-                  maxCropY,
-                  ' px',
-                  (v) => cropB = v,
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: OutlinedButton(
-                        onPressed: () async {
-                          await bridge.sceneSourceAction({
-                            'action': 'transform_preset',
-                            'id': source.id,
-                            'preset': 'reset',
-                          });
-                          await onUpdated();
-                          if (ctx.mounted) Navigator.pop(ctx);
-                        },
-                        child: const Text('Restablecer'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: FilledButton(
-                        onPressed: () async {
-                          await push(true);
-                          if (ctx.mounted) Navigator.pop(ctx);
-                        },
-                        child: const Text('Listo'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    ),
-  );
-}
+  required BuildContext context, required ObsBridge bridge,
+  required ObsThemePalette palette, required ObsSourceItem source,
+  required String scene, required Future<void> Function() onUpdated,
+  Widget? preview,
+}) => showTouchCropEditor(context: context, bridge: bridge, palette: palette,
+  source: source, scene: scene, onUpdated: onUpdated, preview: preview);
 
 // ============================================================================
 

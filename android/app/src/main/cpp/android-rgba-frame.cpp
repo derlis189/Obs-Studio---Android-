@@ -195,7 +195,7 @@ bool AndroidRgbaFrame::submitBitmap(JNIEnv *env, jobject bitmap)
     return accepted;
 }
 
-void AndroidRgbaFrame::render()
+void AndroidRgbaFrame::render(uint32_t display_width, uint32_t display_height)
 {
     auto &s = *state;
     std::lock_guard<std::mutex> lock(s.mutex);
@@ -235,7 +235,9 @@ void AndroidRgbaFrame::render()
     gs_effect_set_texture(gs_effect_get_param_by_name(s.effect, "image"), slot.texture);
     gs_effect_set_bool(gs_effect_get_param_by_name(s.effect, "premultiplied"), slot.premultiplied);
     gs_effect_set_bool(gs_effect_get_param_by_name(s.effect, "linear_output"), linear);
-    while (gs_effect_loop(s.effect, "Draw")) gs_draw_sprite(slot.texture, 0, slot.width, slot.height);
+    while (gs_effect_loop(s.effect, "Draw"))
+        gs_draw_sprite(slot.texture, 0, display_width ? display_width : slot.width,
+                       display_height ? display_height : slot.height);
     gs_enable_framebuffer_srgb(previous);
     if (slot.fence) glDeleteSync(slot.fence);
     slot.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);

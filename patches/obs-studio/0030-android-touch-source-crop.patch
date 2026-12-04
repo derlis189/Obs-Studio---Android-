@@ -1,0 +1,234 @@
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -93,6 +93,8 @@
+ #include <thread>
+ #include <vector>
+ 
++#include "android-touch-crop.hpp"
++
+ #ifdef __ANDROID__
+ QStringList AndroidPickStartDestinations(QWidget *parent);
+ bool AndroidStartSelectedDestination(const QString &destination, QWidget *parent);
+@@ -5094,6 +5096,13 @@
+ 
+ 	// 2) Add "Deshacer" button right below "Ajustes" in the Controls dock
+ 	QTimer::singleShot(450, mainWindow, [mainWindow]() {
++		if (auto *sources = mainWindow->findChild<QToolBar *>(QStringLiteral("sourcesToolbar"))) {
++			auto *crop = new QPushButton(QStringLiteral("Recortar"), sources);
++			crop->setObjectName(QStringLiteral("androidTouchCropButton"));
++			crop->setMinimumHeight(44);
++			sources->addWidget(crop);
++			QObject::connect(crop, &QPushButton::clicked, mainWindow, [mainWindow]() { OpenAndroidTouchCrop(mainWindow); });
++		}
+ 		QDockWidget *ctrlDock = mainWindow->findChild<QDockWidget *>(QStringLiteral("controlsDock"));
+ 		QAction *undoAct = mainWindow->findChild<QAction *>(QStringLiteral("actionMainUndo"));
+ 		if (ctrlDock && ctrlDock->widget() && undoAct) {
+@@ -9787,6 +9796,8 @@
+     QMenu *menuAudioColor = nullptr;
+     QMenu *menuSys = nullptr;
+     if (toolsMenu) {
++        auto *crop = toolsMenu->addAction(QStringLiteral("Recorte táctil de fuente..."));
++        QObject::connect(crop, &QAction::triggered, mainWindow, [mainWindow]() { OpenAndroidTouchCrop(mainWindow); });
+         toolsMenu->addSeparator();
+         menuProd = toolsMenu->addMenu(QStringLiteral("Producción en Vivo"));
+         menuOut = toolsMenu->addMenu(QStringLiteral("Salidas y Red"));
+--- /dev/null
++++ b/frontend/utility/android-touch-crop.hpp
+@@ -0,0 +1,197 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#pragma once
++
++static bool FindAndroidCropSelection(obs_scene_t *, obs_sceneitem_t *item, void *param)
++{
++	auto *selected = static_cast<OBSSceneItem *>(param);
++	if (obs_sceneitem_selected(item)) {
++		*selected = item;
++		return false;
++	}
++	if (obs_sceneitem_is_group(item))
++		obs_sceneitem_group_enum_items(item, FindAndroidCropSelection, param);
++	return !*selected;
++}
++
++// Modeless so the live preview remains visible while cropping with one finger.
++static void OpenAndroidTouchCrop(QWidget *parent)
++{
++	auto *main = OBSBasic::Get();
++	if (!main)
++		return;
++	if (auto *open = parent->findChild<QDialog *>(QStringLiteral("androidTouchCrop"))) {
++		open->show();
++		open->raise();
++		return;
++	}
++	OBSSceneItem item;
++	obs_scene_enum_items(main->GetCurrentScene(), FindAndroidCropSelection, &item);
++	if (!item) {
++		QMessageBox::information(parent, QStringLiteral("Recorte táctil"),
++					QStringLiteral("Selecciona una fuente en Fuentes y pulsa Recortar."));
++		return;
++	}
++	OBSScene scene = obs_sceneitem_get_scene(item);
++	const std::string sceneUuid = obs_source_get_uuid(obs_scene_get_source(scene));
++	const int64_t itemId = obs_sceneitem_get_id(item);
++	obs_sceneitem_crop initial{};
++	obs_sceneitem_get_crop(item, &initial);
++	auto *dialog = new QDialog(parent, Qt::Tool);
++	dialog->setAttribute(Qt::WA_DeleteOnClose);
++	dialog->setObjectName(QStringLiteral("androidTouchCrop"));
++	dialog->setWindowTitle(QStringLiteral("Recortar · %1").arg(obs_source_get_name(obs_sceneitem_get_source(item))));
++	auto *outer = new QVBoxLayout(dialog);
++	auto *hint = new QLabel(QStringLiteral("Desliza cada borde. − y + ajustan con precisión. La vista previa cambia en vivo."), dialog);
++	hint->setWordWrap(true);
++	outer->addWidget(hint);
++	auto *scroll = new QScrollArea(dialog);
++	scroll->setWidgetResizable(true);
++	auto *body = new QWidget(scroll);
++	auto *layout = new QVBoxLayout(body);
++	auto *step = new QComboBox(body);
++	step->addItem(QStringLiteral("Paso: 1 px"), 1);
++	step->addItem(QStringLiteral("Paso: 10 px"), 10);
++	step->setMinimumHeight(44);
++	layout->addWidget(step);
++	auto *remaining = new QLabel(body);
++	layout->addWidget(remaining);
++
++	struct Controls {
++		std::array<QSlider *, 4> sliders{};
++		std::array<QLabel *, 4> labels{};
++		std::array<QPushButton *, 4> minus{}, plus{};
++	};
++	auto controls = std::make_shared<Controls>();
++	const std::array<QString, 4> names = {QStringLiteral("Izquierda"), QStringLiteral("Derecha"),
++		QStringLiteral("Arriba"), QStringLiteral("Abajo")};
++	auto values = [](const obs_sceneitem_crop &c) { return std::array<int, 4>{c.left, c.right, c.top, c.bottom}; };
++	auto available = [scene, item, itemId]() {
++		return obs_scene_find_sceneitem_by_id(scene, itemId) == item.Get() &&
++		       !obs_source_removed(obs_sceneitem_get_source(item));
++	};
++	auto refresh = [=]() {
++		const bool exists = available();
++		obs_source_t *source = obs_sceneitem_get_source(item);
++		const int width = int(obs_source_get_width(source));
++		const int height = int(obs_source_get_height(source));
++		const bool enabled = exists && !obs_sceneitem_locked(item) && width > 0 && height > 0;
++		body->setEnabled(enabled);
++		hint->setText(!exists ? QStringLiteral("La fuente ya no está disponible. Cierra este panel.") :
++			obs_sceneitem_locked(item) ? QStringLiteral("Desbloquea la fuente para recortarla.") :
++			!enabled ? QStringLiteral("Esperando las dimensiones de la fuente de video.") :
++			QStringLiteral("Desliza cada borde. − y + ajustan con precisión. La vista previa cambia en vivo."));
++		obs_sceneitem_crop c{};
++		obs_sceneitem_get_crop(item, &c);
++		const auto v = values(c);
++		remaining->setText(QStringLiteral("Área visible: %1 × %2 px").arg(std::max(0, width - c.left - c.right))
++			.arg(std::max(0, height - c.top - c.bottom)));
++		for (size_t i = 0; i < 4; ++i) {
++			const int max = std::max(0, (i < 2 ? width : height) - v[i ^ 1] - 1);
++			const QSignalBlocker blocker(controls->sliders[i]);
++			controls->sliders[i]->setRange(0, max);
++			controls->sliders[i]->setValue(std::clamp(v[i], 0, max));
++			controls->labels[i]->setText(QStringLiteral("%1: %2 px").arg(names[i]).arg(v[i]));
++			controls->minus[i]->setEnabled(enabled && v[i] > 0);
++			controls->plus[i]->setEnabled(enabled && v[i] < max);
++		}
++	};
++	auto apply = [=](int edge, int value, bool save) {
++		if (!available() || obs_sceneitem_locked(item))
++			return;
++		obs_sceneitem_crop c{};
++		obs_sceneitem_get_crop(item, &c);
++		auto v = values(c);
++		auto *source = obs_sceneitem_get_source(item);
++		const int dimension = int(edge < 2 ? obs_source_get_width(source) : obs_source_get_height(source));
++		v[edge] = std::clamp(value, 0, std::max(0, dimension - v[edge ^ 1] - 1));
++		c.left = v[0]; c.right = v[1]; c.top = v[2]; c.bottom = v[3];
++		obs_sceneitem_set_crop(item, &c);
++		if (save)
++			main->SaveProject();
++		refresh();
++	};
++	for (int i = 0; i < 4; ++i) {
++		controls->labels[i] = new QLabel(body);
++		layout->addWidget(controls->labels[i]);
++		auto *row = new QHBoxLayout();
++		auto *minus = controls->minus[i] = new QPushButton(QStringLiteral("−"), body);
++		auto *slider = controls->sliders[i] = new QSlider(Qt::Horizontal, body);
++		auto *plus = controls->plus[i] = new QPushButton(QStringLiteral("+"), body);
++		for (auto *button : {minus, plus}) {
++			button->setFixedSize(44, 44);
++			button->setAutoRepeat(true);
++		}
++		minus->setAccessibleName(QStringLiteral("Reducir %1").arg(names[i]));
++		plus->setAccessibleName(QStringLiteral("Aumentar %1").arg(names[i]));
++		slider->setAccessibleName(names[i]);
++		slider->setMinimumHeight(44);
++		slider->setStyleSheet(QStringLiteral("QSlider::groove:horizontal { height: 6px; background: #4b5563; }"
++			"QSlider::handle:horizontal { background: #38bdf8; width: 26px; margin: -12px 0; border-radius: 13px; }"));
++		row->addWidget(minus);
++		row->addWidget(slider, 1);
++		row->addWidget(plus);
++		layout->addLayout(row);
++		QObject::connect(slider, &QSlider::valueChanged, dialog, [=](int v) { apply(i, v, false); });
++		QObject::connect(slider, &QSlider::sliderReleased, dialog, [=]() { main->SaveProject(); });
++		QObject::connect(minus, &QPushButton::clicked, dialog,
++			[=]() { apply(i, slider->value() - step->currentData().toInt(), true); });
++		QObject::connect(plus, &QPushButton::clicked, dialog,
++			[=]() { apply(i, slider->value() + step->currentData().toInt(), true); });
++	}
++	auto *reset = new QPushButton(QStringLiteral("Quitar recorte"), body);
++	auto *revert = new QPushButton(QStringLiteral("Volver al inicial"), body);
++	for (auto *button : {reset, revert}) {
++		button->setMinimumHeight(44);
++		layout->addWidget(button);
++	}
++	QObject::connect(reset, &QPushButton::clicked, dialog, [=]() {
++		if (!available() || obs_sceneitem_locked(item)) return;
++		obs_sceneitem_crop zero{};
++		obs_sceneitem_set_crop(item, &zero);
++		main->SaveProject(); refresh();
++	});
++	QObject::connect(revert, &QPushButton::clicked, dialog, [=]() {
++		if (!available() || obs_sceneitem_locked(item)) return;
++		obs_sceneitem_set_crop(item, &initial);
++		main->SaveProject(); refresh();
++	});
++	layout->addStretch();
++	scroll->setWidget(body);
++	outer->addWidget(scroll, 1);
++	auto *done = new QPushButton(QStringLiteral("Listo"), dialog);
++	done->setMinimumHeight(44);
++	outer->addWidget(done);
++	QObject::connect(done, &QPushButton::clicked, dialog, &QDialog::accept);
++	QObject::connect(dialog, &QDialog::finished, main, [=](int) {
++		if (!available()) return;
++		obs_sceneitem_crop current{};
++		obs_sceneitem_get_crop(item, &current);
++		if (values(initial) == values(current)) return;
++		auto encode = [=](const obs_sceneitem_crop &c) {
++			return nlohmann::json{{"scene", sceneUuid}, {"id", itemId}, {"crop", values(c)}}.dump();
++		};
++		auto restore = [](const std::string &data) {
++			const auto j = nlohmann::json::parse(data);
++			OBSSourceAutoRelease source = obs_get_source_by_uuid(j.at("scene").get<std::string>().c_str());
++			obs_scene_t *sc = source ? obs_scene_from_source(source) : nullptr;
++			obs_sceneitem_t *target = sc ? obs_scene_find_sceneitem_by_id(sc, j.at("id").get<int64_t>()) : nullptr;
++			if (!target) return;
++			const auto v = j.at("crop").get<std::array<int, 4>>();
++			obs_sceneitem_crop c{};
++			c.left = v[0]; c.right = v[1]; c.top = v[2]; c.bottom = v[3];
++			obs_sceneitem_set_crop(target, &c);
++			OBSBasic::Get()->SaveProject();
++		};
++		main->undo_s.add_action(QStringLiteral("Recortar fuente"), restore, restore, encode(initial), encode(current));
++		main->SaveProject();
++	});
++	auto *timer = new QTimer(dialog);
++	QObject::connect(timer, &QTimer::timeout, dialog, refresh);
++	timer->start(250);
++	refresh();
++	const QRect screen = parent->screen()->availableGeometry();
++	const bool portrait = screen.height() > screen.width();
++	dialog->resize(std::min(360, screen.width()), portrait ? screen.height() / 2 : std::min(580, screen.height() - 24));
++	dialog->move(screen.right() - dialog->width(), portrait ? screen.bottom() - dialog->height() : screen.top() + 12);
++	dialog->show();
++}

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$Serial, [string]$SdkRoot, [string]$FlutterPath, [switch]$SkipBuild)
+param([Parameter(Mandatory=$true)][string]$Serial, [string]$SdkRoot, [string]$FlutterPath, [switch]$SkipBuild, [string]$ResultsDirectory)
 . (Join-Path $PSScriptRoot 'common.ps1')
 $SdkRoot = Resolve-AndroidSdk $SdkRoot
 $taskAdb = Join-Path $SdkRoot 'platform-tools/adb.exe'
-$taskResults = Join-Path $ProjectRoot 'out/egm-remediation-2026-11-30'
+$taskResults = if ($ResultsDirectory) { $ResultsDirectory } else { Join-Path $ProjectRoot 'out/egm-remediation-2026-11-30' }
 New-Item -ItemType Directory -Force -Path $taskResults | Out-Null
 $taskApk = Join-Path $taskResults 'egm-regression.apk'
 if (-not $SkipBuild) {

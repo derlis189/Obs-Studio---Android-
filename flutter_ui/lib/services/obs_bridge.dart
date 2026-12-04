@@ -306,7 +306,11 @@ class ObsStudioState {
   final int systemRamUsedMb;
   final int javaHeapUsedMb;
   final int javaHeapMaxMb;
+  final bool canUndo;
+  final bool canRedo;
   final bool lowMemory;
+  final String screenCaptureStatus;
+  final String appVersion;
   final String activeScene;
   final String previewScene;
   final List<String> scenes;
@@ -357,7 +361,11 @@ class ObsStudioState {
     this.systemRamUsedMb = 0,
     this.javaHeapUsedMb = 0,
     this.javaHeapMaxMb = 0,
+    this.canUndo = false,
+    this.canRedo = false,
     this.lowMemory = false,
+    this.screenCaptureStatus = 'stopped',
+    this.appVersion = '',
     this.activeScene = '',
     this.previewScene = '',
     this.scenes = const [],
@@ -428,17 +436,21 @@ class ObsStudioState {
       tempC: (health['temp_c'] as num?)?.toDouble() ?? 0.0,
       battery: (health['battery'] as num?)?.toInt() ?? -1,
       charging: (health['charging'] as bool?) ?? false,
-      ramMb: (health['process_pss_mb'] as num?)?.toInt() ??
+      ramMb:
+          (health['process_pss_mb'] as num?)?.toInt() ??
           ((health['java_heap_mb'] as num?)?.toInt() ?? 0) +
               ((health['native_heap_mb'] as num?)?.toInt() ?? 0),
-      systemRamTotalMb:
-          (health['system_ram_total_mb'] as num?)?.toInt() ?? 0,
+      systemRamTotalMb: (health['system_ram_total_mb'] as num?)?.toInt() ?? 0,
       systemRamAvailableMb:
           (health['system_ram_available_mb'] as num?)?.toInt() ?? 0,
       systemRamUsedMb: (health['system_ram_used_mb'] as num?)?.toInt() ?? 0,
       javaHeapUsedMb: (health['java_heap_mb'] as num?)?.toInt() ?? 0,
       javaHeapMaxMb: (health['java_heap_max_mb'] as num?)?.toInt() ?? 0,
+      canUndo: (j['canUndo'] as bool?) ?? false,
+      canRedo: (j['canRedo'] as bool?) ?? false,
       lowMemory: (health['low_memory'] as bool?) ?? false,
+      screenCaptureStatus: (health['screen_capture'] as String?) ?? 'stopped',
+      appVersion: (health['app_version'] as String?) ?? '',
       activeScene: (j['activeScene'] as String?) ?? '',
       previewScene: (j['previewScene'] as String?) ?? '',
       scenes: parsedScenes,
@@ -883,6 +895,10 @@ class ObsBridge {
     try {
       await _channel.invokeMethod<void>('setDefaultUiMode', {'mode': mode});
     } catch (_) {}
+  }
+
+  Future<void> requestScreenCapture() async {
+    await _channel.invokeMethod<void>('requestScreenCapture');
   }
 
   Future<void> openWebRemoteQr() async {

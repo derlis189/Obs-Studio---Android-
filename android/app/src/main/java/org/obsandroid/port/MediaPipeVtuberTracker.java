@@ -58,11 +58,19 @@ final class MediaPipeVtuberTracker {
     private static long sLastSubmitMs = 0L;
     private static long sLastTimestampMs = 0L;
     private static int sFrameCounter = 0;
+    private static final SourceWorkBudget sWorkBudget = new SourceWorkBudget();
     private static int sHandStreakL = 0;
     private static int sHandStreakR = 0;
     private static float sPrevWristX = 0.5f;
     private static float sPitchBaseline = 0f;
     private static boolean sHasPitchBaseline = false;
+
+    static org.json.JSONObject performanceStats() {
+        org.json.JSONObject stats = new org.json.JSONObject();
+        try { stats.put("service_ms", sWorkBudget.serviceMs()).put("samples", sWorkBudget.samples()); }
+        catch (org.json.JSONException ignored) { }
+        return stats;
+    }
 
     private static int getSensorOrientation(Context ctx, boolean front) {
         int cached = front ? sFrontSensorOrient : sBackSensorOrient;
@@ -244,10 +252,12 @@ final class MediaPipeVtuberTracker {
 
         long now = SystemClock.uptimeMillis();
         // Keep ~20 Hz smooth tracking in normal/warm states; throttle gently only in critical heat
-        final long minIntervalMs = sThermalTier >= 3 ? 66L : 48L;
+        final long minIntervalMs = Math.max(sThermalTier >= 3 ? 66L : 48L,
+            sWorkBudget.intervalMs(21, 21, 1, System.nanoTime(), true));
         if (now - sLastSubmitMs < minIntervalMs) return true;
         if (!sBusy.compareAndSet(false, true)) return true;
         sLastSubmitMs = now;
+        final long workStartedNs = System.nanoTime();
 
         try {
             Image.Plane[] planes = img.getPlanes();
@@ -351,6 +361,8 @@ final class MediaPipeVtuberTracker {
                 } catch (Throwable t) {
                     Log.w(TAG, "MediaPipe inference error: " + t.getMessage());
                 } finally {
+                    long durationNs = System.nanoTime() - workStartedNs;
+                    sWorkBudget.observe(durationNs, durationNs);
                     sBusy.set(false);
                 }
             });

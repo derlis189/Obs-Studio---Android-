@@ -23,6 +23,7 @@
 #include "android-freeze-filter.h"
 #include "android-shader-filter.h"
 #include "android-audio-monitor.h"
+#include "android-scene-warmup.h"
 #include <GLES3/gl3.h>
 #include <util/platform-android.h>
 #include <malloc.h>
@@ -142,6 +143,7 @@ Java_org_obsandroid_port_NativeBridge_reopenSession(JNIEnv *, jclass)
 extern "C" __attribute__((visibility("default"))) void obs_android_prepare_shutdown()
 {
     if (g_shutdown_prepared.exchange(true, std::memory_order_acq_rel)) return;
+    android_scene_warmup_stop();
     android_session_close();
     detach_program_snapshot_now();
     {
@@ -619,9 +621,10 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_get_device_he
     } else if (jres) {
         const char *utf = env->GetStringUTFChars(jres, nullptr);
         if (utf) {
-            std::snprintf(out_buf, out_cap, "%s", utf);
+            const bool fits = std::strlen(utf) < out_cap;
+            if (fits) std::snprintf(out_buf, out_cap, "%s", utf);
             env->ReleaseStringUTFChars(jres, utf);
-            ok = true;
+            ok = fits;
         }
         env->DeleteLocalRef(jres);
     }
@@ -1330,10 +1333,12 @@ bool obs_module_load(void)
     android_freeze_filter_register();
     android_shader_filter_register();
     android_audio_monitor_register();
+    android_scene_warmup_start();
     return true;
 }
 void obs_module_unload(void)
 {
+    android_scene_warmup_stop();
     android_bg_removal_filter_shutdown();
     android_multistream_shutdown();
     android_iso_replay_shutdown();

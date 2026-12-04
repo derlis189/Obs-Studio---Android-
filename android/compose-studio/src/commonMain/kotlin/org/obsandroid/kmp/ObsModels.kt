@@ -13,13 +13,25 @@ data class ObsSourceItem(
     val y: Float = 0f,
     val w: Float = 0f,
     val h: Float = 0f,
+    val srcW: Int = 0,
+    val srcH: Int = 0,
+    val cropLeft: Int = 0,
+    val cropRight: Int = 0,
+    val cropTop: Int = 0,
+    val cropBottom: Int = 0,
 )
+
+@Immutable
+data class ObsSceneCollection(val id: String, val name: String)
 
 @Immutable
 data class ObsAudioChannel(
     val name: String,
     val volume: Float,
     val muted: Boolean,
+    val balance: Float = .5f,
+    val syncOffsetMs: Int = 0,
+    val audioMixers: Int = 1,
 )
 
 @Immutable
@@ -137,6 +149,10 @@ data class ObsStudioState(
     val battery: Int = -1,
     val charging: Boolean = false,
     val ramMb: Int = 0,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val screenCaptureStatus: String = "stopped",
+    val appVersion: String = "",
     val activeScene: String = "",
     val previewScene: String = "",
     val scenes: List<String> = emptyList(),
@@ -310,6 +326,7 @@ interface ObsStudioBridge {
     suspend fun getAudioLevels(): Map<String, ObsAudioLevel>
     suspend fun executeAction(action: String, params: Map<String, Any?> = emptyMap()): ObsActionResult
     suspend fun sceneSourceAction(action: String, params: Map<String, Any?> = emptyMap()): ObsActionResult
+    suspend fun getCollections(): Pair<String, List<ObsSceneCollection>> = "" to emptyList()
     suspend fun getCatalog(): ObsCatalog
     suspend fun getProperties(sourceName: String, filterName: String = ""): List<ObsProperty>
     suspend fun updateProperties(
@@ -352,6 +369,11 @@ interface ObsStudioBridge {
         extensions: List<String> = emptyList(),
     ): String? = null
 
+    fun setEditorBackHandler(handler: (() -> Unit)?) {}
+    fun requestScreenCapture() {}
+    fun triggerVtuberGesture(id: String) {}
+    fun setVtuberExpression(key: String, active: Boolean) {}
+    fun setVtuberFraming(framing: String) {}
     fun openFloatingChat()
     fun toggleFloatingSceneOverlay()
     fun openWebRemoteQr()

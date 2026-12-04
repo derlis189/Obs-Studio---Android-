@@ -1,0 +1,49 @@
+--- a/cmake/android/compilerconfig.cmake
++++ b/cmake/android/compilerconfig.cmake
+@@ -9,3 +9,8 @@
+   add_compile_options($<$<NOT:$<CONFIG:Debug>>:-flto=thin>)
+   add_link_options($<$<NOT:$<CONFIG:Debug>>:-flto=thin>)
+ endif()
++
++# Optional training/optimized builds share the same policy as the JNI library.
++if(OBS_ANDROID_PGO_CONFIG)
++  include("${OBS_ANDROID_PGO_CONFIG}")
++endif()
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -7211,7 +7211,7 @@
+ 		if (void *h = FindAndroidJni()) {
+ 			using HealthFn = bool (*)(char *, size_t);
+ 			if (auto fn = reinterpret_cast<HealthFn>(dlsym(h, "obs_android_get_device_health"))) {
+-				char buf[1024] = {};
++				char buf[16384] = {};
+ 				if (fn(buf, sizeof(buf)) && buf[0]) {
+ 					auto j = nlohmann::json::parse(buf, nullptr, false);
+ 					if (!j.is_discarded()) {
+@@ -9482,7 +9482,7 @@
+ 		if (void *jni = FindAndroidJni()) {
+ 			using HealthFn = bool (*)(char *, size_t);
+ 			if (auto fn = reinterpret_cast<HealthFn>(dlsym(jni, "obs_android_get_device_health"))) {
+-				char buf[512] = {};
++				char buf[16384] = {};
+ 				if (fn(buf, sizeof(buf)) && buf[0]) {
+ 					auto j = nlohmann::json::parse(buf, nullptr, false);
+ 					if (!j.is_discarded()) {
+@@ -9939,7 +9939,7 @@
+ 					auto fn = reinterpret_cast<HealthFn>(dlsym(h, "obs_android_get_device_health"));
+ 					if (!fn)
+ 						return;
+-					char buf[1024] = {};
++					char buf[16384] = {};
+ 					if (!fn(buf, sizeof(buf)) || !buf[0])
+ 						return;
+ 					try {
+@@ -11141,7 +11141,7 @@
+ 		if (void *h = FindAndroidJni()) {
+ 			using HealthFn = bool (*)(char *, size_t);
+ 			auto fn = reinterpret_cast<HealthFn>(dlsym(h, "obs_android_get_device_health"));
+-			char buf[256] = {};
++			char buf[16384] = {};
+ 			if (fn && fn(buf, sizeof(buf)) && buf[0]) {
+ 				try {
+ 					const auto j = nlohmann::json::parse(buf);

@@ -1,0 +1,72 @@
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -5098,8 +5098,14 @@
+ 	QTimer::singleShot(450, mainWindow, [mainWindow]() {
+ 		if (auto *sources = mainWindow->findChild<QToolBar *>(QStringLiteral("sourcesToolbar"))) {
+ 			auto *crop = new QPushButton(QStringLiteral("Recortar"), sources);
+-			crop->setObjectName(QStringLiteral("androidTouchCropButton"));
+-			crop->setMinimumHeight(44);
++            auto *capture = new QPushButton(QStringLiteral("Pantalla"), sources);
++            capture->setToolTip(QStringLiteral("Solicitar permiso de captura de pantalla"));
++            sources->addWidget(capture);
++            QObject::connect(capture, &QPushButton::clicked, mainWindow, [] {
++                QJniObject::callStaticMethod<void>("org/obsandroid/port/QtObsActivity", "requestScreenCapture", "()V");
++            });
++            crop->setObjectName(QStringLiteral("androidTouchCropButton"));
++            crop->setMinimumHeight(44);
+ 			sources->addWidget(crop);
+ 			QObject::connect(crop, &QPushButton::clicked, mainWindow, [mainWindow]() { OpenAndroidTouchCrop(mainWindow); });
+ 		}
+@@ -9796,6 +9802,15 @@
+     QMenu *menuAudioColor = nullptr;
+     QMenu *menuSys = nullptr;
+     if (toolsMenu) {
++        auto *buildInfo = toolsMenu->addAction(QStringLiteral("Versión de OBS Android..."));
++        QObject::connect(buildInfo, &QAction::triggered, mainWindow, [mainWindow] {
++            const auto version = QJniObject::callStaticObjectMethod("org/obsandroid/port/QtObsActivity", "getBuildIdentity", "()Ljava/lang/String;");
++            QMessageBox::information(mainWindow, QStringLiteral("Versión instalada"), version.toString());
++        });
++        auto *screenCapture = toolsMenu->addAction(QStringLiteral("Activar / reanudar captura de pantalla..."));
++        QObject::connect(screenCapture, &QAction::triggered, mainWindow, [] {
++            QJniObject::callStaticMethod<void>("org/obsandroid/port/QtObsActivity", "requestScreenCapture", "()V");
++        });
+         auto *crop = toolsMenu->addAction(QStringLiteral("Recorte táctil de fuente..."));
+         QObject::connect(crop, &QAction::triggered, mainWindow, [mainWindow]() { OpenAndroidTouchCrop(mainWindow); });
+         toolsMenu->addSeparator();
+--- a/frontend/utility/android-touch-crop.hpp
++++ b/frontend/utility/android-touch-crop.hpp
+@@ -78,7 +78,7 @@
+ 		body->setEnabled(enabled);
+ 		hint->setText(!exists ? QStringLiteral("La fuente ya no está disponible. Cierra este panel.") :
+ 			obs_sceneitem_locked(item) ? QStringLiteral("Desbloquea la fuente para recortarla.") :
+-			!enabled ? QStringLiteral("Esperando las dimensiones de la fuente de video.") :
++			!enabled ? QStringLiteral("Activa la fuente para recibir video. Para Pantalla, pulsa Pantalla en la barra de Fuentes.") :
+ 			QStringLiteral("Desliza cada borde. − y + ajustan con precisión. La vista previa cambia en vivo."));
+ 		obs_sceneitem_crop c{};
+ 		obs_sceneitem_get_crop(item, &c);
+--- a/frontend/widgets/OBSBasic_SceneCollections.cpp
++++ b/frontend/widgets/OBSBasic_SceneCollections.cpp
+@@ -924,6 +924,9 @@
+ 	OBSDataArrayAutoRelease quickTransitionData = SaveQuickTransitions();
+ 
+ 	obs_data_set_string(saveData, "current_transition", obs_source_get_name(transition));
++#ifdef __ANDROID__
++    obs_data_set_string(saveData, "android_current_transition_id", obs_source_get_id(transition));
++#endif
+ 	obs_data_set_int(saveData, "transition_duration", transitionDuration);
+ 	obs_data_set_array(saveData, "transitions", transitionsData);
+ 	obs_data_set_array(saveData, "quick_transitions", quickTransitionData);
+@@ -1243,6 +1246,13 @@
+ 	const char *sceneName = obs_data_get_string(data, "current_scene");
+ 	const char *programSceneName = obs_data_get_string(data, "current_program_scene");
+ 	const char *transitionName = obs_data_get_string(data, "current_transition");
++#ifdef __ANDROID__
++    const char *sharedTransitionId = obs_data_get_string(data, "android_current_transition_id");
++    if (strcmp(sharedTransitionId, "fade_transition") == 0)
++        transitionName = obs_source_get_name(fadeTransition);
++    else if (strcmp(sharedTransitionId, "cut_transition") == 0)
++        transitionName = obs_source_get_name(cutTransition);
++#endif
+ 
+ 	if (!opt_starting_scene.empty()) {
+ 		programSceneName = opt_starting_scene.c_str();

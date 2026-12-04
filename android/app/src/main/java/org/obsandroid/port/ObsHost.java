@@ -261,14 +261,7 @@ public final class ObsHost {
                             if (parsed >= 720 && parsed <= 2560) sPendingScreenMaxDim = parsed;
                         } catch (NumberFormatException ignored) {}
                     }
-                    if (enabled && !CaptureService.screenActive && act != null) {
-                        MediaProjectionManager mgr = act.getSystemService(MediaProjectionManager.class);
-                        if (mgr != null) {
-                            act.startActivityForResult(mgr.createScreenCaptureIntent(), wantAudio ? 203 : 202);
-                        }
-                    } else if (!enabled && CaptureService.screenActive) {
-                        ctx.startService(new Intent(ctx, CaptureService.class).setAction(CaptureService.SCREEN));
-                    }
+                    ScreenCaptureController.configure(ctx, kind, enabled, wantAudio, sPendingScreenMaxDim);
                 } else if (kind == 4) {
                     if (!enabled && !CaptureService.isCapturing()) return;
                     ctx.startService(new Intent(ctx, CaptureService.class)
@@ -399,10 +392,17 @@ public final class ObsHost {
             float headroom = ThermalController.thermalHeadroom();
             if (Float.isFinite(headroom)) result.put("thermal_headroom", headroom);
             result.put("thermal", thermal);
+            result.put("screen_capture", ScreenCaptureController.status());
+            result.put("app_version", BuildConfig.VERSION_NAME);
             result.put("adaptive_performance", new org.json.JSONObject(NativeBridge.getPerformanceHintsStats()));
             org.json.JSONObject transfers = new org.json.JSONObject(NativeBridge.getGpuTransferStats());
             transfers.put("pending_images", GpuImageLease.pendingImages());
             result.put("gpu_transfers", transfers);
+            result.put("browser_work", BrowserSourceManager.performanceStats());
+            result.put("graphics_work", LiveGraphicsManager.performanceStats());
+            result.put("segmentation_work", BgSegmenterManager.performanceStats());
+            result.put("tracking_work", MediaPipeVtuberTracker.performanceStats());
+            result.put("production_work", new org.json.JSONObject(NativeBridge.getProductionPerformanceStats()));
             result.put("temp_c", tempC);
             result.put("battery", battery);
             result.put("charging", charging);

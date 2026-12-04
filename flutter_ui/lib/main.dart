@@ -114,6 +114,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   bool _hasDesktopFallback = true;
   String _defaultUiMode = 'flutter';
   String _activeVtuberGesture = '';
+  final _cropPreviewTexture = ValueNotifier<int?>(null);
   final Map<String, bool> _vtuberExpr = {
     'happy': false,
     'star': false,
@@ -420,6 +421,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           next.sources.any((s) => s.id == _selectedSourceId);
       setState(() {
         _state = next;
+        _cropPreviewTexture.value = next.studioMode
+            ? _studioPreviewTextureId
+            : _previewTextureId;
         _extraActiveStreams = ms.extraActiveCount;
         if (!keepSel) _selectedSourceId = null;
       });
@@ -448,6 +452,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     _pollTimer?.cancel();
     _vuTimer?.cancel();
     _tabController.dispose();
+    _cropPreviewTexture.dispose();
     unawaited(_bridge.setSafeLockMode(locked: false, dimScreen: false));
     _bridge.detachStudioPreview();
     _bridge.detachPreview();
@@ -567,6 +572,62 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Future<void> _promptCreateScene() async {
     await _withDockSuspended(() async {
+      final profile = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('Preparar escena'),
+          children: [
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: Text(
+                '1. Prepara las fuentes. 2. Configura el destino en Emisión. 3. Comprueba el video y el audio antes de iniciar. La cámara usa 720p30; se conserva el lienzo actual.',
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, 'camera'),
+              child: const SizedBox(
+                height: 48,
+                child: Center(child: Text('Crear Cámara + Micrófono')),
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, 'screen_camera'),
+              child: const SizedBox(
+                height: 48,
+                child: Center(
+                  child: Text('Crear Pantalla + Cámara + Micrófono'),
+                ),
+              ),
+            ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, 'empty'),
+              child: const SizedBox(
+                height: 48,
+                child: Center(child: Text('Crear escena vacía')),
+              ),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+          ],
+        ),
+      );
+      if (profile == null) return;
+      if (profile != 'empty') {
+        final result = await _bridge.sceneSourceAction({
+          'action': 'prepare_mobile_profile',
+          'profile': profile,
+        });
+        await _refreshState();
+        _showSnack(
+          result['ok'] == true
+              ? 'Escena preparada. Revisa los permisos y configura el destino en Emisión.'
+              : (result['error'] as String? ?? 'No se pudo preparar la escena'),
+          isError: result['ok'] != true,
+        );
+        return;
+      }
       final name = await _showTextPromptDialog(
         title: 'Nueva escena',
         labelText: 'Nombre de la escena',
@@ -735,14 +796,44 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         await _refreshState();
       },
       onFineTune: () => _withDockSuspended(() async {
+        _cropPreviewTexture.value = _state.studioMode
+            ? _studioPreviewTextureId
+            : _previewTextureId;
         await showTransformEditorSheet(
           context: context,
           bridge: _bridge,
           palette: _p,
           source: sel,
+          scene: _state.studioMode ? _state.previewScene : _state.activeScene,
+          preview: ValueListenableBuilder<int?>(
+            valueListenable: _cropPreviewTexture,
+            builder: (_, id, _) => id == null
+                ? const Center(child: Text('Vista previa no disponible'))
+                : Center(
+                    child: AspectRatio(
+                      aspectRatio: _state.baseH > 0 ? _state.baseW / _state.baseH : 16 / 9,
+                      child: Texture(
+                        textureId: id,
+                        filterQuality: FilterQuality.medium,
+                      ),
+                    ),
+                  ),
+          ),
           onUpdated: _refreshState,
         );
       }),
+      onUndo: !_state.canUndo
+          ? null
+          : () async {
+              await _bridge.sceneSourceAction({'action': 'undo_transform'});
+              await _refreshState();
+            },
+      onRedo: !_state.canRedo
+          ? null
+          : () async {
+              await _bridge.sceneSourceAction({'action': 'redo_transform'});
+              await _refreshState();
+            },
       onClose: () => setState(() => _selectedSourceId = null),
     );
   }
@@ -767,6 +858,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   ? Column(
                       children: [
                         _buildTopBar(),
+                        if (![
+                          'stopped',
+                          'active',
+                        ].contains(_state.screenCaptureStatus))
+                          _buildScreenCaptureBanner(),
                         Expanded(
                           child: Padding(
                             padding: const EdgeInsets.all(8),
@@ -778,6 +874,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   : Column(
                       children: [
                         _buildTopBar(),
+                        if (![
+                          'stopped',
+                          'active',
+                        ].contains(_state.screenCaptureStatus))
+                          _buildScreenCaptureBanner(),
                         Expanded(
                           child: isLandscape
                               ? Row(
@@ -793,7 +894,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         ),
                                         child: Column(
                                           children: [
-                                            Expanded(child: _buildPreviewCard()),
+                                            Expanded(
+                                              child: _buildPreviewCard(),
+                                            ),
                                             if (hasSel) ...[
                                               const SizedBox(height: 5),
                                               _buildSelectedTransformBar(),
@@ -885,8 +988,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 dimScreen: _safeLockDimScreen,
                 onPausePreviewChanged: (v) =>
                     _updateSafeLockOptions(pausePreview: v),
-                onDimScreenChanged: (v) =>
-                    _updateSafeLockOptions(dimScreen: v),
+                onDimScreenChanged: (v) => _updateSafeLockOptions(dimScreen: v),
                 onUnlock: _exitSafeLock,
               ),
             ),
@@ -896,6 +998,27 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   ObsThemePalette get _p => widget.palette;
+
+  Widget _buildScreenCaptureBanner() => Material(
+    color: _p.bgBase,
+    child: ListTile(
+      dense: true,
+      leading: const Icon(Icons.screen_share),
+      title: const Text('La fuente Pantalla necesita autorización'),
+      trailing: TextButton(
+        onPressed: _state.screenCaptureStatus == 'requesting'
+            ? null
+            : () async {
+                await _bridge.requestScreenCapture();
+              },
+        child: Text(
+          _state.screenCaptureStatus == 'requesting'
+              ? 'Esperando permiso'
+              : 'Activar pantalla',
+        ),
+      ),
+    ),
+  );
 
   Widget _buildTopBar() {
     return Container(
@@ -1019,11 +1142,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               minimumSize: const Size(0, 30),
             ),
             onPressed: _confirmAndSwitchToCompose,
-            icon: Icon(
-              Icons.bolt_rounded,
-              size: 14,
-              color: _p.primaryLight,
-            ),
+            icon: Icon(Icons.bolt_rounded, size: 14, color: _p.primaryLight),
             label: const Text(
               'Compose',
               style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
@@ -1058,13 +1177,21 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             visualDensity: VisualDensity.compact,
             tooltip: 'Modo Directo Seguro (Bloquear pantalla)',
             onPressed: _enterSafeLock,
-            icon: Icon(Icons.lock_outline_rounded, size: 19, color: _p.recAmber),
+            icon: Icon(
+              Icons.lock_outline_rounded,
+              size: 19,
+              color: _p.recAmber,
+            ),
           ),
           IconButton(
             visualDensity: VisualDensity.compact,
             tooltip: 'Director Deck en Vivo',
             onPressed: _openDirectorDeck,
-            icon: Icon(Icons.grid_view_rounded, size: 19, color: _p.primaryLight),
+            icon: Icon(
+              Icons.grid_view_rounded,
+              size: 19,
+              color: _p.primaryLight,
+            ),
           ),
           IconButton(
             visualDensity: VisualDensity.compact,
@@ -2454,7 +2581,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   itemCount: _state.sources.length,
                   separatorBuilder: (_, _) => const SizedBox(height: 4),
                   itemBuilder: (ctx, i) {
-                    final src = _state.sources[i];
+                    // Engine enumeration is bottom-to-top; present the layer
+                    // stack top-to-bottom, matching Qt and Compose.
+                    final src = _state.sources[_state.sources.length - 1 - i];
                     final isSelected = src.id == _selectedSourceId;
                     return Container(
                       padding: const EdgeInsets.symmetric(
@@ -4386,7 +4515,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
     final textAlpha = dim ? 0.78 : 1.0;
     final drift = _driftOffsets[(_elapsedSecs ~/ 60) % _driftOffsets.length];
 
-    final healthParts = <String>[];
+    final healthParts = <String>[if (st.appVersion.isNotEmpty) st.appVersion];
     if (st.battery >= 0) {
       healthParts.add('Batería: ${st.battery}%${st.charging ? "+" : ""}');
     }

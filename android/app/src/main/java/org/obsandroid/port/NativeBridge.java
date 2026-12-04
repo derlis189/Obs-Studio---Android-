@@ -13,6 +13,8 @@ final class NativeBridge {
     static native void setPerformanceHintsEnabled(boolean enabled);
     static native String getPerformanceHintsStats();
     static native String getGpuTransferStats();
+    static native String getProductionPerformanceStats();
+    static native int dumpPgoProfiles();
     static native boolean hasActiveVideoOutputs();
     static native void registerNdiHost(Class<?> hostClass);
     static native boolean reloadNdiRuntime(String libPath);
@@ -38,6 +40,7 @@ final class NativeBridge {
     static native void onDirectoryPicked(long requestId, String path);
     static native void pushBrowserAudio(long id, byte[] pcm, int channels, int sampleRate, long timestamp);
     static native boolean pushBrowserBitmap(long instanceId, android.graphics.Bitmap bitmap);
+    static native float getBrowserCaptureScale(long instanceId);
     static native int pushBrowserHardwareBuffer(long instanceId, android.hardware.HardwareBuffer buffer, int width, int height, boolean allowAsync);
     static native boolean pushVtuberArray(long id, byte[] bytes, int offset, int width, int height, boolean flip);
     static native boolean pushVtuberBitmap(long instanceId, android.graphics.Bitmap bitmap);

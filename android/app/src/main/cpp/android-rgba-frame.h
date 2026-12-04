@@ -14,7 +14,7 @@ public:
     ~AndroidRgbaFrame();
     bool submit(const uint8_t *pixels, uint32_t width, uint32_t height, uint32_t stride, bool premultiplied, bool flip = false);
     bool submitBitmap(JNIEnv *env, jobject bitmap);
-    void render();
+    void render(uint32_t display_width = 0, uint32_t display_height = 0);
     uint32_t width() const;
     uint32_t height() const;
 };

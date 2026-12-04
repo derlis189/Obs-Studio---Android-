@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([string]$SdkRoot, [switch]$CoreOnly, [switch]$Streaming, [switch]$Editor, [switch]$Frontend)
+param([string]$SdkRoot, [switch]$CoreOnly, [switch]$Streaming, [switch]$Editor, [switch]$Frontend,
+      [ValidateSet('OFF', 'GENERATE', 'USE')][string]$PgoMode = 'OFF', [string]$PgoProfile)
 . (Join-Path $PSScriptRoot 'common.ps1')
 $SdkRoot = Resolve-AndroidSdk $SdkRoot
+if ($PgoMode -eq 'USE') {
+    if (-not $PgoProfile -or -not (Test-Path -LiteralPath $PgoProfile -PathType Leaf)) { throw 'PGO USE requires a merged .profdata file.' }
+    $PgoProfile = (Resolve-Path -LiteralPath $PgoProfile).Path
+}
 $cmake = Join-Path $ProjectRoot 'tools/cmake-3.30.8-windows-x86_64/bin/cmake.exe'
 $source = Join-Path $ProjectRoot 'out/src/obs-studio'
 $build = Join-Path $ProjectRoot 'out/libobs-arm64'
@@ -44,10 +49,13 @@ if ($Editor) {
     $common += "-DOBS_STROKE_GLOW_SHADOW_SOURCE_DIR=$ProjectRoot/out/stroke-glow-shadow-src"
     $common += "-DOBS_COMPOSITE_BLUR_SOURCE_DIR=$ProjectRoot/out/composite-blur-src"
 }
+$common += @("-DOBS_ANDROID_PGO_CONFIG=$ProjectRoot/android/cmake/ObsPgo.cmake", "-DOBS_ANDROID_PGO_MODE=$PgoMode", "-DOBS_ANDROID_PGO_PROFILE=$PgoProfile")
 if ($Frontend) {
     $common += "-DOBS_SOURCE_CLONE_SOURCE_DIR=$ProjectRoot/out/source-clone-src"
     $common += "-DOBS_DOWNSTREAM_KEYER_SOURCE_DIR=$ProjectRoot/out/downstream-keyer-src"
 }
+New-Item -ItemType Directory -Force -Path $build | Out-Null
+@{ mode = 'INCOMPLETE' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $build 'pgo-build.json') -Encoding utf8
 $result = Invoke-Recorded $cmake $common (Join-Path $logs 'libobs-configure.log')
 if ($result.exitCode) { throw "OBS configure failed: $($result.log)" }
 $targets = @('libobs', 'obs-android-core-test')
@@ -60,3 +68,5 @@ if ($Editor) { $targets += 'obs-composite-blur' }
 if ($Frontend) { $targets += @('obs-frontend-api', 'obs-studio', 'source-clone', 'downstream-keyer') }
 $result = Invoke-Recorded $cmake (@('--build', $build, '--target') + $targets + @('--parallel', '6')) (Join-Path $logs 'libobs-build.log')
 if ($result.exitCode) { throw "OBS compile/link failed: $($result.log)" }
+@{ mode = $PgoMode; profile = $PgoProfile; profileSha256 = $(if ($PgoMode -eq 'USE') { (Get-FileHash -LiteralPath $PgoProfile -Algorithm SHA256).Hash } else { '' }) } |
+    ConvertTo-Json | Set-Content -LiteralPath (Join-Path $build 'pgo-build.json') -Encoding utf8

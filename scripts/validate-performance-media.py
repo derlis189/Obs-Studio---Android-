@@ -18,9 +18,17 @@ def validate(run):
     samples = report['samples']
     assert all(s['recording_active'] and s['fps'] >= 27 for s in samples[2:])
     assert all(s['encoders']['active_cpu_video_codecs'] == 0 for s in samples)
-    if (run / 'interruption.json').exists():
-        assert any(s.get('__perf_b', {}).get('reconnecting') for s in samples)
-        assert samples[-1]['__perf_b']['active'] and samples[-1]['__perf_a']['active']
+    interruption = run / 'interruption.json'
+    recovery_seconds = None
+    if interruption.exists():
+        cut = json.loads(interruption.read_text(encoding='utf-8'))['after_second']
+        recovery_started = next(s['second'] for s in samples if s['second'] >= cut and
+                                s.get('__perf_b', {}).get('reconnecting'))
+        recovered = next(s['second'] for s in samples if s['second'] > recovery_started and
+                         all(s.get(target, {}).get('active') and not s[target].get('reconnecting')
+                             for target in ('__perf_a', '__perf_b')))
+        recovery_seconds = recovered - cut
+        assert all(samples[-1][target]['active'] for target in ('__perf_a', '__perf_b'))
     recording = next(run.glob('recording-*.mp4'))
     files = [recording] + sorted((run / 'received').glob('*.flv'))
     assert len(files) >= 3, 'Missing received media'
@@ -32,7 +40,7 @@ def validate(run):
             '-of', 'json', str(media)]))
         video = next(s for s in info['streams'] if s['codec_name'] == 'h264')
         audio = next(s for s in info['streams'] if s['codec_name'] == 'aac')
-        width, height = (720, 1280) if media.name.startswith(('perf_d-', 'perf_e-')) else (1920, 1080)
+        width, height = (720, 1280) if media.name.startswith(('perf_d-', 'perf_e-')) else (report['begin'].get('output_width', 1920), report['begin'].get('output_height', 1080))
         assert (video['width'], video['height']) == (width, height)
         assert int(audio['sample_rate']) == 48000 and audio['channels'] == 2
         packets = {i: [p for p in info['packets'] if p['stream_index'] == i and 'pts_time' in p]
@@ -56,16 +64,40 @@ def validate(run):
         frames = int(progress['frame'].strip())
         assert frames >= vd * 29, 'Missing decoded frames'
         result = {'pass': True, 'file': media.name, 'video_frames': frames, 'width': width, 'height': height,
-            'video_duration': round(vd, 3), 'audio_duration': round(ad, 3), 'keyframes': len(keys),
+            'video_duration': round(vd, 3), 'audio_duration': round(ad, 3),
+            'observed_fps': round(frames / vd, 3), 'duration_delta_av_ms': round((vd - ad) * 1000),
+            'keyframes': len(keys),
             'max_keyframe_gap': round(gap, 3), 'decode_errors': 0, 'decode_seconds': round(time.monotonic() - started, 1)}
         results.append(result)
         (run / 'decoded-host.json').write_text(json.dumps(results, indent=2), encoding='utf-8')
         print('HOST_MEDIA_PASS ' + json.dumps(result), flush=True)
+    def counter_increase(channel, field):
+        total = 0
+        previous = 0
+        for sample in samples:
+            current = sample.get(channel, {}).get(field, 0)
+            # Reconnecting may reset an output's counters.
+            total += current - previous if current >= previous else current
+            previous = current
+        return total
+
+    rtmp_stats = []
+    for target in ('__perf_a', '__perf_b'):
+        frames = counter_increase(target, 'frames')
+        dropped = counter_increase(target, 'dropped')
+        rtmp_stats.append({'output': target, 'frames_reported': frames, 'drops_reported': dropped,
+                           'drops_percent': round(100 * dropped / max(frames, 1), 3)})
     summary = {'pass': True, 'decoder': 'host FFmpeg, complete video and audio', 'seconds': len(samples),
         'fps_min': min(s['fps'] for s in samples[2:]), 'decoded_files': len(results),
+        'render_ms_max': round(max(s['render_ms'] for s in samples), 3),
+        'encoder_ms_max': round(max(s['encoders'].get('encode_max_ms', 0) for s in samples), 3),
+        'rtmp_output_counters': rtmp_stats,
         'thermal_max': max(s['health']['thermal'] for s in samples),
         'battery_temp_start': samples[0]['health']['temp_c'], 'battery_temp_end': samples[-1]['health']['temp_c'],
-        'network_interrupted': (run / 'interruption.json').exists()}
+        'network_interrupted': interruption.exists(), 'recovery_seconds_after_cut': recovery_seconds,
+        'received_segments_at_99_percent_of_30_fps': all(r['observed_fps'] >= 29.7 for r in results[1:]),
+        'pss_mb_after_5_min': samples[min(len(samples) - 1, 299)]['health'].get('process_pss_mb'),
+        'pss_mb_end': samples[-1]['health'].get('process_pss_mb')}
     (run / 'summary-host.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
     print('HOST_PERFORMANCE_PASS ' + json.dumps(summary), flush=True)
 

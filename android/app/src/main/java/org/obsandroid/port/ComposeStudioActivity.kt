@@ -67,6 +67,7 @@ class ComposeStudioActivity : ComponentActivity() {
     private val engineDispatcher = engineExec.asCoroutineDispatcher()
     private val meterDispatcher = meterExec.asCoroutineDispatcher()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var editorBackCallback: androidx.activity.OnBackPressedCallback? = null
     private val foregroundState = mutableStateOf(true)
 
     @Volatile private var engineReady = false
@@ -85,6 +86,17 @@ class ComposeStudioActivity : ComponentActivity() {
             if (!engineReady || switchingMode) return@withContext ObsStudioState(connected = false)
             val raw = try { NativeBridge.flutterGetState() } catch (_: Throwable) { "" }
             parseState(raw)
+        }
+
+        override suspend fun getCollections(): Pair<String, List<ObsSceneCollection>> = withContext(engineDispatcher) {
+            if (!engineReady || switchingMode) return@withContext "" to emptyList()
+            val data = JSONObject(NativeBridge.flutterGetCollections())
+            val entries = data.optJSONArray("collections")
+            val collections = (0 until (entries?.length() ?: 0)).mapNotNull { index ->
+                val entry = entries?.optJSONObject(index) ?: return@mapNotNull null
+                ObsSceneCollection(entry.optString("id"), entry.optString("name"))
+            }
+            data.optString("current") to collections
         }
 
         override suspend fun getAudioLevels(): Map<String, ObsAudioLevel> = withContext(meterDispatcher) {
@@ -372,6 +384,29 @@ class ComposeStudioActivity : ComponentActivity() {
             return deferred.await()
         }
 
+        override fun triggerVtuberGesture(id: String) {
+            mainHandler.post { VtuberSourceManager.triggerQuickGesture(id, 4500) }
+        }
+        override fun setVtuberExpression(key: String, active: Boolean) {
+            mainHandler.post { VtuberSourceManager.triggerLive2dExpression(key, active) }
+        }
+        override fun setVtuberFraming(framing: String) {
+            engineExec.execute { NativeBridge.setVtuberFraming(framing) }
+        }
+        override fun requestScreenCapture() { ScreenCaptureController.request(this@ComposeStudioActivity) }
+        override fun setEditorBackHandler(handler: (() -> Unit)?) {
+            mainHandler.post {
+                editorBackCallback?.remove()
+                editorBackCallback = null
+                if (handler != null) {
+                    val callback = object : androidx.activity.OnBackPressedCallback(true) {
+                        override fun handleOnBackPressed() { handler() }
+                    }
+                    onBackPressedDispatcher.addCallback(this@ComposeStudioActivity, callback)
+                    editorBackCallback = callback
+                }
+            }
+        }
         override fun openFloatingChat() {
             mainHandler.post { FloatingChatOverlay.openConfig(this@ComposeStudioActivity) }
         }
@@ -912,6 +947,12 @@ class ComposeStudioActivity : ComponentActivity() {
                             y = o.optDouble("y", 0.0).toFloat(),
                             w = o.optDouble("w", 0.0).toFloat(),
                             h = o.optDouble("h", 0.0).toFloat(),
+                            srcW = o.optInt("srcW", 0),
+                            srcH = o.optInt("srcH", 0),
+                            cropLeft = o.optInt("cropLeft", 0),
+                            cropRight = o.optInt("cropRight", 0),
+                            cropTop = o.optInt("cropTop", 0),
+                            cropBottom = o.optInt("cropBottom", 0),
                         ),
                     )
                 }
@@ -929,6 +970,9 @@ class ComposeStudioActivity : ComponentActivity() {
                             name = o.optString("name", ""),
                             volume = o.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f),
                             muted = o.optBoolean("muted", false),
+                            balance = o.optDouble("balance", .5).toFloat(),
+                            syncOffsetMs = o.optInt("syncOffsetMs", 0),
+                            audioMixers = o.optInt("audioMixers", 1),
                         ),
                     )
                 }
@@ -985,6 +1029,10 @@ class ComposeStudioActivity : ComponentActivity() {
                 battery = health?.optInt("battery", -1) ?: -1,
                 charging = health?.optBoolean("charging", false) ?: false,
                 ramMb = if (pss > 0) pss else fallbackRam,
+                canUndo = j.optBoolean("canUndo", false),
+                canRedo = j.optBoolean("canRedo", false),
+                screenCaptureStatus = health?.optString("screen_capture", "stopped") ?: "stopped",
+                appVersion = health?.optString("app_version", "") ?: "",
                 activeScene = j.optString("activeScene", ""),
                 previewScene = j.optString("previewScene", ""),
                 scenes = scenes,

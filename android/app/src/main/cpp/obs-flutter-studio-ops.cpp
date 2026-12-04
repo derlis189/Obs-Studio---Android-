@@ -7,6 +7,8 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <optional>
 #include <cmath>
 #include <ctime>
 #include <fstream>
@@ -24,6 +26,148 @@ namespace {
 
 using json = nlohmann::json;
 std::mutex g_ops_mutex;
+
+void apply_requested_transform(obs_sceneitem_t *it, const json &req)
+{
+    obs_transform_info tf{};
+    obs_sceneitem_get_info2(it, &tf);
+    // get_info2 returns absolute coordinates. Reapplying an unchanged
+    // transform rounds relative positions, even for a crop-only edit.
+    bool infoChanged = false;
+    auto updateFloat = [&](const char *key, float &value) {
+        if (!req.contains(key)) return;
+        const float next = float(req.value(key, double(value)));
+        if (std::isfinite(next) && next != value) {
+            value = next;
+            infoChanged = true;
+        }
+    };
+    updateFloat("posX", tf.pos.x);
+    updateFloat("posY", tf.pos.y);
+    updateFloat("scaleX", tf.scale.x);
+    updateFloat("scaleY", tf.scale.y);
+    updateFloat("rot", tf.rot);
+    if (req.contains("boundsW") && req.contains("boundsH") && tf.bounds_type != OBS_BOUNDS_NONE) {
+        const float width = std::clamp(float(req.value("boundsW", double(tf.bounds.x))), 16.0f, 7680.0f);
+        const float height = std::clamp(float(req.value("boundsH", double(tf.bounds.y))), 16.0f, 4320.0f);
+        infoChanged |= width != tf.bounds.x || height != tf.bounds.y;
+        tf.bounds.x = width;
+        tf.bounds.y = height;
+    }
+    if (infoChanged) obs_sceneitem_set_info2(it, &tf);
+    if (req.contains("cropLeft") || req.contains("cropTop") ||
+        req.contains("cropRight") || req.contains("cropBottom")) {
+        obs_sceneitem_crop crop{};
+        obs_sceneitem_get_crop(it, &crop);
+        if (req.contains("cropLeft")) crop.left = std::max(0, req.value("cropLeft", crop.left));
+        if (req.contains("cropTop")) crop.top = std::max(0, req.value("cropTop", crop.top));
+        if (req.contains("cropRight")) crop.right = std::max(0, req.value("cropRight", crop.right));
+        if (req.contains("cropBottom")) crop.bottom = std::max(0, req.value("cropBottom", crop.bottom));
+        obs_source_t *source = obs_sceneitem_get_source(it);
+        const int width = int(obs_source_get_width(source));
+        const int height = int(obs_source_get_height(source));
+        if (width > 0) {
+            crop.left = std::clamp(crop.left, 0, width - 1);
+            crop.right = std::clamp(crop.right, 0, width - crop.left - 1);
+        }
+        if (height > 0) {
+            crop.top = std::clamp(crop.top, 0, height - 1);
+            crop.bottom = std::clamp(crop.bottom, 0, height - crop.top - 1);
+        }
+        obs_sceneitem_set_crop(it, &crop);
+    }
+}
+
+struct EditorState {
+    obs_transform_info info{};
+    obs_sceneitem_crop crop{};
+};
+struct EditorEdit {
+    std::string sceneUuid;
+    int64_t itemId;
+    EditorState before, after;
+};
+std::vector<EditorEdit> editorUndo, editorRedo;
+std::optional<EditorEdit> pendingEdit;
+std::atomic<unsigned> editorHistoryFlags{0};
+
+EditorState editor_state(obs_sceneitem_t *item)
+{
+    EditorState value;
+    obs_sceneitem_get_info2(item, &value.info);
+    obs_sceneitem_get_crop(item, &value.crop);
+    return value;
+}
+bool same_editor_info(const obs_transform_info &a, const obs_transform_info &b)
+{
+    return a.pos.x == b.pos.x && a.pos.y == b.pos.y && a.scale.x == b.scale.x && a.scale.y == b.scale.y &&
+        a.rot == b.rot && a.alignment == b.alignment && a.bounds_type == b.bounds_type &&
+        a.bounds.x == b.bounds.x && a.bounds.y == b.bounds.y && a.bounds_alignment == b.bounds_alignment &&
+        a.crop_to_bounds == b.crop_to_bounds;
+}
+bool same_editor_state(const EditorState &a, const EditorState &b)
+{
+    return same_editor_info(a.info, b.info) && a.crop.left == b.crop.left && a.crop.right == b.crop.right &&
+        a.crop.top == b.crop.top && a.crop.bottom == b.crop.bottom;
+}
+void update_history_flags()
+{
+    editorHistoryFlags.store((editorUndo.empty() ? 0u : 1u) | (editorRedo.empty() ? 0u : 2u));
+}
+void commit_editor_gesture()
+{
+    if (pendingEdit && !same_editor_state(pendingEdit->before, pendingEdit->after)) {
+        if (editorUndo.size() >= 64) editorUndo.erase(editorUndo.begin());
+        editorUndo.push_back(*pendingEdit);
+        editorRedo.clear();
+    }
+    pendingEdit.reset();
+    update_history_flags();
+}
+std::optional<EditorEdit> capture_editor_item(const json &req)
+{
+    std::string name = req.value("scene", obs_flutter_target_scene());
+    if (name.empty()) name = obs_flutter_target_scene();
+    obs_source_t *source = obs_get_source_by_name(name.c_str());
+    if (!source) return {};
+    obs_scene_t *scene = obs_scene_from_source(source);
+    obs_sceneitem_t *item = scene ? obs_scene_find_sceneitem_by_id(scene, req.value("id", int64_t(-1))) : nullptr;
+    std::optional<EditorEdit> out;
+    if (item && !obs_sceneitem_locked(item)) {
+        EditorEdit entry;
+        entry.sceneUuid = obs_source_get_uuid(source);
+        entry.itemId = obs_sceneitem_get_id(item);
+        entry.before = entry.after = editor_state(item);
+        out = entry;
+    }
+    obs_source_release(source);
+    return out;
+}
+bool restore_editor_history(bool redo)
+{
+    commit_editor_gesture();
+    auto &from = redo ? editorRedo : editorUndo;
+    auto &to = redo ? editorUndo : editorRedo;
+    if (from.empty()) return false;
+    EditorEdit edit = from.back();
+    obs_source_t *source = obs_get_source_by_uuid(edit.sceneUuid.c_str());
+    obs_scene_t *scene = source ? obs_scene_from_source(source) : nullptr;
+    obs_sceneitem_t *item = scene ? obs_scene_find_sceneitem_by_id(scene, edit.itemId) : nullptr;
+    if (!item) {
+        if (source) obs_source_release(source);
+        from.pop_back(); update_history_flags(); return false;
+    }
+    const auto &state = redo ? edit.after : edit.before;
+    const auto current = editor_state(item);
+    // Crop undo must not normalize or round the item's relative coordinates.
+    if (!same_editor_info(current.info, state.info)) obs_sceneitem_set_info2(item, &state.info);
+    obs_sceneitem_set_crop(item, &state.crop);
+    obs_source_release(source);
+    from.pop_back(); to.push_back(edit); update_history_flags();
+    obs_flutter_save_collection_merged();
+    return true;
+}
+
 
 std::string j2s(JNIEnv *env, jstring s)
 {
@@ -514,7 +658,135 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
     std::string err;
     std::string createdName;
 
-    if (act == "create_scene") {
+#ifdef OBS_ANDROID_EGM_TEST
+    if (act == "test_editor_transform") {
+        int passed = 0;
+        for (int mode : {int(OBS_BOUNDS_NONE), int(OBS_BOUNDS_STRETCH), int(OBS_BOUNDS_SCALE_INNER)}) {
+            for (float sign : {-1.0f, 1.0f}) {
+                obs_data_t *settings = obs_data_create();
+                obs_data_set_int(settings, "width", 1920);
+                obs_data_set_int(settings, "height", 1080);
+                obs_source_t *color = obs_source_create_private("color_source_v3", "Editor isolation fixture", settings);
+                obs_data_release(settings);
+                obs_scene_t *scene = obs_scene_create_private("Editor isolation scene");
+                if (!scene || !color) {
+                    if (scene) obs_scene_release(scene);
+                    if (color) obs_source_release(color);
+                    return env->NewStringUTF("{\"ok\":false,\"error\":\"Fixture unavailable\"}");
+                }
+                obs_sceneitem_t *item = obs_scene_add(scene, color);
+                obs_transform_info info{};
+                vec2_set(&info.pos, 881.019f, 331.333f);
+                vec2_set(&info.scale, sign * .733f, .571f);
+                info.rot = 27.25f;
+                info.alignment = OBS_ALIGN_TOP | OBS_ALIGN_LEFT;
+                info.bounds_type = obs_bounds_type(mode);
+                vec2_set(&info.bounds, 810.25f, 458.75f);
+                obs_sceneitem_set_info2(item, &info);
+                auto serialized = [&]() {
+                    obs_data_t *saved = obs_save_source(obs_scene_get_source(scene));
+                    json value = json::parse(obs_data_get_json(saved));
+                    obs_data_release(saved);
+                    return value["settings"]["items"][0];
+                };
+                json baseline = serialized();
+                apply_requested_transform(item, {{"cropLeft", 700}, {"cropRight", 200}, {"cropTop", 75}, {"cropBottom", 88}});
+                apply_requested_transform(item, {{"rot", double(info.rot)}, {"cropLeft", 0}, {"cropRight", 0}, {"cropTop", 0}, {"cropBottom", 0}});
+                bool unchanged = serialized() == baseline;
+                apply_requested_transform(item, {{"cropLeft", 1000000}, {"cropRight", 1000000}, {"cropTop", 1000000}, {"cropBottom", 1000000}});
+                obs_sceneitem_crop crop{};
+                obs_sceneitem_get_crop(item, &crop);
+                bool bounded = crop.left + crop.right == 1919 && crop.top + crop.bottom == 1079;
+                obs_scene_release(scene);
+                obs_source_release(color);
+                if (!unchanged || !bounded) {
+                    const std::string result = json({{"ok", false}, {"case", passed}, {"unchanged", unchanged}, {"bounded", bounded}}).dump();
+                    return env->NewStringUTF(result.c_str());
+                }
+                ++passed;
+            }
+        }
+        const std::string result = json({{"ok", true}, {"cases", passed}, {"checks", "relative coordinates, crop-only no-op, reflection, rotation, bounds and one-pixel limits"}}).dump();
+        return env->NewStringUTF(result.c_str());
+    }
+#endif
+
+    const bool editAction = act == "transform_set" || act == "transform_delta" || act == "transform_preset";
+    auto beforeEdit = editAction ? capture_editor_item(req) : std::optional<EditorEdit>{};
+
+    if (act == "undo_transform" || act == "redo_transform") {
+        ok = restore_editor_history(act == "redo_transform");
+        if (!ok) err = "No hay una edición disponible para restaurar.";
+    } else if (act == "prepare_mobile_profile") {
+        bool busy = false;
+        obs_enum_outputs([](void *p, obs_output_t *output) {
+            if (obs_output_active(output)) *static_cast<bool *>(p) = true;
+            return true;
+        }, &busy);
+        const std::string profile = req.value("profile", "camera");
+        if (busy) err = "Detén las salidas antes de preparar una escena.";
+        else if (profile != "camera" && profile != "screen_camera") err = "Perfil desconocido.";
+        else {
+            obs_video_info video{};
+            if (!obs_get_video_info(&video)) err = "El motor de video no está preparado.";
+            else {
+                const bool screen = profile == "screen_camera";
+                const std::string sceneName = unique_source_name(screen ? "Pantalla + Cámara" : "Cámara 720p30");
+                obs_scene_t *scene = obs_scene_create(sceneName.c_str());
+                std::vector<obs_source_t *> created;
+                auto addCapture = [&](const char *id, const char *label, bool pip) {
+                    obs_data_t *settings = obs_data_create();
+                    obs_data_set_bool(settings, "enabled", true);
+                    obs_data_set_bool(settings, "auto_fit", false);
+                    obs_data_set_int(settings, "cam_quality", 720);
+                    obs_data_set_int(settings, "cam_fps", 30);
+                    obs_data_set_int(settings, "screen_max_res", 1280);
+                    // Avoid two microphones; the microphone is a separate source.
+                    obs_data_set_bool(settings, "capture_audio", screen && std::string(id) == "android_screen");
+                    const std::string name = unique_source_name(label);
+                    obs_source_t *source = obs_source_create(id, name.c_str(), settings, nullptr);
+                    obs_data_release(settings);
+                    if (!source) return false;
+                    created.push_back(source);
+                    obs_sceneitem_t *item = obs_scene_add(scene, source);
+                    if (!item) return false;
+                    if (obs_source_get_output_flags(source) & OBS_SOURCE_VIDEO) {
+                        obs_transform_info info{};
+                        vec2_set(&info.pos, pip ? video.base_width * .68f : 0.f, pip ? video.base_height * .66f : 0.f);
+                        vec2_set(&info.scale, 1.f, 1.f);
+                        vec2_set(&info.bounds, video.base_width * (pip ? .3f : 1.f), video.base_height * (pip ? .3f : 1.f));
+                        info.alignment = OBS_ALIGN_TOP | OBS_ALIGN_LEFT;
+                        info.bounds_alignment = OBS_ALIGN_CENTER;
+                        info.bounds_type = OBS_BOUNDS_SCALE_INNER;
+                        obs_sceneitem_set_info2(item, &info);
+                    }
+                    return true;
+                };
+                bool globalMicrophone = false;
+                for (uint32_t channel = 1; channel <= 6; ++channel) {
+                    obs_source_t *global = obs_get_output_source(channel);
+                    if (global) {
+                        globalMicrophone |= std::string(obs_source_get_id(global)) == "android_microphone";
+                        obs_source_release(global);
+                    }
+                }
+                ok = scene && (!screen || addCapture("android_screen", "Pantalla preparada", false)) &&
+                    addCapture("android_camera", "Cámara preparada", screen) &&
+                    (globalMicrophone || addCapture("android_microphone", "Micrófono preparado", false));
+                if (ok) {
+                    createdName = sceneName;
+                    obs_flutter_switch_scene_by_name(sceneName);
+                    obs_flutter_save_collection_merged();
+                } else {
+                    if (scene) obs_source_remove(obs_scene_get_source(scene));
+                    for (auto *source : created) obs_source_remove(source);
+                    err = "No se pudo preparar la escena. Comprueba las fuentes disponibles.";
+                }
+                if (scene) obs_scene_release(scene);
+                for (auto *source : created) obs_source_release(source);
+            }
+        }
+    } else if (act == "create_scene") {
         std::string nm = unique_source_name(req.value("name", "Escena"));
         obs_scene_t *sc = obs_scene_create(nm.c_str());
         if (sc) {
@@ -746,34 +1018,15 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
     } else if (act == "transform_set") {
         int64_t itemId = req.value("id", int64_t(-1));
         bool shouldSave = req.value("save", true);
-        std::string targetScene = obs_flutter_target_scene();
+        // A touch editor stays bound to the scene it opened, even if Preview changes.
+        std::string targetScene = req.value("scene", obs_flutter_target_scene());
+        if (targetScene.empty()) targetScene = obs_flutter_target_scene();
         obs_source_t *scSrc = obs_get_source_by_name(targetScene.c_str());
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
             obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
             if (it && !obs_sceneitem_locked(it)) {
-                obs_transform_info tf{};
-                obs_sceneitem_get_info2(it, &tf);
-                if (req.contains("posX")) tf.pos.x = float(req.value("posX", double(tf.pos.x)));
-                if (req.contains("posY")) tf.pos.y = float(req.value("posY", double(tf.pos.y)));
-                if (req.contains("scaleX")) tf.scale.x = float(req.value("scaleX", double(tf.scale.x)));
-                if (req.contains("scaleY")) tf.scale.y = float(req.value("scaleY", double(tf.scale.y)));
-                if (req.contains("rot")) tf.rot = float(req.value("rot", double(tf.rot)));
-                if (req.contains("boundsW") && req.contains("boundsH") && tf.bounds_type != OBS_BOUNDS_NONE) {
-                    tf.bounds.x = std::clamp(float(req.value("boundsW", double(tf.bounds.x))), 16.0f, 7680.0f);
-                    tf.bounds.y = std::clamp(float(req.value("boundsH", double(tf.bounds.y))), 16.0f, 4320.0f);
-                }
-                obs_sceneitem_set_info2(it, &tf);
-                if (req.contains("cropLeft") || req.contains("cropTop") ||
-                    req.contains("cropRight") || req.contains("cropBottom")) {
-                    obs_sceneitem_crop crop{};
-                    obs_sceneitem_get_crop(it, &crop);
-                    if (req.contains("cropLeft")) crop.left = std::max(0, req.value("cropLeft", crop.left));
-                    if (req.contains("cropTop")) crop.top = std::max(0, req.value("cropTop", crop.top));
-                    if (req.contains("cropRight")) crop.right = std::max(0, req.value("cropRight", crop.right));
-                    if (req.contains("cropBottom")) crop.bottom = std::max(0, req.value("cropBottom", crop.bottom));
-                    obs_sceneitem_set_crop(it, &crop);
-                }
+                apply_requested_transform(it, req);
                 if (shouldSave) obs_flutter_save_collection_merged();
                 ok = true;
             }
@@ -870,6 +1123,19 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         ok = obs_flutter_rename_collection(oldName, newName, err);
     }
 
+    if (ok && beforeEdit) {
+        auto afterEdit = capture_editor_item(req);
+        if (afterEdit) {
+            if (pendingEdit && (pendingEdit->sceneUuid != beforeEdit->sceneUuid || pendingEdit->itemId != beforeEdit->itemId))
+                commit_editor_gesture();
+            if (!pendingEdit) pendingEdit = beforeEdit;
+            pendingEdit->after = afterEdit->after;
+            if (req.value("save", act != "transform_delta")) commit_editor_gesture();
+        }
+    }
+    if (ok && (act == "switch_collection" || act == "create_collection")) {
+        pendingEdit.reset(); editorUndo.clear(); editorRedo.clear(); update_history_flags();
+    }
     json resp = {{"ok", ok}};
     if (!err.empty()) resp["error"] = err;
     if (!createdName.empty()) resp["name"] = createdName;
@@ -1077,4 +1343,9 @@ Java_org_obsandroid_port_NativeBridge_flutterFilterAction(JNIEnv *env, jclass, j
     json out = {{"ok", ok}};
     if (!createdName.empty()) out["name"] = createdName;
     return env->NewStringUTF(out.dump().c_str());
+}
+
+extern "C" unsigned obs_android_editor_history_flags()
+{
+    return editorHistoryFlags.load();
 }

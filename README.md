@@ -27,6 +27,8 @@ El menú **Herramientas** está organizado en 4 categorías:
 
 ## Compilar y probar el port actual
 
+**Recorte sin teclado ni mouse:** selecciona una fuente y pulsa **Recortar** en Qt, Flutter o Compose. Los cuatro bordes tienen deslizadores y botones **− / +**, con pasos de **1 o 10 píxeles**, vista previa en vivo, **Quitar recorte** y **Volver al inicial**. Se conserva al menos un píxel de imagen y se respetan las fuentes bloqueadas. En Qt también está en **Herramientas → Recorte táctil de fuente…** y se puede deshacer la sesión de recorte después de cerrar el panel. [Implementación y verificación](docs/VERIFICACION-RECORTE-TACTIL-2026-12-04.md).
+
 Requiere Git, Android SDK 36, NDK `29.0.14206865`, JDK 21, Ninja, Gradle 8.13 y **Flutter 3.44.4 / Dart 3.12.2**, revisión `ad70ec4617166f1c38e5d2bfd388af71fda14f06`. Instala Qt 6.9.3 para Android ARM64 y su Qt anfitrión MinGW en `tools/qt6/6.9.3/android_arm64_v8a` y `tools/qt6/6.9.3/mingw_64`. En Windows puedes configurar `ANDROID_SDK_ROOT`, `JAVA_HOME`, `FLUTTER_ROOT` y, si es necesario, `GIT_BASH`. `build-apk.ps1 -FlutterPath <raíz-o-flutter.bat>` permite seleccionar otro SDK local y verifica la revisión fijada aun si hay AAR en caché. El AAR es generado: se reconstruye si cambian los hashes de fuentes, assets, pubspec/lock o el lock de dependencias. La preparación del SDK está en [Dependencias](docs/DEPENDENCIAS.md). CMake 3.30.8 se descarga con checksum mediante bootstrap. Las versiones de fuentes están fijadas en `source-lock.json` y `dependencies-lock.json`.
 
 ```powershell
@@ -87,6 +89,8 @@ El resultado completo queda en `out/phase1/report.json`, con comandos y errores 
 
 ## Documentación
 
+- [Consolidación móvil: recorte, permisos y resultados de rendimiento](docs/VERIFICACION-CONSOLIDACION-MOVIL-2026-12-04.md).
+- [Plan de consolidación móvil](docs/PLAN-CONSOLIDACION-MOVIL-2026-12-04.md).
 - [Prueba de viabilidad iOS (requiere macOS/Xcode)](ios/README.md).
 - [Arquitectura y bloqueos verificados](docs/ARQUITECTURA.md).
 - [Dependencias, herramientas y comandos](docs/DEPENDENCIAS.md).
@@ -98,6 +102,7 @@ El resultado completo queda en `out/phase1/report.json`, con comandos y errores 
 - [Navegador GPU y video real de VDO.Ninja](docs/VERIFICACION-NAVEGADOR-VDO-NINJA.md).
 - [Ahorro térmico de capturas y vistas previas](docs/VERIFICACION-AHORRO-TERMICO.md).
 - [Diagnóstico gráfico aislado y ADPF: implementación y pruebas](docs/VERIFICACION-GRAFICOS-ADPF-2026-12-01.md).
+- [Captura adaptativa, presupuestos por fuente, precarga, audio y PGO](docs/VERIFICACION-MEJORAS-JUEGOS-2026-12-03.md).
 - [Rendimiento, codificadores compartidos y ciclo de vida](docs/VERIFICACION-RENDIMIENTO-2026-11-25.md).
 - [Auditoría EGM del 30 de noviembre y correcciones](docs/audits/2026-11-30/goldfish_review_report.md).
 - [Auditoría técnica EGM v2 (post-remediación y hoja de ruta v3)](docs/AUDITORIA-EGM-2026-11-26.md).

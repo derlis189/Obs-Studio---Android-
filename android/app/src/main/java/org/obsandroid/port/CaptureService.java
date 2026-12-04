@@ -23,7 +23,7 @@ public final class CaptureService extends Service {
         CAMERA_CONFIG = "org.obsandroid.port.CAMERA_CONFIG", CAMERA_RECOVER = "org.obsandroid.port.CAMERA_RECOVER",
         CAMERA_RECONFIGURE = "org.obsandroid.port.CAMERA_RECONFIGURE",
         MIC_CONFIG = "org.obsandroid.port.MIC_CONFIG", UVC_CONFIG = "org.obsandroid.port.UVC_CONFIG",
-        SCREEN_AUDIO = "org.obsandroid.port.SCREEN_AUDIO", STREAM_KEEPALIVE = "org.obsandroid.port.STREAM_KEEPALIVE",
+        STOP_SCREEN = "org.obsandroid.port.STOP_SCREEN", SCREEN_AUDIO = "org.obsandroid.port.SCREEN_AUDIO", STREAM_KEEPALIVE = "org.obsandroid.port.STREAM_KEEPALIVE",
         SESSION_KEEPALIVE = "org.obsandroid.port.SESSION_KEEPALIVE";
     static volatile boolean cameraActive, cameraDesired, microphoneActive, screenActive, uvcActive, qtBroadcastActive, sessionBgActive;
     private static volatile boolean nativeShutdownRequested;
@@ -356,6 +356,7 @@ public final class CaptureService extends Service {
                 }
             } else if ("screen".equals(source) && (controller == null || controller == screen)) {
                 screenActive = false; ScreenController s = screen; screen = null; stopScreenAsync(s);
+                ScreenCaptureController.captureStopped(false);
             } else if ("uvc".equals(source) && (controller == null || controller == uvc)) {
                 uvcActive = false; UsbUvcController u = uvc; uvc = null; stopUvcAsync(u);
             } else {
@@ -545,16 +546,33 @@ public final class CaptureService extends Service {
                     int maxDim = intent.getIntExtra("maxDim", 0);
                     if (maxDim >= 720) screen.setMaxDimension(maxDim);
                 }
-            } else if (SCREEN.equals(action)) {
-                if (screenActive) { screenActive = false; ScreenController oldSc = screen; screen = null; stopScreenAsync(oldSc); foreground(); }
-                else {
-                    Intent consent = intent.getParcelableExtra("consent");
-                    if (consent == null) throw new IllegalArgumentException("A fresh MediaProjection consent is required");
-                    screenActive = true; foreground();
-                    screen = new ScreenController(this, () -> failed("screen"));
+            } else if (STOP_SCREEN.equals(action)) {
+                ScreenController previous = screen;
+                screen = null;
+                screenActive = false;
+                stopScreenAsync(previous);
+                ScreenCaptureController.captureStopped(false);
+                foreground();
+            } else if (SCREEN.equals(action) && !screenActive) {
+                Intent consent = intent.getParcelableExtra("consent");
+                if (consent == null) throw new IllegalArgumentException("A fresh MediaProjection consent is required");
+                screenActive = true;
+                try {
+                    foreground();
+                    final ScreenController[] ref = new ScreenController[1];
+                    ref[0] = new ScreenController(this, () -> failed("screen", ref[0]));
+                    screen = ref[0];
                     screen.start(intent.getIntExtra("resultCode", 0), consent,
                                  intent.getBooleanExtra("audio", false),
                                  intent.getIntExtra("maxDim", 1920));
+                } catch (RuntimeException error) {
+                    ScreenController previous = screen;
+                    screen = null;
+                    screenActive = false;
+                    stopScreenAsync(previous);
+                    ScreenCaptureController.captureStopped(true);
+                    foreground();
+                    throw error;
                 }
             } else if (SWITCH_CAMERA.equals(action)) {
                 front = !front;

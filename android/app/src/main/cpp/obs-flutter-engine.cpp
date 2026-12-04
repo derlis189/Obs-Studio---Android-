@@ -45,6 +45,7 @@
 #include "android-audio-monitor.h"
 #include "android-session-gate.h"
 #include "obs-flutter-engine.h"
+#include "android-scene-warmup.h"
 #include "android-output-keepalive.h"
 
 extern "C" void obs_android_prepare_shutdown();
@@ -55,6 +56,7 @@ void obs_android_egm_before_video_reset();
 extern "C" void obs_android_set_broadcast_keepalive(bool active);
 extern "C" void obs_android_on_recording_finished(const char *path);
 extern "C" void obs_android_register_ui_switch_handler(bool (*cb)(void));
+extern "C" unsigned obs_android_editor_history_flags();
 extern "C" bool obs_android_get_device_health(char *out_buf, size_t out_cap);
 extern "C" void obs_android_register_remote_handlers(
     bool (*state_cb)(char *, size_t), bool (*action_cb)(const char *, char *, size_t));
@@ -809,6 +811,37 @@ bool save_scene_collection_merged_locked()
                 ? g_preview_scene_name.c_str()
                 : g_active_scene_name.c_str());
     }
+    if (g_transition) {
+        obs_data_set_string(root, "current_transition", g_transition_name.c_str());
+        obs_data_set_string(root, "android_current_transition_id", g_transition_id.c_str());
+        obs_data_set_int(root, "transition_duration", g_transition_duration);
+        obs_data_array_t *previous = obs_data_get_array(root, "transitions");
+        obs_data_array_t *updated = obs_data_array_create();
+        obs_data_t *settings = obs_source_get_settings(g_transition);
+        bool matched = false;
+        for (size_t i = 0; i < obs_data_array_count(previous); ++i) {
+            obs_data_t *entry = obs_data_array_item(previous, i);
+            if (g_transition_name == obs_data_get_string(entry, "name") &&
+                g_transition_id == obs_data_get_string(entry, "id")) {
+                obs_data_set_obj(entry, "settings", settings);
+                matched = true;
+            }
+            obs_data_array_push_back(updated, entry);
+            obs_data_release(entry);
+        }
+        if (!matched && obs_source_configurable(g_transition)) {
+            obs_data_t *entry = obs_data_create();
+            obs_data_set_string(entry, "name", g_transition_name.c_str());
+            obs_data_set_string(entry, "id", g_transition_id.c_str());
+            obs_data_set_obj(entry, "settings", settings);
+            obs_data_array_push_back(updated, entry);
+            obs_data_release(entry);
+        }
+        obs_data_set_array(root, "transitions", updated);
+        obs_data_array_release(updated);
+        obs_data_array_release(previous);
+        obs_data_release(settings);
+    }
     const bool saved = obs_data_save_json_safe(root, path.c_str(), "tmp", "bak");
     obs_data_release(root);
     if (saved) g_fe_scenes_dirty = false;
@@ -855,7 +888,7 @@ void load_single_plugin(const char *soName, const char *dataSubdir)
 
 void register_android_builtin_sources()
 {
-    if (g_fe_android_registered) return;
+    if (g_fe_android_registered) { android_scene_warmup_start(); return; }
     g_fe_android_registered = true;
     android_captures_register();
     android_encoders_register();
@@ -876,6 +909,7 @@ void register_android_builtin_sources()
     android_freeze_filter_register();
     android_shader_filter_register();
     android_audio_monitor_register();
+    android_scene_warmup_start();
 }
 
 void load_scene_collection_from_disk()
@@ -884,7 +918,13 @@ void load_scene_collection_from_disk()
     obs_data_t *root = obs_data_create_from_json_file_safe(path.c_str(), "bak");
 
     const bool savedCollection = root != nullptr;
-    std::string loadedProg, loadedPrev;
+    std::string loadedProg, loadedPrev, sharedTransitionName;
+    bool sharedTransition = false;
+    obs_data_t *sharedTransitionSettings = nullptr;
+    g_transition_id = "fade_transition";
+    g_transition_duration = 300;
+    g_stinger_path.clear();
+    g_stinger_point_ms = 300;
     if (root) {
         // Load global desktop/aux audio channels (1..6) and track their UUIDs/names
         // so we never create duplicate "Mic/Aux 3" / "Audio del escritorio 3" entries.
@@ -950,6 +990,32 @@ void load_scene_collection_from_disk()
         if (cs && *cs) loadedPrev = cs;
         if (loadedProg.empty()) loadedProg = loadedPrev;
         if (loadedPrev.empty()) loadedPrev = loadedProg;
+        sharedTransitionName = obs_data_get_string(root, "current_transition");
+        if (!sharedTransitionName.empty()) {
+            sharedTransition = true;
+            const char *stableId = obs_data_get_string(root, "android_current_transition_id");
+            if (stableId && *stableId) g_transition_id = stableId;
+            else if (sharedTransitionName == "Cut" || sharedTransitionName == "Corte") g_transition_id = "cut_transition";
+            obs_data_array_t *entries = obs_data_get_array(root, "transitions");
+            for (size_t i = 0; i < obs_data_array_count(entries); ++i) {
+                obs_data_t *entry = obs_data_array_item(entries, i);
+                if (sharedTransitionName == obs_data_get_string(entry, "name")) {
+                    const char *id = obs_data_get_string(entry, "id");
+                    if (id && *id) g_transition_id = id;
+                    sharedTransitionSettings = obs_data_get_obj(entry, "settings");
+                    obs_data_release(entry);
+                    break;
+                }
+                obs_data_release(entry);
+            }
+            obs_data_array_release(entries);
+            const int duration = int(obs_data_get_int(root, "transition_duration"));
+            if (duration >= 50 && duration <= 5000) g_transition_duration = duration;
+            if (sharedTransitionSettings && g_transition_id == "obs_stinger_transition") {
+                g_stinger_path = obs_data_get_string(sharedTransitionSettings, "path");
+                g_stinger_point_ms = int(obs_data_get_int(sharedTransitionSettings, "transition_point"));
+            }
+        }
         obs_data_release(root);
     }
 
@@ -995,8 +1061,8 @@ void load_scene_collection_from_disk()
     g_active_scene_name = loadedProg;
     g_preview_scene_name = loadedPrev;
 
-    // Load saved transition preferences (or fall back to fade_transition)
-    {
+    // Migrate the former mobile-only preferences only when the collection has no selection.
+    if (!sharedTransition) {
         std::string trPath = obs_config_root() + "/android-flutter-transitions.json";
         obs_data_t *trJson = obs_data_create_from_json_file_safe(trPath.c_str(), "bak");
         if (trJson) {
@@ -1023,9 +1089,9 @@ void load_scene_collection_from_disk()
         if (id == "wipe_transition") return "Luma Wipe";
         return id;
     };
-    g_transition_name = friendly_tr_name(g_transition_id);
+    g_transition_name = sharedTransitionName.empty() ? friendly_tr_name(g_transition_id) : sharedTransitionName;
 
-    obs_data_t *tSet = obs_data_create();
+    obs_data_t *tSet = sharedTransitionSettings ? sharedTransitionSettings : obs_data_create();
     if (g_transition_id == "obs_stinger_transition" && !g_stinger_path.empty()) {
         obs_data_set_string(tSet, "path", g_stinger_path.c_str());
         obs_data_set_int(tSet, "transition_point", g_stinger_point_ms);
@@ -1102,7 +1168,9 @@ bool apply_direct_transition_locked(const std::string &id, int durationMs,
     g_stinger_path = sp;
     g_stinger_point_ms = spm;
 
-    // Persist transition settings
+    // Keep the collection as the shared authority used by Qt, Compose and Flutter.
+    const bool collectionSaved = save_scene_collection_merged_locked();
+    // Retain a legacy fallback for collections created by older builds.
     ensure_dir_recursive(obs_config_root());
     obs_data_t *trJson = obs_data_create();
     obs_data_set_string(trJson, "id", g_transition_id.c_str());
@@ -1111,7 +1179,7 @@ bool apply_direct_transition_locked(const std::string &id, int durationMs,
     obs_data_set_int(trJson, "stingerPointMs", g_stinger_point_ms);
     obs_data_save_json_safe(trJson, (obs_config_root() + "/android-flutter-transitions.json").c_str(), "tmp", "bak");
     obs_data_release(trJson);
-    return true;
+    return collectionSaved;
 }
 
 std::string bug_config_path()
@@ -1756,13 +1824,16 @@ std::string build_direct_state_json_locked()
     obs_data_set_string(j, "streamError", get_stream_error().c_str());
     obs_data_set_string(j, "recError", g_rec_error.c_str());
     obs_data_set_string(j, "theme", g_cfg.themeId.c_str());
+    const unsigned history = obs_android_editor_history_flags();
+    obs_data_set_bool(j, "canUndo", (history & 1u) != 0);
+    obs_data_set_bool(j, "canRedo", (history & 2u) != 0);
     obs_data_set_string(j, "transitionId", g_transition_id.c_str());
     obs_data_set_string(j, "transitionName", g_transition_name.c_str());
     obs_data_set_int(j, "transitionDuration", g_transition_duration);
     obs_data_set_string(j, "stingerPath", g_stinger_path.c_str());
     obs_data_set_int(j, "stingerPointMs", g_stinger_point_ms);
 
-    char healthBuf[2048] = {};
+    char healthBuf[16384] = {};
     if (obs_android_get_device_health(healthBuf, sizeof(healthBuf)) && healthBuf[0]) {
         obs_data_t *hObj = obs_data_create_from_json(healthBuf);
         if (hObj) {

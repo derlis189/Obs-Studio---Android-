@@ -104,6 +104,9 @@ fun ObsStudioApp(
 
         // Modals
         var propsSource by remember { mutableStateOf<String?>(null) }
+        var showCollections by remember { mutableStateOf(false) }
+        var showVtuber by remember { mutableStateOf(false) }
+        var cropTarget by remember { mutableStateOf<Pair<ObsSourceItem, String>?>(null) }
         var filterTarget by remember { mutableStateOf<FilterTarget?>(null) }
         var showAddSource by remember { mutableStateOf(false) }
         var showAddScene by remember { mutableStateOf(false) }
@@ -132,7 +135,7 @@ fun ObsStudioApp(
             }
         }
 
-        val anyModalOpen = propsSource != null || filterTarget != null || showAddSource ||
+        val anyModalOpen = showCollections || showVtuber || cropTarget != null || propsSource != null || filterTarget != null || showAddSource ||
             showAddScene || showSettings || showMultistream || showUiSwitcher ||
             confirmSwitchTarget != null || editingBugIndex != null || safeLockOpen
 
@@ -209,6 +212,18 @@ fun ObsStudioApp(
         val selectedSource = state.sources.firstOrNull { it.id == selectedSourceId }
 
         // Dialogs
+        if (showCollections) SceneCollectionsDialog(bridge, onDismiss = {
+            showCollections = false; scope.launch { refreshNow() }
+        })
+        if (showVtuber) VtuberControlsDialog(bridge, onDismiss = { showVtuber = false })
+        @Composable fun CropPanel() {
+            val target = cropTarget ?: return
+            val current = state.sources.firstOrNull { it.id == target.first.id } ?: target.first
+            SourceCropPanel(bridge, current, target.second, onDismiss = {
+                cropTarget = null
+                scope.launch { refreshNow() }
+            })
+        }
         if (propsSource != null) {
             PropertyInspectorDialog(
                 bridge = bridge,
@@ -359,6 +374,10 @@ fun ObsStudioApp(
             }
         }
 
+        fun historyAction(action: String) {
+            scope.launch { bridge.sceneSourceAction(action); refreshNow() }
+        }
+
         fun onToggleBug(slot: ObsBugSlot) {
             if (!slot.assigned) {
                 editingBugIndex = slot.index
@@ -400,6 +419,14 @@ fun ObsStudioApp(
                         onOpenSettings = { showSettings = true },
                     )
 
+                    if (state.screenCaptureStatus != "stopped" && state.screenCaptureStatus != "active") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (state.screenCaptureStatus == "denied") "Captura cancelada. Puedes reintentar." else if (state.screenCaptureStatus == "error") "No se pudo activar la captura." else "La fuente Pantalla necesita autorización", color = ObsColors.TextPrimary, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { bridge.requestScreenCapture() }, enabled = state.screenCaptureStatus != "requesting") {
+                                Text(if (state.screenCaptureStatus == "requesting") "Esperando permiso" else "Activar pantalla")
+                            }
+                        }
+                    }
                     if (isLandscape) {
                         Row(
                             modifier = Modifier
@@ -415,17 +442,19 @@ fun ObsStudioApp(
                             ) {
                                 InteractivePreviewCard(
                                     state = state,
-                                    selectedSourceId = selectedSourceId,
-                                    onSelectSource = { selectedSourceId = it },
+                                    selectedSourceId = if (cropTarget == null) selectedSourceId else null,
+                                    onSelectSource = { if (cropTarget == null) selectedSourceId = it },
                                     onTransformDelta = ::sendTransformDeltaSync,
                                     onDraggingChanged = { canvasDragging = it },
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
                                     onSurfaceReady = onPreviewSurfaceReady,
                                     onSurfaceDestroyed = onPreviewSurfaceDestroyed,
                                 )
-                                if (selectedSource != null) {
+                                if (selectedSource != null && cropTarget == null) {
                                     SelectedSourceBar(
                                         source = selectedSource,
+                                        onUndo = if (state.canUndo) ({ historyAction("undo_transform") }) else null,
+                                        onRedo = if (state.canRedo) ({ historyAction("redo_transform") }) else null,
                                         onToggleLock = {
                                             scope.launch {
                                                 bridge.sceneSourceAction(
@@ -453,18 +482,20 @@ fun ObsStudioApp(
                                                 refreshNow()
                                             }
                                         },
+                                        onOpenCrop = { cropTarget = selectedSource to
+                                            (if (state.studioMode) state.previewScene else state.activeScene) },
                                         onOpenProps = { propsSource = selectedSource.name },
                                         onOpenFilters = { filterTarget = FilterTarget(selectedSource.name, false) },
                                     )
                                 }
-                                if (state.bugs.isNotEmpty()) {
+                                if (state.bugs.isNotEmpty() && cropTarget == null) {
                                     BugsQuickStrip(
                                         bugs = state.bugs,
                                         onToggle = ::onToggleBug,
                                         onConfigure = { editingBugIndex = it.index },
                                     )
                                 }
-                                PrimaryControlsStrip(
+                                if (cropTarget == null) PrimaryControlsStrip(
                                     state = state,
                                     extraLiveCount = extraLiveCount,
                                     onToggleStream = { showMultistream = true },
@@ -497,10 +528,10 @@ fun ObsStudioApp(
                                 color = ObsColors.Surface,
                             ) {
                                 Column(Modifier.fillMaxSize()) {
-                                    DockTabStrip(activeTab = activeTab, onSelect = { activeTab = it })
+                                    if (cropTarget == null) DockTabStrip(activeTab = activeTab, onSelect = { activeTab = it })
                                     HorizontalDivider(color = ObsColors.SurfaceBorder)
                                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                                        DockContent(
+                                        if (cropTarget != null) CropPanel() else DockContent(
                                             tab = activeTab,
                                             state = state,
                                             levels = levels,
@@ -508,6 +539,8 @@ fun ObsStudioApp(
                                             onSelectSource = { selectedSourceId = it },
                                             bridge = bridge,
                                             onRefresh = { scope.launch { refreshNow() } },
+                                            onOpenCollections = { showCollections = true },
+                                            onOpenVtuber = { showVtuber = true },
                                             onAddScene = { showAddScene = true },
                                             onAddSource = { showAddSource = true },
                                             onOpenProps = { propsSource = it },
@@ -539,8 +572,8 @@ fun ObsStudioApp(
                             } else 16f / 9f
                             InteractivePreviewCard(
                                 state = state,
-                                selectedSourceId = selectedSourceId,
-                                onSelectSource = { selectedSourceId = it },
+                                selectedSourceId = if (cropTarget == null) selectedSourceId else null,
+                                onSelectSource = { if (cropTarget == null) selectedSourceId = it },
                                 onTransformDelta = ::sendTransformDeltaSync,
                                 onDraggingChanged = { canvasDragging = it },
                                 modifier = Modifier
@@ -551,9 +584,11 @@ fun ObsStudioApp(
                                 onSurfaceDestroyed = onPreviewSurfaceDestroyed,
                             )
 
-                            if (selectedSource != null) {
+                            if (selectedSource != null && cropTarget == null) {
                                 SelectedSourceBar(
                                     source = selectedSource,
+                                    onUndo = if (state.canUndo) ({ historyAction("undo_transform") }) else null,
+                                    onRedo = if (state.canRedo) ({ historyAction("redo_transform") }) else null,
                                     onToggleLock = {
                                         scope.launch {
                                             bridge.sceneSourceAction(
@@ -581,11 +616,13 @@ fun ObsStudioApp(
                                             refreshNow()
                                         }
                                     },
+                                    onOpenCrop = { cropTarget = selectedSource to
+                                        (if (state.studioMode) state.previewScene else state.activeScene) },
                                     onOpenProps = { propsSource = selectedSource.name },
                                     onOpenFilters = { filterTarget = FilterTarget(selectedSource.name, false) },
                                 )
                             }
-                            if (state.bugs.isNotEmpty()) {
+                            if (state.bugs.isNotEmpty() && cropTarget == null) {
                                 BugsQuickStrip(
                                     bugs = state.bugs,
                                     onToggle = ::onToggleBug,
@@ -593,7 +630,7 @@ fun ObsStudioApp(
                                 )
                             }
 
-                            PrimaryControlsStrip(
+                            if (cropTarget == null) PrimaryControlsStrip(
                                 state = state,
                                 extraLiveCount = extraLiveCount,
                                 onToggleStream = { showMultistream = true },
@@ -624,10 +661,10 @@ fun ObsStudioApp(
                                 color = ObsColors.Surface,
                             ) {
                                 Column(Modifier.fillMaxSize()) {
-                                    DockTabStrip(activeTab = activeTab, onSelect = { activeTab = it })
+                                    if (cropTarget == null) DockTabStrip(activeTab = activeTab, onSelect = { activeTab = it })
                                     HorizontalDivider(color = ObsColors.SurfaceBorder)
                                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                                        DockContent(
+                                        if (cropTarget != null) CropPanel() else DockContent(
                                             tab = activeTab,
                                             state = state,
                                             levels = levels,
@@ -635,6 +672,8 @@ fun ObsStudioApp(
                                             onSelectSource = { selectedSourceId = it },
                                             bridge = bridge,
                                             onRefresh = { scope.launch { refreshNow() } },
+                                            onOpenCollections = { showCollections = true },
+                                            onOpenVtuber = { showVtuber = true },
                                             onAddScene = { showAddScene = true },
                                             onAddSource = { showAddSource = true },
                                             onOpenProps = { propsSource = it },
@@ -1377,6 +1416,9 @@ private fun SelectedSourceBar(
     onMoveOrder: (String) -> Unit,
     onOpenProps: () -> Unit,
     onOpenFilters: () -> Unit,
+    onOpenCrop: () -> Unit,
+    onUndo: (() -> Unit)? = null,
+    onRedo: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -1388,7 +1430,16 @@ private fun SelectedSourceBar(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(source.name, color = ObsColors.Accent, fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1)
+        Text(source.name, color = ObsColors.Accent, fontWeight = FontWeight.Bold,
+            fontSize = 11.5.sp, maxLines = 1, modifier = Modifier.widthIn(max = 110.dp))
+        OutlinedButton(onClick = onOpenCrop, modifier = Modifier.heightIn(min = 44.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Recortar")
+        }
+        IconButton(onClick = { onUndo?.invoke() }, enabled = onUndo != null) { Icon(Icons.Default.Undo, "Deshacer edición") }
+        IconButton(onClick = { onRedo?.invoke() }, enabled = onRedo != null) { Icon(Icons.Default.Redo, "Rehacer edición") }
         SmallChip("Subir", Icons.Default.ArrowUpward) { onMoveOrder("up") }
         SmallChip("Bajar", Icons.Default.ArrowDownward) { onMoveOrder("down") }
         SmallChip(if (source.locked) "Desbloquear" else "Bloquear", if (source.locked) Icons.Default.Lock else Icons.Default.LockOpen, onToggleLock)
@@ -1408,6 +1459,7 @@ private fun SmallChip(label: String, icon: ImageVector, onClick: () -> Unit) {
             .clip(RoundedCornerShape(8.dp))
             .background(ObsColors.SurfaceElevated)
             .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1553,6 +1605,8 @@ private fun DockContent(
     onSwitchUi: (String) -> Unit,
     anyModalOpen: Boolean,
     onToast: (String) -> Unit,
+    onOpenCollections: () -> Unit,
+    onOpenVtuber: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     when (tab) {
@@ -1563,6 +1617,7 @@ private fun DockContent(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("Escenas (${state.scenes.size})", color = ObsColors.TextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    SmallChip("Colección", Icons.Default.Folder, onOpenCollections)
                     SmallChip("Nueva", Icons.Default.Add, onAddScene)
                 }
                 LazyColumn(
@@ -1627,6 +1682,10 @@ private fun DockContent(
         }
 
         StudioTab.Audio -> {
+            var audioProperties by remember { mutableStateOf<ObsAudioChannel?>(null) }
+            audioProperties?.let { channel ->
+                AdvancedAudioDialog(bridge, channel, onDismiss = { audioProperties = null; onRefresh() })
+            }
             LazyColumn(
                 contentPadding = PaddingValues(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1669,6 +1728,9 @@ private fun DockContent(
                             )
                             Text("${(localVol * 100f).roundToInt()}%", color = ObsColors.Accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.width(4.dp))
+                            IconButton(onClick = { audioProperties = ch }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.Tune, contentDescription = "Ajustes avanzados de audio")
+                            }
                             // Dedicated Audio Filters button opening Audio tab directly!
                             IconButton(
                                 onClick = { onOpenFilters(ch.name, true) },
@@ -1751,6 +1813,26 @@ private fun DockContent(
 
                 HorizontalDivider(color = ObsColors.SurfaceBorder, modifier = Modifier.padding(vertical = 2.dp))
                 Text("Producción en Vivo", color = ObsColors.TextSecondary, fontSize = 12.sp)
+                Text("Preparación: fuentes → destino → comprobación → inicio", color = ObsColors.TextSecondary, fontSize = 12.sp)
+                listOf("camera" to "Crear Cámara + Micrófono", "screen_camera" to "Crear Pantalla + Cámara + Micrófono").forEach { (id, label) ->
+                    var preparing by remember { mutableStateOf(false) }
+                    ToolRow(label, "Cámara 720p30; conserva el lienzo y los destinos actuales", Icons.Default.Add) {
+                        if (!preparing) {
+                            preparing = true
+                            scope.launch {
+                                try {
+                                    val result = bridge.sceneSourceAction("prepare_mobile_profile", mapOf("profile" to id))
+                                    onToast(if (result.ok) "Escena preparada. Revisa los permisos y el destino en Ajustes de Emisión." else result.error)
+                                    onRefresh()
+                                } finally { preparing = false }
+                            }
+                        }
+                    }
+                }
+                ToolRow("Colecciones de escenas", "Crear, elegir y renombrar colecciones", Icons.Default.Folder, onOpenCollections)
+                ToolRow("Control VTuber", "Gestos, expresiones y encuadre", Icons.Default.Face, onOpenVtuber)
+                Text("SRT, NDI de salida, ISO, Replay y PTZ: disponibles en Qt. El cambio de interfaz requiere detener las salidas.",
+                    color = ObsColors.TextSecondary, fontSize = 12.sp)
                 ToolRow(
                     "Modo Directo Seguro (Bloqueo)",
                     "Bloquea toques, pausa vista previa y atenúa brillo para eventos largos",
@@ -2506,7 +2588,7 @@ private data class UiModeOption(
 )
 
 private val kUiModeOptions = listOf(
-    UiModeOption("compose", "Compose", "Compose KMP (Nativo)", "Interfaz nativa Kotlin — menos RAM y 60 FPS", Icons.Default.Bolt),
+    UiModeOption("compose", "Compose", "Compose KMP (Nativo)", "Interfaz móvil Kotlin", Icons.Default.Bolt),
     UiModeOption("flutter", "Flutter", "Flutter Studio", "Interfaz móvil Flutter completa", Icons.Default.PhoneAndroid),
     UiModeOption("qt", "Qt", "Qt Escritorio", "Interfaz clásica completa de OBS PC", Icons.Default.DesktopWindows),
 )
@@ -2862,6 +2944,7 @@ private fun SafeLiveLockOverlay(
 
             // Device health & stream telemetry
             val healthParts = buildList {
+                if (state.appVersion.isNotEmpty()) add(state.appVersion)
                 if (state.battery >= 0) {
                     add("Batería: ${state.battery}%${if (state.charging) "+" else ""}")
                 }
