@@ -1150,6 +1150,10 @@ class ComposeStudioActivity : ComponentActivity() {
                 key = vo.optString("key", ""),
                 bitrate = vo.optInt("bitrate", 3500),
                 res = vo.optInt("res", 0),
+                scene = vo.optString("scene"),
+                sceneChoices = vo.optJSONArray("sceneChoices")?.let { entries ->
+                    (0 until entries.length()).map { entries.optString(it) }.filter { it.isNotEmpty() }
+                } ?: emptyList(),
                 active = vo.optBoolean("active", false),
                 reconnecting = vo.optBoolean("reconnecting", false),
             ) else ObsVerticalStreamState()

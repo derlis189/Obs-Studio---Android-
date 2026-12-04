@@ -1,0 +1,1248 @@
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -16,6 +16,7 @@
+ 
+ #include <obs.h>
+ #include <obs-frontend-api.h>
++#include <graphics/matrix4.h>
+ #include <util/config-file.h>
+ #include <util/platform-android.h>
+ 
+@@ -90,6 +91,7 @@
+ #include <memory>
+ #include <mutex>
+ #include <string>
++#include <string_view>
+ #include <thread>
+ #include <vector>
+ 
+@@ -143,7 +145,8 @@
+ std::vector<std::string> g_verticalManagedScenes;
+ uint64_t g_verticalConfigVersion = 0;
+ 
+-void OpenMultistreamAndVerticalDialog(QWidget *parent, bool openMultistream = false, bool showMultistream = false);
++void OpenMultistreamAndVerticalDialog(QWidget *parent, bool openMultistream = false, bool showMultistream = false,
++				     bool openScenes = false);
+ 
+ std::string MultiConfigFilePath()
+ {
+@@ -240,6 +243,111 @@
+ 		blog(LOG_WARNING, "Could not save Android multistream configuration");
+ }
+ 
++constexpr const char *kAndroidVerticalCanvasName = "OBS Android 9:16";
++
++OBSCanvas GetVerticalLayoutCanvas(bool create = false)
++{
++    auto *main = OBSBasic::Get();
++    if (!main) return {};
++    for (const auto &canvas : main->GetCanvases()) {
++        if (std::string_view(obs_canvas_get_name(canvas)) == kAndroidVerticalCanvasName)
++            return OBSCanvas(canvas);
++    }
++    // Scene ownership only. The existing output engine creates its video view on demand.
++    return create ? OBSCanvas(main->AddCanvas(kAndroidVerticalCanvasName, nullptr, SCENE_REF)) : OBSCanvas{};
++}
++
++obs_source_t *FindVerticalLayoutSource(const std::string &name, bool allowLegacy = true)
++{
++    if (auto canvas = GetVerticalLayoutCanvas()) {
++        if (auto *source = obs_canvas_get_source_by_name(canvas, name.c_str())) return source;
++    }
++    return allowLegacy ? obs_get_source_by_name(name.c_str()) : nullptr;
++}
++
++bool IsIndependentVerticalLayout(obs_source_t *source)
++{
++    OBSCanvasAutoRelease canvas = source ? obs_source_get_canvas(source) : nullptr;
++    return canvas && std::string_view(obs_canvas_get_name(canvas)) == kAndroidVerticalCanvasName;
++}
++
++OBSSceneAutoRelease CreateVerticalLayout(const std::string &name)
++{
++    auto canvas = GetVerticalLayoutCanvas(true);
++    if (!canvas) return nullptr;
++    OBSSceneAutoRelease scene = obs_canvas_scene_create(canvas, name.c_str());
++    if (!scene) return nullptr;
++    auto *source = obs_scene_get_source(scene);
++    OBSDataAutoRelease settings = obs_source_get_settings(source);
++    obs_data_set_bool(settings, "custom_size", true);
++    obs_data_set_int(settings, "cx", 720);
++    obs_data_set_int(settings, "cy", 1280);
++    // The scene loader applies custom dimensions without allocating a second render mix.
++    obs_source_load2(source);
++    return scene;
++}
++
++struct VerticalCopyContext {
++    obs_scene_t *destination;
++    float factor = 1;
++    float originX = 0;
++    float originY = 0;
++};
++
++void CopyVerticalItems(obs_scene_t *original, VerticalCopyContext data)
++{
++    obs_scene_enum_items(original, [](obs_scene_t *, obs_sceneitem_t *from, void *parameter) {
++        auto &context = *static_cast<VerticalCopyContext *>(parameter);
++        auto *input = obs_sceneitem_get_source(from);
++        obs_sceneitem_t *to = nullptr;
++        if (obs_sceneitem_is_group(from)) {
++            const std::string groupName = std::string(obs_source_get_name(input)) + " 9:16 " +
++                QUuid::createUuid().toString(QUuid::WithoutBraces).left(6).toStdString();
++            to = obs_scene_add_group(context.destination, groupName.c_str());
++            if (to) {
++                obs_source_copy_filters(obs_sceneitem_get_source(to), input);
++                CopyVerticalItems(obs_sceneitem_group_get_scene(from), {obs_sceneitem_group_get_scene(to)});
++            }
++        } else {
++            // The layout owns its item. Reference the same input so a camera need not open twice.
++            to = obs_scene_add(context.destination, input);
++        }
++        if (!to) return true;
++        obs_transform_info info{};
++        obs_sceneitem_crop crop{};
++        obs_sceneitem_get_info2(from, &info);
++        obs_sceneitem_get_crop(from, &crop);
++        info.pos.x = (info.pos.x - context.originX) * context.factor;
++        info.pos.y = (info.pos.y - context.originY) * context.factor;
++        if (info.bounds_type == OBS_BOUNDS_NONE) {
++            info.scale.x *= context.factor;
++            info.scale.y *= context.factor;
++        } else {
++            info.bounds.x *= context.factor;
++            info.bounds.y *= context.factor;
++        }
++        obs_sceneitem_set_info2(to, &info);
++        obs_sceneitem_set_crop(to, &crop);
++        obs_sceneitem_set_scale_filter(to, obs_sceneitem_get_scale_filter(from));
++        obs_sceneitem_set_blending_method(to, obs_sceneitem_get_blending_method(from));
++        obs_sceneitem_set_blending_mode(to, obs_sceneitem_get_blending_mode(from));
++        obs_sceneitem_set_visible(to, obs_sceneitem_visible(from));
++        obs_sceneitem_set_locked(to, obs_sceneitem_locked(from));
++        return true;
++    }, &data);
++}
++
++void CopyIntoVerticalLayout(obs_scene_t *from, obs_scene_t *to)
++{
++    auto *source = obs_scene_get_source(from);
++    const float width = obs_source_get_width(source);
++    const float height = obs_source_get_height(source);
++    if (width <= 0 || height <= 0) return;
++    const float factor = std::max(720 / width, 1280 / height);
++    CopyVerticalItems(from, {to, factor, (width - 720 / factor) * .5f, (height - 1280 / factor) * .5f});
++    obs_source_copy_filters(obs_scene_get_source(to), source);
++}
++
+ bool IsVerticalSceneName(const std::string &name)
+ {
+ 	if (name.rfind("[V] ", 0) == 0)
+@@ -266,6 +374,17 @@
+ 		out.push_back(s);
+ 	}
+ 	obs_frontend_source_list_free(&sl);
++    if (!onlyMain) {
++        if (auto canvas = GetVerticalLayoutCanvas()) {
++            obs_canvas_enum_scenes(canvas, [](void *data, obs_source_t *source) {
++                if (!obs_source_is_scene(source)) return true;
++                auto &names = *static_cast<std::vector<std::string> *>(data);
++                const std::string name = obs_source_get_name(source);
++                if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
++                return true;
++            }, &out);
++        }
++    }
+ 	return out;
+ }
+ 
+@@ -325,7 +444,7 @@
+ 			if (it->second == "__FOLLOW__") {
+ 				target = mainName;
+ 			} else {
+-				OBSSourceAutoRelease linked = obs_get_source_by_name(it->second.c_str());
++				OBSSourceAutoRelease linked = FindVerticalLayoutSource(it->second);
+ 				if (linked && obs_scene_from_source(linked))
+ 					target = it->second;
+ 			}
+@@ -343,12 +462,12 @@
+ 		if (!visible)
+ 			return {};
+ 		const std::string candidate = explicitScene.empty() ? g_verticalFollowScene : explicitScene;
+-		if (!explicitScene.empty() && g_verticalFitMode == 1) {
+-			OBSSourceAutoRelease src = obs_get_source_by_name(explicitScene.c_str());
++		if (!explicitScene.empty()) {
++			OBSSourceAutoRelease src = FindVerticalLayoutSource(explicitScene);
+ 			if (src)
+ 				return OBSSource(src.Get());
+ 		} else if (ShouldUseCustomVerticalScene(candidate)) {
+-			OBSSourceAutoRelease src = obs_get_source_by_name(candidate.c_str());
++			OBSSourceAutoRelease src = FindVerticalLayoutSource(candidate);
+ 			if (src)
+ 				return OBSSource(src.Get());
+ 		}
+@@ -662,6 +781,13 @@
+ 	return r;
+ }
+ 
++using VerticalLayerCorners = std::array<QPointF, 4>;
++
++QPointF VerticalLayerHandle(const QPointF &point)
++{
++	return {std::clamp(point.x(), 0.025, 0.975), std::clamp(point.y(), 0.018, 0.982)};
++}
++
+ struct VerticalMonitor {
+ 	std::mutex mutex;
+ 	OBSSource source;
+@@ -695,6 +821,8 @@
+ 	int scale = 100;
+ 	float pixelRatio = 2.0f;
+ 	vec4 selColor{{{1.0f, 0.0f, 0.0f, 1.0f}}};
++	bool drawLayerCorners = false;
++	VerticalLayerCorners layerCorners{};
+ 
+ 	static void DrawFilledRect(float x0, float y0, float x1, float y1)
+ 	{
+@@ -723,10 +851,11 @@
+ 	{
+ 		auto &monitor = *static_cast<VerticalMonitor *>(data);
+ 		OBSSource frame;
+-		bool fill, guides, interactive, selected, customScene;
++		bool fill, guides, interactive, selected, customScene, drawLayerCorners;
+ 		int mode, posX, posY, scalePct;
+ 		float pixelRatio;
+ 		vec4 selColor;
++		VerticalLayerCorners layerCorners;
+ 		{
+ 			const std::lock_guard<std::mutex> lock(monitor.mutex);
+ 			frame = monitor.source;
+@@ -741,6 +870,8 @@
+ 			scalePct = monitor.scale;
+ 			pixelRatio = monitor.pixelRatio;
+ 			selColor = monitor.selColor;
++			drawLayerCorners = monitor.drawLayerCorners;
++			layerCorners = monitor.layerCorners;
+ 		}
+ 		if (!frame || width < 9 || height < 16)
+ 			return;
+@@ -765,7 +896,7 @@
+ 		obs_source_video_render(frame);
+ 
+ 		const bool drawTransformBox = interactive && selected && !customScene && (mode == 2 || mode == 3);
+-		if (guides || drawTransformBox) {
++		if (guides || drawTransformBox || drawLayerCorners) {
+ 			gs_ortho(0, 1, 0, 1, -100.0f, 100.0f);
+ 			gs_matrix_push();
+ 			gs_matrix_identity();
+@@ -780,6 +911,24 @@
+ 					gs_effect_set_vec4(colorParam, &color);
+ 					while (gs_effect_loop(solid, "Solid"))
+ 						DrawOutlineRect(0.08f, 0.10f, 0.84f, 0.78f);
++				}
++				if (drawLayerCorners) {
++					vec4 color;
++					vec4_set(&color, 0.30f, 0.82f, 1.0f, 1.0f);
++					gs_effect_set_vec4(colorParam, &color);
++					const float hx = 5.0f * pixelRatio / w;
++					const float hy = 5.0f * pixelRatio / h;
++					while (gs_effect_loop(solid, "Solid")) {
++						gs_render_start(true);
++						for (const auto &point : layerCorners)
++							gs_vertex2f(point.x(), point.y());
++						gs_vertex2f(layerCorners.front().x(), layerCorners.front().y());
++						gs_render_stop(GS_LINESTRIP);
++						for (const auto &point : layerCorners) {
++							const auto handle = VerticalLayerHandle(point);
++							DrawFilledRect(handle.x() - hx, handle.y() - hy, handle.x() + hx, handle.y() + hy);
++						}
++					}
+ 				}
+ 				if (drawTransformBox) {
+ 					// Match OBSBasicPreview::DrawSelectedItem exactly:
+@@ -1366,8 +1515,10 @@
+ 			}
+ 		} else if (act == "switch_vertical_scene") {
+ 			std::string name = req.value("scene", "");
+-			if (!name.empty()) {
++            OBSSourceAutoRelease target = name.empty() ? nullptr : FindVerticalLayoutSource(name);
++			if (target && obs_source_is_scene(target) && IsVerticalSceneName(name)) {
+ 				auto config = LoadMultiConfig();
++                config["vertical"]["fit"] = 1;
+ 				config["vertical"]["scene"] = name;
+ 				config["vertical"]["autoLinks"] = false;
+ 				SaveMultiConfig(config);
+@@ -1543,9 +1694,139 @@
+ 	dialog.exec();
+ }
+ 
++QRectF VerticalLayerAperture(obs_scene_t *scene)
++{
++	auto *source = obs_scene_get_source(scene);
++	const auto width = obs_source_get_width(source);
++	const auto height = obs_source_get_height(source);
++	const auto unit = std::min(width / 9.0, height / 16.0);
++	return {(width - 9 * unit) / 2, (height - 16 * unit) / 2, 9 * unit, 16 * unit};
++}
++
++VerticalLayerCorners ReadVerticalLayerCorners(obs_sceneitem_t *item)
++{
++	matrix4 transform;
++	obs_sceneitem_get_box_transform(item, &transform);
++	return {{{transform.t.x, transform.t.y},
++		 {transform.t.x + transform.x.x, transform.t.y + transform.x.y},
++		 {transform.t.x + transform.x.x + transform.y.x, transform.t.y + transform.x.y + transform.y.y},
++		 {transform.t.x + transform.y.x, transform.t.y + transform.y.y}}};
++}
++
++void ScaleVerticalLayer(obs_sceneitem_t *item, obs_transform_info info, const QPointF &anchor, float factor)
++{
++	if (info.bounds_type == OBS_BOUNDS_NONE) {
++		info.scale.x *= factor;
++		info.scale.y *= factor;
++	} else {
++		info.bounds.x *= factor;
++		info.bounds.y *= factor;
++	}
++	info.pos.x = anchor.x() + (info.pos.x - anchor.x()) * factor;
++	info.pos.y = anchor.y() + (info.pos.y - anchor.y()) * factor;
++	obs_sceneitem_set_info2(item, &info);
++	obs_sceneitem_force_update_transform(item);
++}
++
++class VerticalLayerDrag : public QObject {
++public:
++    VerticalLayerDrag(QWidget *preview, obs_scene_t *scene, std::function<obs_sceneitem_t *()> selection,
++                      std::function<void()> changed)
++        : QObject(preview), preview(preview), scene(scene), selected(std::move(selection)),
++          changed(std::move(changed)) {}
++
++protected:
++    bool eventFilter(QObject *, QEvent *event) override
++    {
++        if (event->type() == QEvent::MouseButtonPress) {
++            auto *mouse = static_cast<QMouseEvent *>(event);
++            auto *item = selected();
++            if (mouse->button() != Qt::LeftButton || !item || obs_sceneitem_locked(item) ||
++                !obs_sceneitem_visible(item) || !(obs_source_get_output_flags(obs_sceneitem_get_source(item)) & OBS_SOURCE_VIDEO))
++                return false;
++            const float units = std::min(preview->width() / 9.f, preview->height() / 16.f);
++            const QSizeF viewport(9 * units, 16 * units);
++            const QRectF area((preview->width() - viewport.width()) / 2, (preview->height() - viewport.height()) / 2,
++                              viewport.width(), viewport.height());
++            if (!area.contains(mouse->position())) return false;
++            const auto aperture = VerticalLayerAperture(scene);
++            scale = viewport.width() / aperture.width();
++            if (!std::isfinite(scale) || scale <= 0) return false;
++            itemId = obs_sceneitem_get_id(item);
++            pin = mouse->position();
++            obs_sceneitem_get_info2(item, &start);
++            const auto corners = ReadVerticalLayerCorners(item);
++            const auto toHandle = [&](const QPointF &point) {
++                const auto relative = point - aperture.topLeft();
++                const auto handle = VerticalLayerHandle({relative.x() / aperture.width(), relative.y() / aperture.height()});
++                return area.topLeft() + QPointF(handle.x() * area.width(), handle.y() * area.height());
++            };
++            qreal nearest = 22 * 22;
++            for (size_t i = 0; i < corners.size(); ++i) {
++                const auto handle = toHandle(corners[i]);
++                const auto delta = handle - pin;
++                const auto distance = QPointF::dotProduct(delta, delta);
++                if (distance >= nearest) continue;
++                const auto opposite = toHandle(corners[(i + 2) % corners.size()]);
++                const auto axis = handle - opposite;
++                if (QPointF::dotProduct(axis, axis) < 18 * 18) continue;
++                nearest = distance;
++                resizeAxis = axis;
++                resizeAnchor = aperture.topLeft() + (opposite - area.topLeft()) / scale;
++            }
++            return true;
++        }
++        if (itemId && event->type() == QEvent::MouseMove) {
++            auto *item = obs_scene_find_sceneitem_by_id(scene, itemId);
++            if (!item || obs_sceneitem_locked(item)) { finish(); return true; }
++            const auto delta = static_cast<QMouseEvent *>(event)->position() - pin;
++            if (!moved && std::abs(delta.x()) + std::abs(delta.y()) < 3) return true;
++            if (!resizeAxis.isNull()) {
++                const auto fraction = QPointF::dotProduct(delta, resizeAxis) / QPointF::dotProduct(resizeAxis, resizeAxis);
++                ScaleVerticalLayer(item, start, resizeAnchor, std::clamp(1.0 + fraction, 0.05, 8.0));
++            } else {
++                vec2 position{};
++                vec2_set(&position, start.pos.x + delta.x() / scale, start.pos.y + delta.y() / scale);
++                obs_sceneitem_set_pos(item, &position);
++                obs_sceneitem_force_update_transform(item);
++            }
++            changed();
++            moved = true;
++            return true;
++        }
++        if (itemId && (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::Hide ||
++                       event->type() == QEvent::UngrabMouse)) {
++            finish();
++            return event->type() == QEvent::MouseButtonRelease;
++        }
++        return false;
++    }
++
++private:
++    void finish()
++    {
++        if (moved) SaveAllObsStateOnGuiThread();
++        itemId = 0;
++        resizeAxis = {};
++        moved = false;
++    }
++    QWidget *preview;
++    obs_scene_t *scene;
++    std::function<obs_sceneitem_t *()> selected;
++    std::function<void()> changed;
++    int64_t itemId = 0;
++    qreal scale = 1;
++    QPointF pin;
++    QPointF resizeAxis;
++    QPointF resizeAnchor;
++    obs_transform_info start{};
++    bool moved = false;
++};
++
+ void OpenVerticalSourceEditor(QWidget *parent, const std::string &name)
+ {
+-	OBSSourceAutoRelease source = obs_get_source_by_name(name.c_str());
++	OBSSourceAutoRelease source = FindVerticalLayoutSource(name);
++    const bool independent = IsIndependentVerticalLayout(source);
+ 	auto *scene = source ? obs_scene_from_source(source) : nullptr;
+ 	if (!scene)
+ 		return;
+@@ -1561,7 +1842,7 @@
+ 	body->addWidget(preview, 2);
+ 	auto monitor = std::make_shared<VerticalMonitor>();
+ 	monitor->SetSource(source.Get());
+-	monitor->fill = g_verticalFitMode == 1;
++	monitor->fill = true;
+ 	monitor->guides = true;
+ 	QObject::connect(preview, &OBSQTDisplay::DisplayCreated, preview, [monitor](OBSQTDisplay *display) {
+ 		obs_display_add_draw_callback(display->GetDisplay(), &VerticalMonitor::Draw, monitor.get());
+@@ -1569,8 +1850,35 @@
+ 
+ 	auto *controls = new QVBoxLayout;
+ 	body->addLayout(controls, 3);
++    auto *hint = new QLabel(QStringLiteral("Arrastra para mover la capa. Usa una esquina para cambiar su tamaño."), &dialog);
++    hint->setWordWrap(true);
++    controls->addWidget(hint);
+ 	auto *list = new QListWidget(&dialog);
+ 	controls->addWidget(list, 1);
++	auto *sizeRow = new QHBoxLayout;
++	auto *sizeLabel = new QLabel(QStringLiteral("Tamaño"), &dialog);
++	auto *smaller = new QToolButton(&dialog);
++	smaller->setText(QStringLiteral("−"));
++	smaller->setAccessibleName(QStringLiteral("Reducir tamaño"));
++	auto *size = new QSlider(Qt::Horizontal, &dialog);
++	size->setAccessibleName(QStringLiteral("Tamaño de la fuente"));
++	size->setRange(1, 400);
++	size->setPageStep(10);
++	auto *larger = new QToolButton(&dialog);
++	larger->setText(QStringLiteral("+"));
++	larger->setAccessibleName(QStringLiteral("Aumentar tamaño"));
++	auto *sizeValue = new QLabel(&dialog);
++	sizeValue->setMinimumWidth(sizeValue->fontMetrics().horizontalAdvance(QStringLiteral("400%")));
++	sizeRow->addWidget(sizeLabel);
++	sizeRow->addWidget(smaller);
++	sizeRow->addWidget(size, 1);
++	sizeRow->addWidget(larger);
++	sizeRow->addWidget(sizeValue);
++	controls->addLayout(sizeRow);
++	auto *saveSize = new QTimer(&dialog);
++	saveSize->setSingleShot(true);
++	saveSize->setInterval(220);
++	QObject::connect(saveSize, &QTimer::timeout, &dialog, SaveAllObsStateOnGuiThread);
+ 	auto *actions = new QGridLayout;
+ 	controls->addLayout(actions);
+ 	auto addButton = [&](const QString &text, int row, int column) {
+@@ -1578,26 +1886,102 @@
+ 		actions->addWidget(button, row, column);
+ 		return button;
+ 	};
+-	auto *newSource = addButton(QStringLiteral("Nueva fuente"), 0, 0);
+-	auto *existing = addButton(QStringLiteral("Usar existente"), 0, 1);
+-	auto *properties = addButton(QStringLiteral("Propiedades"), 1, 0);
+-	auto *graphics = addButton(QStringLiteral("Gráficos"), 1, 1);
+-	auto *placement = addButton(QStringLiteral("Encuadre 9:16"), 2, 0);
+-	auto *effect = addButton(QStringLiteral("Perspectiva 3D"), 2, 1);
+-	auto *remove = addButton(QStringLiteral("Quitar de escena"), 3, 0);
+-	auto *close = addButton(QStringLiteral("Cerrar"), 3, 1);
++	auto *cropLayer = addButton(QStringLiteral("Recortar"), 0, 0);
++	auto *centerLayer = addButton(QStringLiteral("Centrar"), 0, 1);
++	auto *placement = addButton(QStringLiteral("Encuadre…"), 0, 2);
++	auto *visibility = addButton(QStringLiteral("Ocultar"), 1, 0);
++	auto *raise = addButton(QStringLiteral("Subir capa"), 1, 1);
++	auto *lower = addButton(QStringLiteral("Bajar capa"), 1, 2);
++	auto *lock = addButton(QStringLiteral("Bloquear"), 2, 0);
++	auto *existing = addButton(QStringLiteral("Usar existente"), 2, 1);
++	auto *newSource = addButton(QStringLiteral("Nueva fuente"), 2, 2);
++	auto *more = new QPushButton(QStringLiteral("Más acciones"), &dialog);
++	actions->addWidget(more, 3, 0, 1, 3);
++	auto *moreMenu = new QMenu(more);
++	more->setMenu(moreMenu);
++	auto *properties = moreMenu->addAction(QStringLiteral("Propiedades"));
++	auto *screenPermission = moreMenu->addAction(QStringLiteral("Autorizar captura de pantalla"));
++	auto *graphics = moreMenu->addAction(QStringLiteral("Gráficos globales"));
++	auto *effect = moreMenu->addAction(QStringLiteral("Perspectiva 3D"));
++	moreMenu->addSeparator();
++	auto *remove = moreMenu->addAction(QStringLiteral("Quitar de escena"));
++    auto *close = new QPushButton(QStringLiteral("Cerrar"), &dialog);
++    root->addWidget(close);
+ 	QObject::connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+ 
+ 	auto selected = [=]() -> obs_sceneitem_t * {
+ 		auto *current = list->currentItem();
+ 		return current ? obs_scene_find_sceneitem_by_id(scene, current->data(Qt::UserRole).toLongLong()) : nullptr;
+ 	};
++	auto updateLayerPreview = [=]() {
++		auto *item = selected();
++		const auto aperture = VerticalLayerAperture(scene);
++		const bool editable = item && !obs_sceneitem_locked(item) &&
++			(obs_source_get_output_flags(obs_sceneitem_get_source(item)) & OBS_SOURCE_VIDEO) && !aperture.isEmpty();
++		VerticalLayerCorners corners{};
++		int percentage = 0;
++		if (editable) {
++			corners = ReadVerticalLayerCorners(item);
++			const auto edge = corners[1] - corners[0];
++			const auto width = std::hypot(edge.x(), edge.y());
++			if (std::isfinite(width) && width > 0)
++				percentage = std::max(1, qRound(std::min(100000.0, 100.0 * width / aperture.width())));
++			for (auto &corner : corners) {
++				corner -= aperture.topLeft();
++				corner = {corner.x() / aperture.width(), corner.y() / aperture.height()};
++			}
++		}
++		const QSignalBlocker blocker(size);
++		size->setEnabled(percentage > 0);
++		smaller->setEnabled(percentage > 1);
++		larger->setEnabled(percentage > 0);
++		centerLayer->setEnabled(percentage > 0);
++		size->setMaximum(std::max(400, percentage));
++		size->setValue(percentage);
++		sizeValue->setText(percentage > 0 ? QStringLiteral("%1%").arg(percentage) : QStringLiteral("—"));
++		const std::lock_guard lock(monitor->mutex);
++		monitor->drawLayerCorners = percentage > 0 && obs_sceneitem_visible(item);
++		monitor->layerCorners = corners;
++		monitor->pixelRatio = preview->devicePixelRatioF();
++	};
++	preview->installEventFilter(new VerticalLayerDrag(preview, scene, selected, updateLayerPreview));
++	QObject::connect(size, &QSlider::valueChanged, &dialog, [=](int percentage) {
++		auto *item = selected();
++		if (!item || obs_sceneitem_locked(item)) return;
++		const auto corners = ReadVerticalLayerCorners(item);
++		const auto edge = corners[1] - corners[0];
++		const double width = std::hypot(edge.x(), edge.y());
++		if (!std::isfinite(width) || width <= 0) return;
++		const double target = VerticalLayerAperture(scene).width() * percentage / 100.0;
++		obs_transform_info info{};
++		obs_sceneitem_get_info2(item, &info);
++		ScaleVerticalLayer(item, info, (corners[0] + corners[2]) / 2, target / width);
++		updateLayerPreview();
++		saveSize->start();
++	});
++	QObject::connect(smaller, &QToolButton::clicked, &dialog, [=]() { size->setValue(size->value() - 5); });
++	QObject::connect(larger, &QToolButton::clicked, &dialog, [=]() { size->setValue(size->value() + 5); });
++	QObject::connect(centerLayer, &QPushButton::clicked, &dialog, [=]() {
++		auto *item = selected();
++		if (!item || obs_sceneitem_locked(item)) return;
++		const auto corners = ReadVerticalLayerCorners(item);
++		const auto delta = VerticalLayerAperture(scene).center() - (corners[0] + corners[2]) / 2;
++		vec2 position;
++		obs_sceneitem_get_pos(item, &position);
++		vec2_set(&position, position.x + delta.x(), position.y + delta.y());
++		obs_sceneitem_set_pos(item, &position);
++		obs_sceneitem_force_update_transform(item);
++		updateLayerPreview();
++		SaveAllObsStateOnGuiThread();
++	});
+ 	auto refresh = [=](int64_t selectId) {
+ 		list->clear();
+ 		obs_scene_enum_items(scene, [](obs_scene_t *, obs_sceneitem_t *item, void *data) {
+ 			auto *widget = static_cast<QListWidget *>(data);
+ 			auto *source = obs_sceneitem_get_source(item);
+-			auto *row = new QListWidgetItem(QString::fromUtf8(obs_source_get_name(source)), widget);
++	            const QString prefix = obs_sceneitem_visible(item) ? QString() : QStringLiteral("Oculta · ");
++            auto *row = new QListWidgetItem(prefix + QString::fromUtf8(obs_source_get_name(source)));
++            widget->insertItem(0, row);
+ 			row->setData(Qt::UserRole, QVariant::fromValue<qlonglong>(obs_sceneitem_get_id(item)));
+ 			return true;
+ 		}, list);
+@@ -1606,18 +1990,33 @@
+ 				list->setCurrentRow(i);
+ 		}
+ 		if (!list->currentItem() && list->count())
+-			list->setCurrentRow(list->count() - 1);
++			list->setCurrentRow(0);
+ 	};
+ 	auto updateActions = [=]() {
+ 		auto *item = selected();
+ 		auto *src = item ? obs_sceneitem_get_source(item) : nullptr;
+ 		const bool video = src && (obs_source_get_output_flags(src) & OBS_SOURCE_VIDEO);
+-		properties->setEnabled(src && obs_source_configurable(src));
+-		remove->setEnabled(item != nullptr);
+-		placement->setEnabled(video);
++        OBSDataAutoRelease sourceMetadata = src ? obs_source_get_private_settings(src) : nullptr;
++        const bool ownSettings = src && (!independent ||
++            obs_data_get_bool(sourceMetadata, "android_vertical_owned"));
++        properties->setEnabled(ownSettings && obs_source_configurable(src));
++        properties->setToolTip(ownSettings ? QString() : QStringLiteral("La fuente compartida conserva sus propiedades. Añade una fuente nueva para usar ajustes propios."));
++		screenPermission->setVisible(src && !ownSettings &&
++			qstrcmp(obs_source_get_unversioned_id(src), "android_screen") == 0);
++        const bool locked = item && obs_sceneitem_locked(item);
++        remove->setEnabled(item != nullptr && !locked);
++        placement->setEnabled(video && !locked);
++        raise->setEnabled(item && !locked && list->currentRow() > 0);
++        lower->setEnabled(item && !locked && list->currentRow() < list->count() - 1);
++        visibility->setEnabled(item && !locked);
++        visibility->setText(item && !obs_sceneitem_visible(item) ? QStringLiteral("Mostrar") : QStringLiteral("Ocultar"));
++        lock->setEnabled(item != nullptr);
++        cropLayer->setEnabled(video && !locked);
++        lock->setText(locked ? QStringLiteral("Desbloquear") : QStringLiteral("Bloquear"));
+ 		OBSDataAutoRelease metadata = item ? obs_sceneitem_get_private_settings(item) : nullptr;
+-		effect->setEnabled(video && (!obs_sceneitem_is_group(item) ||
++		effect->setEnabled(video && !locked && (!obs_sceneitem_is_group(item) ||
+ 					    obs_data_get_bool(metadata, "android_vertical_perspective")));
++		updateLayerPreview();
+ 	};
+ 	QObject::connect(list, &QListWidget::currentItemChanged, &dialog, updateActions);
+ 
+@@ -1627,8 +2026,8 @@
+ 		if (sw <= 0 || sh <= 0)
+ 			return;
+ 		const float aspect = 9.0f / 16.0f;
+-		const float apertureWidth = g_verticalFitMode == 1 ? std::min(sw, sh * aspect) : sw;
+-		const float apertureHeight = g_verticalFitMode == 1 ? std::min(sh, sw / aspect) : sh;
++        const float apertureWidth = std::min(sw, sh * aspect);
++        const float apertureHeight = std::min(sh, sw / aspect);
+ 		obs_transform_info info{};
+ 		obs_sceneitem_get_info2(item, &info);
+ 		vec2_set(&info.pos, (sw - apertureWidth) / 2 + apertureWidth * x / 100.0f,
+@@ -1701,6 +2100,10 @@
+ 			obs_data_set_bool(settings, "lt_local_content", true);
+ 		OBSSourceAutoRelease added = obs_source_create(type.constData(), QT_TO_UTF8(unique), settings, nullptr);
+ 		if (added) {
++            if (independent) {
++                OBSDataAutoRelease metadata = obs_source_get_private_settings(added);
++                obs_data_set_bool(metadata, "android_vertical_owned", true);
++            }
+ 			addToScene(added);
+ 			if (obs_source_configurable(added)) {
+ 				OBSBasicProperties props(&dialog, added.Get());
+@@ -1724,23 +2127,56 @@
+ 		OBSSourceAutoRelease src = obs_get_source_by_name(QT_TO_UTF8(chosen));
+ 		if (src) addToScene(src);
+ 	});
+-	QObject::connect(properties, &QPushButton::clicked, &dialog, [=, &dialog]() {
++    auto editLayer = [=](const auto &edit) {
++        if (auto *item = selected()) {
++            const int64_t id = obs_sceneitem_get_id(item);
++            edit(item);
++            SaveAllObsStateOnGuiThread();
++            refresh(id);
++            updateActions();
++        }
++    };
++    QObject::connect(raise, &QPushButton::clicked, &dialog, [=]() {
++        editLayer([](obs_sceneitem_t *item) { obs_sceneitem_set_order(item, OBS_ORDER_MOVE_UP); });
++    });
++    QObject::connect(lower, &QPushButton::clicked, &dialog, [=]() {
++        editLayer([](obs_sceneitem_t *item) { obs_sceneitem_set_order(item, OBS_ORDER_MOVE_DOWN); });
++    });
++    QObject::connect(visibility, &QPushButton::clicked, &dialog, [=]() {
++        editLayer([](obs_sceneitem_t *item) { obs_sceneitem_set_visible(item, !obs_sceneitem_visible(item)); });
++    });
++    QObject::connect(lock, &QPushButton::clicked, &dialog, [=]() {
++        editLayer([](obs_sceneitem_t *item) { obs_sceneitem_set_locked(item, !obs_sceneitem_locked(item)); });
++    });
++	QObject::connect(properties, &QAction::triggered, &dialog, [=, &dialog]() {
+ 		if (auto *item = selected()) {
+ 			OBSBasicProperties props(&dialog, obs_sceneitem_get_source(item));
+ 			props.exec();
+ 		}
+ 	});
+-	QObject::connect(graphics, &QPushButton::clicked, &dialog, [=, &dialog]() {
++	QObject::connect(screenPermission, &QAction::triggered, &dialog, [=]() {
++		if (auto *item = selected()) {
++			auto *source = obs_sceneitem_get_source(item);
++			std::unique_ptr<obs_properties_t, decltype(&obs_properties_destroy)> props(obs_source_properties(source),
++											&obs_properties_destroy);
++			if (auto *permission = props ? obs_properties_get(props.get(), "request_screen_permission") : nullptr)
++				obs_property_button_clicked(permission, source);
++		}
++	});
++	QObject::connect(graphics, &QAction::triggered, &dialog, [=, &dialog]() {
+ 		auto *item = selected();
+ 		OpenVerticalGraphics(&dialog, item ? obs_source_get_unversioned_id(obs_sceneitem_get_source(item)) : nullptr);
+ 	});
+-	QObject::connect(remove, &QPushButton::clicked, &dialog, [=]() {
++	QObject::connect(remove, &QAction::triggered, &dialog, [=]() {
+ 		if (auto *item = selected()) {
+ 			obs_sceneitem_remove(item);
+ 			refresh(0);
+ 			SaveAllObsStateOnGuiThread();
+ 		}
+ 	});
++    QObject::connect(cropLayer, &QPushButton::clicked, &dialog, [=, &dialog]() {
++        if (auto *item = selected()) OpenAndroidTouchCrop(&dialog, item);
++    });
+ 	QObject::connect(placement, &QPushButton::clicked, &dialog, [=, &dialog]() {
+ 		auto *item = selected();
+ 		if (!item) return;
+@@ -1762,8 +2198,8 @@
+ 		obs_sceneitem_get_info2(item, &saved);
+ 		const float sw = float(obs_source_get_width(obs_scene_get_source(scene)));
+ 		const float sh = float(obs_source_get_height(obs_scene_get_source(scene)));
+-		const float aw = g_verticalFitMode == 1 ? std::min(sw, sh * (9.0f / 16.0f)) : sw;
+-		const float ah = g_verticalFitMode == 1 ? std::min(sh, sw * (16.0f / 9.0f)) : sh;
++		const float aw = std::min(sw, sh * (9.0f / 16.0f));
++		const float ah = std::min(sh, sw * (16.0f / 9.0f));
+ 		const bool bounded = saved.bounds_type != OBS_BOUNDS_NONE && aw > 0 && ah > 0;
+ 		auto *x = spin(QStringLiteral("Centro X (%)"), -100, 200, bounded ? int(50 + (saved.pos.x - sw / 2) * 100 / aw) : 50);
+ 		auto *y = spin(QStringLiteral("Centro Y (%)"), -100, 200, bounded ? int(50 + (saved.pos.y - sh / 2) * 100 / ah) : 50);
+@@ -1787,10 +2223,12 @@
+ 		form->addRow(buttons);
+ 		if (layoutDialog.exec() == QDialog::Accepted) {
+ 			applyFrame(item, x->value(), y->value(), width->value(), height->value(), fill->isChecked(), rotation->value());
++			obs_sceneitem_force_update_transform(item);
++			updateLayerPreview();
+ 			SaveAllObsStateOnGuiThread();
+ 		}
+ 	});
+-	QObject::connect(effect, &QPushButton::clicked, &dialog, [=, &dialog]() {
++	QObject::connect(effect, &QAction::triggered, &dialog, [=, &dialog]() {
+ 		auto *item = selected();
+ 		if (!item) return;
+ 		OBSDataAutoRelease metadata = obs_sceneitem_get_private_settings(item);
+@@ -1852,35 +2290,37 @@
+ 	refresh(0);
+ 	updateActions();
+ 	dialog.exec();
+-}
+-
+-void OpenVerticalScenesDialog(QWidget *parent, std::shared_ptr<nlohmann::json> cfg)
+-{
+-	QDialog dlg(parent);
+-	dlg.setWindowTitle(QStringLiteral("Escenas Verticales 9:16 (estilo Aitum)"));
+-	dlg.resize(QSize(880, 500).boundedTo(parent->screen()->availableGeometry().size()));
+-
+-	auto *root = new QVBoxLayout(&dlg);
++	if (saveSize->isActive()) SaveAllObsStateOnGuiThread();
++}
++
++QWidget *CreateVerticalScenesPanel(QTabWidget *tabs, std::shared_ptr<nlohmann::json> cfg)
++{
++	auto *panel = new QWidget(tabs);
++
++	auto *root = new QVBoxLayout(panel);
+ 	auto *topRow = new QHBoxLayout();
+-	auto *mode = new QCheckBox(QStringLiteral("Seguir vínculos al cambiar el Programa"), &dlg);
++	auto *mode = new QCheckBox(QStringLiteral("Seguir vínculos al cambiar el Programa"), panel);
+ 	mode->setChecked(g_verticalAutoLinks);
+-	auto *btnFollowProgram = new QPushButton(QStringLiteral("Usar Programa (sin escena 9:16 fija)"), &dlg);
++	auto *btnFollowProgram = new QPushButton(QStringLiteral("Usar Programa (sin escena 9:16 fija)"), panel);
++	auto *btnLinks = new QPushButton(QStringLiteral("Vínculos"), panel);
++	btnLinks->setCheckable(true);
+ 	topRow->addWidget(mode, 1);
+ 	topRow->addWidget(btnFollowProgram);
++	topRow->addWidget(btnLinks);
+ 	root->addLayout(topRow);
+ 
+ 	auto *splitRow = new QHBoxLayout();
+ 
+ 	auto *previewColumn = new QVBoxLayout();
+-	auto *previewLabel = new QLabel(&dlg);
++	auto *previewLabel = new QLabel(panel);
+ 	previewLabel->setWordWrap(true);
+ 	previewColumn->addWidget(previewLabel);
+-	auto *preview = new OBSQTDisplay(&dlg);
++	auto *preview = new OBSQTDisplay(panel);
+ 	preview->setMinimumSize(92, 162);
+ 	preview->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+ 	preview->SetDisplayBackgroundColor(QColor(15, 18, 24));
+ 	previewColumn->addWidget(preview, 1);
+-	auto *guides = new QCheckBox(QStringLiteral("Guía de zona segura"), &dlg);
++	auto *guides = new QCheckBox(QStringLiteral("Guía de zona segura"), panel);
+ 	previewColumn->addWidget(guides);
+ 	splitRow->addLayout(previewColumn, 1);
+ 
+@@ -1891,47 +2331,54 @@
+ 	});
+ 
+ 	auto *leftCol = new QVBoxLayout();
+-	leftCol->addWidget(new QLabel(QStringLiteral("Escenas Verticales (9:16):"), &dlg));
+-	auto *vSceneList = new QListWidget(&dlg);
++	leftCol->addWidget(new QLabel(QStringLiteral("Escenas Verticales (9:16):"), panel));
++	auto *vSceneList = new QListWidget(panel);
+ 	leftCol->addWidget(vSceneList, 1);
+-	auto *edNewVScene = new QLineEdit(&dlg);
++	auto *edNewVScene = new QLineEdit(panel);
+ 	edNewVScene->setPlaceholderText(QStringLiteral("Nombre nueva escena vertical (ej. Cámara)"));
+ 	leftCol->addWidget(edNewVScene);
+ 	auto *vCreateRow = new QHBoxLayout();
+-	auto *btnCreateV = new QPushButton(QStringLiteral("Crear vacía"), &dlg);
+-	auto *btnDupFromMain = new QPushButton(QStringLiteral("Duplicar actual"), &dlg);
+-	auto *btnActivateV = new QPushButton(QStringLiteral("Activar"), &dlg);
+-	auto *btnDelV = new QPushButton(QStringLiteral("Eliminar"), &dlg);
++	auto *btnCreateV = new QPushButton(QStringLiteral("Crear vacía"), panel);
++	auto *btnDupFromMain = new QPushButton(QStringLiteral("Copiar Programa horizontal"), panel);
++	auto *btnActivateV = new QPushButton(QStringLiteral("Activar"), panel);
++	auto *btnDelV = new QPushButton(QStringLiteral("Eliminar"), panel);
+ 	vCreateRow->addWidget(btnCreateV);
+ 	vCreateRow->addWidget(btnDupFromMain);
+ 	vCreateRow->addWidget(btnActivateV);
+ 	vCreateRow->addWidget(btnDelV);
+ 	leftCol->addLayout(vCreateRow);
+-	auto *btnEditV = new QPushButton(QStringLiteral("Editar fuentes 9:16"), &dlg);
++    auto *organizeScenes = new QHBoxLayout();
++    auto *btnRenameV = new QPushButton(QStringLiteral("Renombrar"), panel);
++    auto *btnCopyV = new QPushButton(QStringLiteral("Duplicar"), panel);
++    auto *btnUpV = new QPushButton(QStringLiteral("Subir"), panel);
++    auto *btnDownV = new QPushButton(QStringLiteral("Bajar"), panel);
++    for (auto *button : {btnRenameV, btnCopyV, btnUpV, btnDownV}) organizeScenes->addWidget(button);
++    leftCol->addLayout(organizeScenes);
++	auto *btnEditV = new QPushButton(QStringLiteral("Editar fuentes 9:16"), panel);
+ 	leftCol->addWidget(btnEditV);
+ 	splitRow->addLayout(leftCol, 1);
+ 
+-	auto *rightCol = new QVBoxLayout();
+-	rightCol->addWidget(new QLabel(QStringLiteral("Vínculo: Escena Principal -> Vertical"), &dlg));
+-	auto *linkList = new QListWidget(&dlg);
++	auto *linksPanel = new QWidget(panel);
++	auto *rightCol = new QVBoxLayout(linksPanel);
++	rightCol->setContentsMargins(0, 0, 0, 0);
++	rightCol->addWidget(new QLabel(QStringLiteral("Vínculo: Escena Principal -> Vertical"), panel));
++	auto *linkList = new QListWidget(panel);
+ 	rightCol->addWidget(linkList, 1);
+ 	auto *linkForm = new QFormLayout();
+-	auto *cbMainScene = new QComboBox(&dlg);
+-	auto *cbLinkedVert = new QComboBox(&dlg);
++	auto *cbMainScene = new QComboBox(panel);
++	auto *cbLinkedVert = new QComboBox(panel);
+ 	linkForm->addRow(QStringLiteral("Principal:"), cbMainScene);
+ 	linkForm->addRow(QStringLiteral("Vertical:"), cbLinkedVert);
+ 	rightCol->addLayout(linkForm);
+-	auto *btnSaveLink = new QPushButton(QStringLiteral("Guardar vínculo"), &dlg);
+-	auto *btnLinkPreview = new QPushButton(QStringLiteral("Vincular escena seleccionada"), &dlg);
++	auto *btnSaveLink = new QPushButton(QStringLiteral("Guardar vínculo"), panel);
++	auto *btnLinkPreview = new QPushButton(QStringLiteral("Vincular escena seleccionada"), panel);
+ 	rightCol->addWidget(btnSaveLink);
+ 	rightCol->addWidget(btnLinkPreview);
+-	splitRow->addLayout(rightCol, 1);
++	splitRow->addWidget(linksPanel, 1);
++	linksPanel->hide();
++	QObject::connect(btnLinks, &QPushButton::toggled, linksPanel, &QWidget::setVisible);
+ 
+ 	root->addLayout(splitRow, 1);
+-
+-	auto *closeBtn = new QPushButton(QStringLiteral("Cerrar"), &dlg);
+-	QObject::connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+-	root->addWidget(closeBtn);
+ 
+ 	auto selectedVSceneName = [=]() -> std::string {
+ 		auto *it = vSceneList->currentItem();
+@@ -1948,7 +2395,10 @@
+ 
+ 	auto refreshPreview = [=]() {
+ 		const std::string sel = selectedVSceneName();
+-		OBSSource source = previewCache->Resolve(true, sel);
++		const bool visible = tabs->currentWidget() == panel;
++		OBSSource source = previewCache->Resolve(visible, sel);
++		if (preview->GetDisplay())
++			obs_display_set_enabled(preview->GetDisplay(), visible);
+ 		monitor->SetSource(source.Get());
+ 		{
+ 			const std::lock_guard<std::mutex> lock(monitor->mutex);
+@@ -1957,6 +2407,11 @@
+ 		}
+ 		btnActivateV->setEnabled(!sel.empty());
+ 		btnDelV->setEnabled(!sel.empty());
++        OBSSourceAutoRelease chosen = FindVerticalLayoutSource(sel, false);
++        btnRenameV->setEnabled(IsIndependentVerticalLayout(chosen));
++        btnCopyV->setEnabled(!sel.empty());
++        btnUpV->setEnabled(vSceneList->currentRow() > 0);
++        btnDownV->setEnabled(vSceneList->currentRow() >= 0 && vSceneList->currentRow() + 1 < vSceneList->count());
+ 		btnEditV->setEnabled(!sel.empty());
+ 		btnLinkPreview->setEnabled(!sel.empty() && cbMainScene->count() > 0);
+ 		btnSaveLink->setEnabled(cbMainScene->count() > 0);
+@@ -1978,6 +2433,10 @@
+ 		const QSignalBlocker mainSignals(cbMainScene);
+ 		vSceneList->clear();
+ 		auto vScenes = GetAllObsSceneNames(true, false);
++        std::stable_sort(vScenes.begin(), vScenes.end(), [](const auto &a, const auto &b) {
++            return std::find(g_verticalManagedScenes.begin(), g_verticalManagedScenes.end(), a) <
++                std::find(g_verticalManagedScenes.begin(), g_verticalManagedScenes.end(), b);
++        });
+ 		for (const auto &nm : vScenes) {
+ 			const bool act = (nm == g_verticalFollowScene);
+ 			auto *item = new QListWidgetItem(QString::fromStdString(act ? ("EN SALIDA · " + nm) : nm), vSceneList);
+@@ -2019,10 +2478,10 @@
+ 		refreshPreview();
+ 	};
+ 
+-	QObject::connect(cbMainScene, &QComboBox::currentIndexChanged, &dlg, [=]() { refreshLinkSelection(); });
+-	QObject::connect(vSceneList, &QListWidget::currentItemChanged, &dlg, [=]() { refreshPreview(); });
+-	QObject::connect(guides, &QCheckBox::toggled, &dlg, [=]() { refreshPreview(); });
+-	QObject::connect(mode, &QCheckBox::toggled, &dlg, [=](bool enabled) {
++	QObject::connect(cbMainScene, &QComboBox::currentIndexChanged, panel, [=]() { refreshLinkSelection(); });
++	QObject::connect(vSceneList, &QListWidget::currentItemChanged, panel, [=]() { refreshPreview(); });
++	QObject::connect(guides, &QCheckBox::toggled, panel, [=]() { refreshPreview(); });
++	QObject::connect(mode, &QCheckBox::toggled, panel, [=](bool enabled) {
+ 		(*cfg)["vertical"]["autoLinks"] = enabled;
+ 		if (!enabled)
+ 			(*cfg)["vertical"]["scene"] = g_verticalFollowScene;
+@@ -2030,7 +2489,7 @@
+ 		SyncVerticalToCurrentMainScene();
+ 		refreshAll();
+ 	});
+-	QObject::connect(btnFollowProgram, &QPushButton::clicked, &dlg, [=]() {
++	QObject::connect(btnFollowProgram, &QPushButton::clicked, panel, [=]() {
+ 		(*cfg)["vertical"]["scene"] = "";
+ 		(*cfg)["vertical"]["autoLinks"] = true;
+ 		const QSignalBlocker modeSignals(mode);
+@@ -2039,63 +2498,118 @@
+ 		SyncVerticalToCurrentMainScene();
+ 		refreshAll();
+ 	});
+-	QObject::connect(btnCreateV, &QPushButton::clicked, &dlg, [=, &dlg]() {
++	auto selectScene = [=](const std::string &name) {
++		for (int i = 0; i < vSceneList->count(); ++i) {
++			if (vSceneList->item(i)->data(Qt::UserRole).toString().toStdString() == name) {
++				vSceneList->setCurrentRow(i);
++				return;
++			}
++		}
++	};
++	QObject::connect(btnCreateV, &QPushButton::clicked, panel, [=]() {
+ 		QString raw = edNewVScene->text().trimmed();
+ 		if (raw.isEmpty())
+ 			raw = QStringLiteral("Escena %1").arg(vSceneList->count() + 1);
+ 		std::string full = raw.startsWith(QStringLiteral("[V] ")) ? raw.toStdString()
+ 									 : ("[V] " + raw.toStdString());
+-		if (obs_source_t *ex = obs_get_source_by_name(full.c_str())) {
++		if (obs_source_t *ex = FindVerticalLayoutSource(full)) {
+ 			obs_source_release(ex);
+-			OBSMessageBox::warning(&dlg, QStringLiteral("Escenas Verticales"),
++			OBSMessageBox::warning(panel, QStringLiteral("Escenas Verticales"),
+ 					       QStringLiteral("Ya existe una escena con ese nombre."));
+ 			return;
+ 		}
+-		if (obs_scene_t *sc = obs_scene_create(full.c_str())) {
+-			obs_scene_release(sc);
++		if (auto scene = CreateVerticalLayout(full)) {
+ 			(*cfg)["vertical"]["scenes"].push_back(full);
+ 			SaveMultiConfig(*cfg);
+ 			SaveAllObsStateOnGuiThread();
+ 			edNewVScene->clear();
+ 			refreshAll();
+-		}
+-	});
+-	QObject::connect(btnDupFromMain, &QPushButton::clicked, &dlg, [=]() {
+-		obs_source_t *cur = obs_frontend_get_current_scene();
+-		if (!cur)
+-			return;
+-		std::string baseName = obs_source_get_name(cur) ? obs_source_get_name(cur) : "Escena";
+-		QString raw = edNewVScene->text().trimmed();
+-		std::string full = raw.isEmpty() ? ("[V] " + baseName) : ("[V] " + raw.toStdString());
+-		if (obs_source_t *ex = obs_get_source_by_name(full.c_str())) {
+-			obs_source_release(ex);
+-			full += "_" + std::to_string(QDateTime::currentSecsSinceEpoch() % 1000);
+-		}
+-		if (obs_scene_t *srcScene = obs_scene_from_source(cur)) {
+-			if (obs_scene_t *dup = obs_scene_duplicate(srcScene, full.c_str(), OBS_SCENE_DUP_REFS)) {
+-				obs_scene_release(dup);
+-				(*cfg)["vertical"]["scenes"].push_back(full);
+-				SaveMultiConfig(*cfg);
+-				SaveAllObsStateOnGuiThread();
+-				edNewVScene->clear();
+-			}
+-		}
+-		obs_source_release(cur);
+-		refreshAll();
+-	});
+-	QObject::connect(btnEditV, &QPushButton::clicked, &dlg, [=, &dlg]() {
++			selectScene(full);
++		}
++	});
++	auto copyLayout = [=](obs_source_t *source, const std::string &suggestion) {
++        auto *original = source ? obs_scene_from_source(source) : nullptr;
++        const auto raw = edNewVScene->text().trimmed();
++        if (!original) return;
++        const std::string base = "[V] " + (raw.isEmpty() ? suggestion : raw.toStdString());
++        std::string name = base;
++        for (int suffix = 2; ; ++suffix) {
++            OBSSourceAutoRelease existing = FindVerticalLayoutSource(name);
++            if (!existing) break;
++            name = base + " " + std::to_string(suffix);
++        }
++        if (auto copy = CreateVerticalLayout(name)) {
++            CopyIntoVerticalLayout(original, copy);
++            (*cfg)["vertical"]["scenes"].push_back(name);
++            SaveMultiConfig(*cfg);
++            SaveAllObsStateOnGuiThread();
++            edNewVScene->clear();
++            refreshAll();
++            selectScene(name);
++        }
++    };
++    QObject::connect(btnDupFromMain, &QPushButton::clicked, panel, [=]() {
++        OBSSourceAutoRelease current = obs_frontend_get_current_scene();
++        if (current) copyLayout(current, obs_source_get_name(current));
++    });
++    QObject::connect(btnCopyV, &QPushButton::clicked, panel, [=]() {
++        const auto name = selectedVSceneName();
++        OBSSourceAutoRelease original = FindVerticalLayoutSource(name);
++        if (original) copyLayout(original, (name.rfind("[V] ", 0) == 0 ? name.substr(4) : name) + " copia");
++    });
++    QObject::connect(btnRenameV, &QPushButton::clicked, panel, [=]() {
++        const auto oldName = selectedVSceneName();
++        OBSSourceAutoRelease scene = FindVerticalLayoutSource(oldName, false);
++        if (!IsIndependentVerticalLayout(scene)) return;
++        bool accepted = false;
++        const QString previous = QString::fromStdString(oldName.rfind("[V] ", 0) == 0 ? oldName.substr(4) : oldName);
++        const QString title = QInputDialog::getText(panel, QStringLiteral("Renombrar escena vertical"),
++            QStringLiteral("Nombre"), QLineEdit::Normal, previous, &accepted).trimmed();
++        const std::string name = "[V] " + title.toStdString();
++        if (!accepted || title.isEmpty() || name == oldName) return;
++        OBSSourceAutoRelease existing = FindVerticalLayoutSource(name);
++        if (existing) {
++            QMessageBox::warning(panel, QStringLiteral("Estudio vertical"), QStringLiteral("Ya hay una escena con ese nombre."));
++            return;
++        }
++        auto &vertical = (*cfg)["vertical"];
++        for (auto &entry : vertical["scenes"]) if (entry == oldName) entry = name;
++        for (auto &entry : vertical["links"]) if (entry == oldName) entry = name;
++        if (vertical.value("scene", "") == oldName) vertical["scene"] = name;
++        obs_source_set_name(scene, name.c_str());
++        SaveMultiConfig(*cfg);
++        SyncVerticalToCurrentMainScene();
++        SaveAllObsStateOnGuiThread();
++        refreshAll();
++    });
++    auto moveScene = [=](int step) {
++        const int current = vSceneList->currentRow();
++        const int target = current + step;
++        if (current < 0 || target < 0 || target >= vSceneList->count()) return;
++        nlohmann::json order = nlohmann::json::array();
++        for (int i = 0; i < vSceneList->count(); ++i) {
++            const int from = i == current ? target : i == target ? current : i;
++            order.push_back(vSceneList->item(from)->data(Qt::UserRole).toString().toStdString());
++        }
++        (*cfg)["vertical"]["scenes"] = std::move(order);
++        SaveMultiConfig(*cfg);
++        refreshAll();
++    };
++    QObject::connect(btnUpV, &QPushButton::clicked, panel, [=]() { moveScene(-1); });
++    QObject::connect(btnDownV, &QPushButton::clicked, panel, [=]() { moveScene(1); });
++	QObject::connect(btnEditV, &QPushButton::clicked, panel, [=]() {
+ 		const auto name = selectedVSceneName();
+ 		if (!name.empty()) {
+ 			if (preview->GetDisplay())
+ 				obs_display_set_enabled(preview->GetDisplay(), false);
+ 			monitor->SetSource(nullptr);
+-			OpenVerticalSourceEditor(&dlg, name);
++			OpenVerticalSourceEditor(panel, name);
+ 			if (preview->GetDisplay())
+ 				obs_display_set_enabled(preview->GetDisplay(), true);
+ 		}
+ 		refreshPreview();
+ 	});
+-	QObject::connect(btnActivateV, &QPushButton::clicked, &dlg, [=]() {
++	QObject::connect(btnActivateV, &QPushButton::clicked, panel, [=]() {
+ 		std::string nm = selectedVSceneName();
+ 		if (nm.empty())
+ 			return;
+@@ -2109,15 +2623,15 @@
+ 		ApplyVerticalSceneByName(nm);
+ 		refreshAll();
+ 	});
+-	QObject::connect(btnDelV, &QPushButton::clicked, &dlg, [=, &dlg]() {
++	QObject::connect(btnDelV, &QPushButton::clicked, panel, [=]() {
+ 		std::string nm = selectedVSceneName();
+ 		if (nm.empty())
+ 			return;
+-		if (QMessageBox::question(&dlg, QStringLiteral("Eliminar escena vertical"),
++		if (QMessageBox::question(panel, QStringLiteral("Eliminar escena vertical"),
+ 					  QStringLiteral("¿Eliminar %1 y sus vínculos?").arg(QString::fromStdString(nm)),
+ 					  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+ 			return;
+-		if (obs_source_t *s = obs_get_source_by_name(nm.c_str())) {
++		if (obs_source_t *s = FindVerticalLayoutSource(nm)) {
+ 			obs_source_remove(s);
+ 			obs_source_release(s);
+ 		}
+@@ -2134,7 +2648,7 @@
+ 		SaveAllObsStateOnGuiThread();
+ 		refreshAll();
+ 	});
+-	QObject::connect(btnSaveLink, &QPushButton::clicked, &dlg, [=]() {
++	QObject::connect(btnSaveLink, &QPushButton::clicked, panel, [=]() {
+ 		std::string mainSc = cbMainScene->currentData().toString().toStdString();
+ 		std::string vertSc = cbLinkedVert->currentData().toString().toStdString();
+ 		if (mainSc.empty())
+@@ -2144,7 +2658,7 @@
+ 		SyncVerticalToCurrentMainScene();
+ 		refreshAll();
+ 	});
+-	QObject::connect(btnLinkPreview, &QPushButton::clicked, &dlg, [=]() {
++	QObject::connect(btnLinkPreview, &QPushButton::clicked, panel, [=]() {
+ 		const QString target = QString::fromStdString(selectedVSceneName());
+ 		const int index = cbLinkedVert->findData(target);
+ 		if (index >= 0) {
+@@ -2152,18 +2666,28 @@
+ 			btnSaveLink->click();
+ 		}
+ 	});
+-	QObject::connect(vSceneList, &QListWidget::itemDoubleClicked, &dlg, [=]() { btnActivateV->click(); });
+-
+-	refreshAll();
+-	dlg.exec();
+-	monitor->SetSource(nullptr);
+-}
+-
+-void OpenMultistreamAndVerticalDialog(QWidget *parent, bool openMultistream, bool showMultistream)
++	QObject::connect(vSceneList, &QListWidget::itemDoubleClicked, panel, [=]() { btnActivateV->click(); });
++
++	QObject::connect(tabs, &QTabWidget::currentChanged, panel, [=]() {
++		if (tabs->currentWidget() == panel) {
++			const QSignalBlocker blocker(mode);
++			mode->setChecked(g_verticalAutoLinks);
++			refreshAll();
++		} else {
++			monitor->SetSource(nullptr);
++			if (preview->GetDisplay())
++				obs_display_set_enabled(preview->GetDisplay(), false);
++		}
++	});
++	return panel;
++}
++
++void OpenMultistreamAndVerticalDialog(QWidget *parent, bool openMultistream, bool showMultistream, bool openScenes)
+ {
+ 	static QPointer<QDialog> activeDialog;
+ 	static QPointer<QTabWidget> activeTabs;
+ 	static QPointer<QWidget> activeVerticalTab;
++	static QPointer<QWidget> activeScenesTab;
+ 	static QPointer<QWidget> activeMultiTab;
+ 	static bool activeShowsMultistream = false;
+ 	if (activeDialog && activeShowsMultistream != showMultistream) {
+@@ -2171,12 +2695,15 @@
+ 		activeDialog = nullptr;
+ 		activeTabs = nullptr;
+ 		activeVerticalTab = nullptr;
++		activeScenesTab = nullptr;
+ 		activeMultiTab = nullptr;
+ 	}
+ 	if (activeDialog) {
+ 		if (activeTabs) {
+ 			if (openMultistream && activeMultiTab)
+ 				activeTabs->setCurrentWidget(activeMultiTab);
++			else if (openScenes && activeScenesTab)
++				activeTabs->setCurrentWidget(activeScenesTab);
+ 			else if (!openMultistream && activeVerticalTab)
+ 				activeTabs->setCurrentWidget(activeVerticalTab);
+ 		}
+@@ -2197,8 +2724,7 @@
+ 
+ 	auto *dlg = new QDialog(parent);
+ 	dlg->setAttribute(Qt::WA_DeleteOnClose);
+-	dlg->setWindowTitle(showMultistream ? QStringLiteral("Emisión y destinos multistream")
+-					    : QStringLiteral("Captura Vertical 9:16"));
++	dlg->setWindowTitle(showMultistream ? QStringLiteral("Emisión y destinos multistream") : QStringLiteral("Vertical 9:16"));
+ 	QScreen *scr = (parent && parent->screen()) ? parent->screen() : QGuiApplication::primaryScreen();
+ 	QSize avail = scr ? scr->availableGeometry().size() : QSize(920, 560);
+ 	dlg->resize(QSize(920, 560).boundedTo(avail));
+@@ -2325,10 +2851,8 @@
+ 	auto *lblCustomScene = new QLabel(aitumRowWidget);
+ 	lblCustomScene->setStyleSheet(QStringLiteral("color: #94a3b8; font-size: 12px;"));
+ 	auto *btnResetProgram = new QPushButton(QStringLiteral("Usar Programa"), aitumRowWidget);
+-	auto *btnOpenScenes = new QPushButton(QStringLiteral("Escenas 9:16 (Aitum)…"), aitumRowWidget);
+ 	aitumRow->addWidget(lblCustomScene, 1);
+ 	aitumRow->addWidget(btnResetProgram);
+-	aitumRow->addWidget(btnOpenScenes);
+ 	optionsLayout->addWidget(aitumRowWidget);
+ 
+ 	// Mode 2 controls: Background image picker
+@@ -2494,6 +3018,7 @@
+ 
+ 		const bool customScene = ShouldUseCustomVerticalScene(g_verticalFollowScene);
+ 		cropRowWidget->setVisible(curMode == 1 && !customScene);
++		lblCustomScene->setVisible(curMode == 1);
+ 		aitumRowWidget->setVisible(curMode == 1);
+ 		bgRowWidget->setVisible(curMode == 2);
+ 		blurRowWidget->setVisible(curMode == 3);
+@@ -2756,14 +3281,6 @@
+ 		SyncVerticalToCurrentMainScene();
+ 		refreshVertPreviewAndControls();
+ 	});
+-	QObject::connect(btnOpenScenes, &QPushButton::clicked, dlg, [=]() {
+-		if (preview->GetDisplay())
+-			obs_display_set_enabled(preview->GetDisplay(), false);
+-		monitor->SetSource(nullptr);
+-		OpenVerticalScenesDialog(dlg, cfg);
+-		refreshVertPreviewAndControls();
+-	});
+-
+ 	QObject::connect(vServer, &QLineEdit::editingFinished, dlg, [=]() { saveVertCfg(); });
+ 	QObject::connect(vKey, &QLineEdit::editingFinished, dlg, [=]() { saveVertCfg(); });
+ 	QObject::connect(vRes, qOverload<int>(&QComboBox::currentIndexChanged), dlg, [=](int) { saveVertCfg(); });
+@@ -2793,11 +3310,19 @@
+ 		}
+ 	});
+ 
+-	if (!showMultistream)
+-		tabs->addTab(vertTab, QStringLiteral("Captura Vertical 9:16"));
++	if (!showMultistream) {
++		auto *scenesTab = CreateVerticalScenesPanel(tabs, cfg);
++		activeScenesTab = scenesTab;
++		tabs->addTab(scenesTab, QStringLiteral("Escenas y fuentes"));
++		tabs->addTab(vertTab, QStringLiteral("Salida"));
++		tabs->setCurrentWidget(openScenes ? scenesTab : vertTab);
++	} else {
++		vertTab->hide();
++	}
+ 
+ 	// ==================== TAB 2: MULTISTREAMING RTMP ====================
+ 	auto *multiTab = new QWidget(tabs);
++	if (!showMultistream) multiTab->hide();
+ 	activeMultiTab = showMultistream ? multiTab : nullptr;
+ 	auto *multiLayout = new QVBoxLayout(multiTab);
+ 
+@@ -10133,9 +10658,9 @@
+ 			}
+ 		});
+ 
+-		QAction *actVertical = menuProd->addAction(QStringLiteral("Captura Vertical (9:16)..."));
++		QAction *actVertical = menuProd->addAction(QStringLiteral("Vertical 9:16..."));
+ 		QObject::connect(actVertical, &QAction::triggered, mainWindow, [mainWindow]() {
+-			OpenMultistreamAndVerticalDialog(mainWindow, false);
++			OpenMultistreamAndVerticalDialog(mainWindow, false, false, true);
+ 		});
+ 
+ 		QAction *actSrt = menuOut->addAction(QStringLiteral("Salida SRT (Wi-Fi / Datos móviles)..."));
+diff --git a/frontend/utility/android-touch-crop.hpp b/frontend/utility/android-touch-crop.hpp
+--- a/frontend/utility/android-touch-crop.hpp
++++ b/frontend/utility/android-touch-crop.hpp
+@@ -14,7 +14,7 @@
+ }
+ 
+ // Modeless so the live preview remains visible while cropping with one finger.
+-static void OpenAndroidTouchCrop(QWidget *parent)
++static void OpenAndroidTouchCrop(QWidget *parent, obs_sceneitem_t *target = nullptr)
+ {
+ 	auto *main = OBSBasic::Get();
+ 	if (!main)
+@@ -24,8 +24,8 @@
+ 		open->raise();
+ 		return;
+ 	}
+-	OBSSceneItem item;
+-	obs_scene_enum_items(main->GetCurrentScene(), FindAndroidCropSelection, &item);
++	OBSSceneItem item = target;
++	if (!item) obs_scene_enum_items(main->GetCurrentScene(), FindAndroidCropSelection, &item);
+ 	if (!item) {
+ 		QMessageBox::information(parent, QStringLiteral("Recorte táctil"),
+ 					QStringLiteral("Selecciona una fuente en Fuentes y pulsa Recortar."));

@@ -283,6 +283,8 @@ data class ObsVerticalStreamState(
     val key: String = "",
     val bitrate: Int = 3500,
     val res: Int = 0, // 0=720x1280, 1=1080x1920
+    val scene: String = "",
+    val sceneChoices: List<String> = emptyList(),
     val active: Boolean = false,
     val reconnecting: Boolean = false,
 )

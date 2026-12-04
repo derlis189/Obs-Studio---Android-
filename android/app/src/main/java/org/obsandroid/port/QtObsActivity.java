@@ -314,6 +314,10 @@ public final class QtObsActivity extends QtActivity {
 
     public static void requestScreenCapture() { ScreenCaptureController.request(sInstance); }
 
+    public static void requestScreenCaptureFromSource(boolean audio, int maxDimension) {
+        ScreenCaptureController.requestFromSource(sInstance, audio, maxDimension);
+    }
+
     public static void pickNdiLibrary() { ObsHost.pickNdiLibrary(); }
 
     public static void openWebRemoteQr() {

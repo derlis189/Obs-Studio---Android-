@@ -112,6 +112,10 @@ public final class ObsHost {
         return sActivity;
     }
 
+    public static void requestScreenCaptureFromSource(boolean audio, int maxDimension) {
+        ScreenCaptureController.requestFromSource(getActiveActivity(), audio, maxDimension);
+    }
+
     public static void openGraphicsDriverSettings() {
         Activity activity = getActiveActivity();
         if (activity == null) return;

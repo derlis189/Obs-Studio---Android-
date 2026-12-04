@@ -70,6 +70,7 @@ std::mutex g_fe_mutex;
 std::mutex g_fe_lifecycle_mutex;
 bool g_fe_reconfiguring = false;
 bool g_fe_active = false;
+obs_canvas_t *g_vertical_layout_canvas = nullptr;
 bool g_fe_android_registered = false;
 bool g_fe_studio_mode = false;
 bool g_fe_scenes_dirty = false;
@@ -926,6 +927,17 @@ void load_scene_collection_from_disk()
     g_stinger_path.clear();
     g_stinger_point_ms = 300;
     if (root) {
+        // Restore the secondary scene namespace before libobs resolves each scene's canvas UUID.
+        obs_data_array_t *canvases = obs_data_get_array(root, "canvases");
+        for (size_t i = 0; i < obs_data_array_count(canvases) && !g_vertical_layout_canvas; ++i) {
+            obs_data_t *entry = obs_data_array_item(canvases, i);
+            obs_data_t *data = obs_data_get_obj(entry, "info");
+            if (data && strcmp(obs_data_get_string(data, "name"), "OBS Android 9:16") == 0)
+                g_vertical_layout_canvas = obs_load_canvas(data);
+            obs_data_release(data);
+            obs_data_release(entry);
+        }
+        obs_data_array_release(canvases);
         // Load global desktop/aux audio channels (1..6) and track their UUIDs/names
         // so we never create duplicate "Mic/Aux 3" / "Audio del escritorio 3" entries.
         std::unordered_set<std::string> globalUuids;
@@ -2854,14 +2866,15 @@ static void reset_non_global_scenes_locked()
     // Global audio is global within a collection, not across collections.
     for (uint32_t ch = 1; ch <= 6; ++ch) obs_set_output_source(ch, nullptr);
     std::vector<obs_source_t *> toRemove;
-    obs_enum_scenes(
-        [](void *p, obs_source_t *s) -> bool {
-            if (!obs_source_is_scene(s)) return true;
-            auto *v = static_cast<std::vector<obs_source_t *> *>(p);
-            if (obs_source_t *r = obs_source_get_ref(s)) v->push_back(r);
-            return true;
-        },
-        &toRemove);
+    const auto collectScene = [](void *p, obs_source_t *s) -> bool {
+        if (!obs_source_is_scene(s)) return true;
+        auto *v = static_cast<std::vector<obs_source_t *> *>(p);
+        if (obs_source_t *r = obs_source_get_ref(s)) v->push_back(r);
+        return true;
+    };
+    obs_enum_scenes(collectScene, &toRemove);
+    if (g_vertical_layout_canvas)
+        obs_canvas_enum_scenes(g_vertical_layout_canvas, collectScene, &toRemove);
     obs_enum_sources(
         [](void *p, obs_source_t *s) -> bool {
             auto *v = static_cast<std::vector<obs_source_t *> *>(p);
@@ -2872,6 +2885,11 @@ static void reset_non_global_scenes_locked()
     for (obs_source_t *s : toRemove) {
         obs_source_remove(s);
         obs_source_release(s);
+    }
+    if (g_vertical_layout_canvas) {
+        obs_canvas_remove(g_vertical_layout_canvas);
+        obs_canvas_release(g_vertical_layout_canvas);
+        g_vertical_layout_canvas = nullptr;
     }
     // Group destruction can release more sources asynchronously. Do not load the
     // incoming collection while old UUIDs/names still belong to the destroy queue.

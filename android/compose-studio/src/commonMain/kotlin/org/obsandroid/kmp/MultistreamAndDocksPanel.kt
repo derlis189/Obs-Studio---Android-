@@ -505,12 +505,15 @@ fun MultistreamDialog(
                         EditVerticalStreamForm(
                             initial = ms.vertical,
                             onBack = { subView = MultistreamSubView.ListView },
-                            onSave = { server, key, bitrate, res ->
+                            onSave = { server, key, bitrate, res, scene ->
                                 scope.launch {
                                     busy = true
                                     val r = bridge.multistreamAction(
                                         "save_vertical",
-                                        mapOf("server" to server, "key" to key, "bitrate" to bitrate, "res" to res),
+                                        buildMap {
+                                            put("server", server); put("key", key); put("bitrate", bitrate); put("res", res)
+                                            if (scene != null) put("scene", scene)
+                                        },
                                     )
                                     reload()
                                     busy = false
@@ -888,12 +891,14 @@ private fun EditExtraTargetForm(
 private fun EditVerticalStreamForm(
     initial: ObsVerticalStreamState,
     onBack: () -> Unit,
-    onSave: (server: String, key: String, bitrate: Int, res: Int) -> Unit,
+    onSave: (server: String, key: String, bitrate: Int, res: Int, scene: String?) -> Unit,
 ) {
     var server by remember(initial) { mutableStateOf(initial.server) }
     var key by remember(initial) { mutableStateOf(initial.key) }
     var bitrate by remember(initial) { mutableStateOf(initial.bitrate.toFloat().coerceIn(1000f, 10000f)) }
     var res by remember(initial) { mutableStateOf(if (initial.res == 1) 1 else 0) }
+    var scene by remember(initial) { mutableStateOf(initial.scene) }
+    var chooseScene by remember { mutableStateOf(false) }
     var obscureKey by remember { mutableStateOf(true) }
     var localError by remember { mutableStateOf<String?>(null) }
 
@@ -960,6 +965,20 @@ private fun EditVerticalStreamForm(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            Box {
+                OutlinedButton(onClick = { chooseScene = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(scene.ifEmpty { "Seguir Programa" }, maxLines = 1)
+                }
+                DropdownMenu(expanded = chooseScene, onDismissRequest = { chooseScene = false }) {
+                    (listOf("") + initial.sceneChoices + initial.scene).distinct().forEach { name ->
+                        DropdownMenuItem(text = { Text(name.ifEmpty { "Seguir Programa" }) }, onClick = {
+                            scene = name
+                            chooseScene = false
+                        })
+                    }
+                }
+            }
+
             Text("Resolución 9:16", color = ObsColors.TextSecondary, fontSize = 12.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = res == 0, onClick = { res = 0 }, label = { Text("720×1280") })
@@ -997,7 +1016,7 @@ private fun EditVerticalStreamForm(
                     localError = "Ingresá la URL del servidor RTMP/RTMPS."
                     return@Button
                 }
-                onSave(cleanServer, key.trim(), bitrate.roundToInt(), res)
+                onSave(cleanServer, key.trim(), bitrate.roundToInt(), res, scene.takeIf { it != initial.scene })
             }) {
                 Text("Guardar", fontWeight = FontWeight.Bold)
             }

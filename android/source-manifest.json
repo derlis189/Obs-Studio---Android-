@@ -122,11 +122,11 @@
                   },
                   {
                       "path":  "frontend/utility/android-touch-crop.hpp",
-                      "sha256Lf":  "0c8be6a0b65e124922e8ec2eb769b962e874d01fc81f853a8235733b4e89560d"
+                      "sha256Lf":  "b90d332ef9c37e741c4b8666dd540eaaeda78cc3cc2353031a1c4612851d7c1d"
                   },
                   {
                       "path":  "frontend/utility/android-tools.cpp",
-                      "sha256Lf":  "ba7db34f3c0473df2ac7dd7b52d1a04494ffca141c5997b87f0c11819d456920"
+                      "sha256Lf":  "a3bbb20321363671c36c27244adfb3d797c1d6dc1a3650fb985e494f811de008"
                   },
                   {
                       "path":  "frontend/utility/audio-encoders.cpp",

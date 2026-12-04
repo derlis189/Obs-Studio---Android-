@@ -226,6 +226,35 @@ bool save_multi_config(const json &cfg)
     return rename(tmp.c_str(), path.c_str()) == 0;
 }
 
+std::vector<std::string> vertical_layout_choices(const json &config)
+{
+    std::vector<std::string> choices;
+    if (auto *canvas = obs_get_canvas_by_name("OBS Android 9:16")) {
+        obs_canvas_enum_scenes(canvas, [](void *data, obs_source_t *source) {
+            if (obs_source_is_scene(source))
+                static_cast<std::vector<std::string> *>(data)->push_back(obs_source_get_name(source));
+            return true;
+        }, &choices);
+        obs_canvas_release(canvas);
+    }
+    std::vector<std::string> ordered;
+    if (config.contains("scenes") && config["scenes"].is_array()) {
+        for (const auto &value : config["scenes"]) {
+            if (!value.is_string()) continue;
+            const auto name = value.get<std::string>();
+            if (std::find(ordered.begin(), ordered.end(), name) != ordered.end()) continue;
+            if (std::find(choices.begin(), choices.end(), name) != choices.end()) ordered.push_back(name);
+            else if (auto *source = obs_get_source_by_name(name.c_str())) {
+                if (obs_source_is_scene(source)) ordered.push_back(name);
+                obs_source_release(source);
+            }
+        }
+    }
+    for (const auto &name : choices)
+        if (std::find(ordered.begin(), ordered.end(), name) == ordered.end()) ordered.push_back(name);
+    return ordered;
+}
+
 void push_vertical_params_from_cfg(const json &vc)
 {
     std::string bg = vc.value("background", "");
@@ -275,6 +304,8 @@ std::string build_multistream_state_json()
             {"bitrate", vc.value("bitrate", 3500)},
             {"res", vc.value("res", 0)},
             {"fit", vc.value("fit", 1)},
+            {"scene", vc.value("scene", "")},
+            {"sceneChoices", vertical_layout_choices(vc)},
             {"active", vertActive},
             {"reconnecting", vertReconn}
         }},
@@ -552,7 +583,18 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
         cfg["vertical"]["key"] = req.value("key", "");
         cfg["vertical"]["bitrate"] = std::clamp(req.value("bitrate", 3500), 500, 15000);
         cfg["vertical"]["res"] = req.value("res", 0);
-        ok = save_multi_config(cfg);
+        if (req.contains("scene")) {
+            const std::string scene = req.value("scene", "");
+            const auto choices = vertical_layout_choices(cfg["vertical"]);
+            if (!scene.empty() && std::find(choices.begin(), choices.end(), scene) == choices.end()) {
+                err = "La escena vertical no está en esta colección.";
+            } else {
+                cfg["vertical"]["scene"] = scene;
+                cfg["vertical"]["autoLinks"] = scene.empty();
+                if (!scene.empty()) cfg["vertical"]["fit"] = 1;
+            }
+        }
+        if (err.empty()) ok = save_multi_config(cfg);
     } else if (act == "start_vertical") {
         const auto &vc = cfg["vertical"];
         std::string srv = vc.value("server", "");
@@ -659,6 +701,60 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
     std::string createdName;
 
 #ifdef OBS_ANDROID_EGM_TEST
+    if (act == "test_vertical_layout") {
+        const char *fixtureName = "OBS Android vertical isolation fixture";
+        obs_canvas_t *canvas = obs_canvas_create(fixtureName, nullptr, SCENE_REF);
+        obs_scene_t *horizontal = obs_scene_create_private("Horizontal isolation fixture");
+        obs_scene_t *vertical = canvas ? obs_canvas_scene_create(canvas, fixtureName) : nullptr;
+        obs_source_t *input = obs_source_create_private("color_source_v3", "Vertical test color", nullptr);
+        bool isolated = false, saved = false;
+        if (horizontal && vertical && input) {
+            auto *source = obs_scene_get_source(vertical);
+            obs_data_t *settings = obs_source_get_settings(source);
+            obs_data_set_bool(settings, "custom_size", true);
+            obs_data_set_int(settings, "cx", 720);
+            obs_data_set_int(settings, "cy", 1280);
+            obs_data_release(settings);
+            obs_source_load2(source);
+            auto *mainItem = obs_scene_add(horizontal, input);
+            auto *portraitItem = obs_scene_add(vertical, input);
+            auto *otherLayer = obs_scene_add(vertical, input);
+            if (mainItem && portraitItem && otherLayer) {
+                obs_data_t *original = obs_save_source(obs_scene_get_source(horizontal));
+                const std::string baseline = obs_data_get_json(original);
+                obs_data_release(original);
+                apply_requested_transform(portraitItem, {{"posX", 240}, {"posY", 640}, {"cropLeft", 17}});
+                obs_sceneitem_set_order(portraitItem, OBS_ORDER_MOVE_TOP);
+                obs_sceneitem_set_visible(otherLayer, false);
+                obs_sceneitem_set_locked(portraitItem, true);
+                obs_data_t *end = obs_save_source(obs_scene_get_source(horizontal));
+                obs_source_t *global = obs_get_source_by_name(fixtureName);
+                obs_source_t *local = obs_canvas_get_source_by_name(canvas, fixtureName);
+                isolated = baseline == obs_data_get_json(end) && !global && local == source &&
+                    obs_source_get_width(source) == 720 && obs_source_get_height(source) == 1280;
+                obs_source_release(global);
+                obs_source_release(local);
+                obs_data_release(end);
+                obs_data_t *serialized = obs_save_source(source);
+                obs_data_t *layout = obs_data_get_obj(serialized, "settings");
+                obs_data_array_t *layers = obs_data_get_array(layout, "items");
+                obs_data_t *savedTop = obs_data_array_item(layers, 1);
+                saved = strcmp(obs_data_get_string(serialized, "canvas_uuid"), obs_canvas_get_uuid(canvas)) == 0 &&
+                    obs_data_get_int(layout, "cx") == 720 && obs_data_get_int(layout, "cy") == 1280 &&
+                    obs_data_get_int(savedTop, "crop_left") == 17 && obs_data_get_bool(savedTop, "locked");
+                obs_data_release(savedTop);
+                obs_data_array_release(layers);
+                obs_data_release(layout);
+                obs_data_release(serialized);
+            }
+        }
+        obs_scene_release(vertical);
+        obs_scene_release(horizontal);
+        obs_source_release(input);
+        obs_canvas_release(canvas);
+        const auto report = json{{"ok", isolated && saved}, {"horizontal_unchanged", isolated}, {"serialized_layout", saved}}.dump();
+        return env->NewStringUTF(report.c_str());
+    }
     if (act == "test_editor_transform") {
         int passed = 0;
         for (int mode : {int(OBS_BOUNDS_NONE), int(OBS_BOUNDS_STRETCH), int(OBS_BOUNDS_SCALE_INNER)}) {

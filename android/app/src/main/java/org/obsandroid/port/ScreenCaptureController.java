@@ -18,6 +18,8 @@ public final class ScreenCaptureController {
     private static boolean videoRequested;
     private static boolean playbackRequested;
     private static boolean videoWithAudio;
+    private static boolean sourceAudio;
+    private static int sourceMaxDimension;
     private static volatile int maxDimension = 1920;
     private static volatile String lastState = "stopped";
 
@@ -46,6 +48,14 @@ public final class ScreenCaptureController {
     }
 
     public static void request(Activity activity) {
+        request(activity, false, 0);
+    }
+
+    static void requestFromSource(Activity activity, boolean audio, int maxDim) {
+        request(activity, audio, maxDim >= 720 && maxDim <= 2560 ? maxDim : 1920);
+    }
+
+    private static void request(Activity activity, boolean captureAudio, int captureMaxDim) {
         if (activity == null) return;
         new Handler(Looper.getMainLooper()).post(() -> {
             if (activity.isFinishing() || activity.isDestroyed() || requesting) return;
@@ -53,17 +63,24 @@ public final class ScreenCaptureController {
                 Toast.makeText(activity, "La captura de pantalla ya está activa.", Toast.LENGTH_SHORT).show();
                 return;
             }
+            if ("starting".equals(lastState)) return;
             synchronized (ScreenCaptureController.class) {
                 // Preserve an explicit request if capture callbacks change while the consent UI is open.
                 manualRequest = !videoRequested && !playbackRequested;
                 requested = true;
                 requesting = true;
+                sourceAudio = captureAudio;
+                sourceMaxDimension = captureMaxDim;
             }
             lastState = "requesting";
             try {
                 activity.startActivity(new Intent(activity, ScreenCapturePermissionActivity.class));
             } catch (Exception error) {
-                requesting = false;
+                synchronized (ScreenCaptureController.class) {
+                    requesting = false;
+                    manualRequest = false;
+                    sourceMaxDimension = 0;
+                }
                 lastState = "error";
                 Log.e("ObsScreenConsent", "Could not open the consent activity", error);
                 Toast.makeText(activity, "No se pudo abrir el permiso de captura. Puedes reintentarlo.", Toast.LENGTH_LONG).show();
@@ -76,9 +93,17 @@ public final class ScreenCaptureController {
     }
 
     static void complete(Activity activity, int resultCode, Intent consent) {
-        requesting = false;
-        if (resultCode != Activity.RESULT_OK || consent == null) {
-            synchronized (ScreenCaptureController.class) { manualRequest = false; }
+        final boolean granted = resultCode == Activity.RESULT_OK && consent != null;
+        final boolean captureAudio;
+        final int captureMaxDimension;
+        synchronized (ScreenCaptureController.class) {
+            captureAudio = sourceMaxDimension == 0 ? audio : sourceAudio || playbackRequested;
+            captureMaxDimension = sourceMaxDimension == 0 ? maxDimension : sourceMaxDimension;
+            sourceMaxDimension = 0;
+            requesting = false;
+            if (!granted) manualRequest = false;
+        }
+        if (!granted) {
             lastState = "denied";
             Toast.makeText(activity, "Captura sin activar. Puedes reintentarlo desde Pantalla.", Toast.LENGTH_LONG).show();
             return;
@@ -87,8 +112,8 @@ public final class ScreenCaptureController {
         try {
             activity.startForegroundService(new Intent(activity, CaptureService.class)
                 .setAction(CaptureService.SCREEN).putExtra("resultCode", resultCode)
-                .putExtra("consent", consent).putExtra("audio", audio)
-                .putExtra("maxDim", maxDimension));
+                .putExtra("consent", consent).putExtra("audio", captureAudio)
+                .putExtra("maxDim", captureMaxDimension));
         } catch (Exception error) {
             lastState = "error";
             Log.e("ObsScreenConsent", "Could not start the capture service", error);

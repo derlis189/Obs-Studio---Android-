@@ -557,6 +557,8 @@ class ObsVerticalStreamState {
   final String key;
   final int bitrate;
   final int res;
+  final String scene;
+  final List<String> sceneChoices;
   final bool active;
   final bool reconnecting;
 
@@ -566,6 +568,8 @@ class ObsVerticalStreamState {
     this.key = '',
     this.bitrate = 3500,
     this.res = 0,
+    this.scene = '',
+    this.sceneChoices = const [],
     this.active = false,
     this.reconnecting = false,
   });
@@ -577,6 +581,10 @@ class ObsVerticalStreamState {
         key: (j['key'] as String?) ?? '',
         bitrate: (j['bitrate'] as num?)?.toInt() ?? 3500,
         res: (j['res'] as num?)?.toInt() ?? 0,
+        scene: (j['scene'] as String?) ?? '',
+        sceneChoices:
+            (j['sceneChoices'] as List?)?.whereType<String>().toList() ??
+            const [],
         active: (j['active'] as bool?) ?? false,
         reconnecting: (j['reconnecting'] as bool?) ?? false,
       );

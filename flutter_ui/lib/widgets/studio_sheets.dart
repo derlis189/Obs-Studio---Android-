@@ -776,6 +776,9 @@ Future<void> _showEditVerticalDialog({
   double bitrate = vert.bitrate.toDouble().clamp(1000, 10000);
   int res = vert.res;
   bool obscure = true;
+  String scene = vert.scene;
+  final sceneChoices = <String>{'', ...vert.sceneChoices, vert.scene};
+  String? error;
 
   await showDialog<void>(
     context: context,
@@ -815,6 +818,27 @@ Future<void> _showEditVerticalDialog({
               ),
             ),
             const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              initialValue: scene,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Escena de la salida vertical',
+              ),
+              items: [
+                for (final name in sceneChoices)
+                  DropdownMenuItem(
+                    value: name,
+                    child: Text(
+                      name.isEmpty ? 'Seguir Programa' : name,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (name) => setD(() => scene = name ?? ''),
+            ),
+            if (error != null)
+              Text(error!, style: TextStyle(color: palette.liveRed)),
+            const SizedBox(height: 10),
             SegmentedButton<int>(
               segments: const [
                 ButtonSegment(value: 0, label: Text('720x1280')),
@@ -844,14 +868,24 @@ Future<void> _showEditVerticalDialog({
           ),
           FilledButton(
             onPressed: () async {
-              await bridge.multistreamAction({
+              final result = await bridge.multistreamAction({
                 'action': 'save_vertical',
                 'server': srvCtrl.text.trim(),
                 'key': keyCtrl.text.trim(),
                 'bitrate': bitrate.round(),
                 'res': res,
+                if (scene != vert.scene) 'scene': scene,
               });
-              if (ctx.mounted) Navigator.pop(ctx);
+              if (!ctx.mounted) return;
+              if (result.ok) {
+                Navigator.pop(ctx);
+              } else {
+                setD(
+                  () => error = result.error.isEmpty
+                      ? 'No se pudo guardar la salida vertical.'
+                      : result.error,
+                );
+              }
             },
             child: const Text('Guardar'),
           ),

@@ -83,12 +83,16 @@ public final class PerformanceProbeActivity extends Activity {
         final String selectedMode = mode;
         final int duration = Math.max(12, Math.min(3600, getIntent().getIntExtra("seconds", 15)));
         WebRemoteServer.ensureStarted(this);
-        if ("editor".equals(selectedMode)) {
+        if ("editor".equals(selectedMode) || "vertical_editor".equals(selectedMode)) {
+            boolean vertical = "vertical_editor".equals(selectedMode);
+            String testAction = vertical ? "test_vertical_layout" : "test_editor_transform";
+            String reportName = vertical ? "vertical-editor-checks.json" : "editor-checks.json";
             new Thread(() -> {
                 try {
-                    JSONObject report = new JSONObject(NativeBridge.flutterSceneSourceAction("{\"action\":\"test_editor_transform\"}"));
+                    String request = new JSONObject().put("action", testAction).toString();
+                    JSONObject report = new JSONObject(NativeBridge.flutterSceneSourceAction(request));
                     report.put("run_id", System.currentTimeMillis());
-                    writeAtomic(new File(getFilesDir(), "editor-checks.json"), report);
+                    writeAtomic(new File(getFilesDir(), reportName), report);
                 } catch (Exception error) { android.util.Log.e("ObsEditorCheck", "Editor regression failed", error); }
                 runOnUiThread(this::finish);
             }, "OBS-EditorCheck").start();

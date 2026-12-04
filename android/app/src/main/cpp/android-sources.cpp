@@ -86,6 +86,7 @@ JavaVM *g_jvm = nullptr;
 jclass g_host_class = nullptr;
 jmethodID g_host_on_capture_cfg = nullptr;
 jmethodID g_host_enum_devices = nullptr;
+jmethodID g_host_screen_permission = nullptr;
 
 constexpr int kNumCaptureKinds = 5;
 const char *ids[kNumCaptureKinds] = {
@@ -259,6 +260,44 @@ std::string query_java_devices(int kind)
     return result;
 }
 
+bool request_screen_permission(obs_properties_t *, obs_property_t *, void *data)
+{
+    auto *source = static_cast<SourceInstance *>(data);
+    if (!source || source->kind != 2) return false;
+    JavaVM *jvm;
+    jclass host;
+    jmethodID method;
+    {
+        const std::lock_guard<std::mutex> lock(source_mutex);
+        jvm = g_jvm;
+        host = g_host_class;
+        method = g_host_screen_permission;
+    }
+    if (!jvm || !host || !method) return false;
+
+    obs_data_t *settings = obs_source_get_settings(source->source);
+    const bool audio = obs_data_get_bool(settings, "capture_audio");
+    const int max_dimension = int(obs_data_get_int(settings, "screen_max_res"));
+    obs_data_release(settings);
+
+    JNIEnv *env = nullptr;
+    const auto status = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    const bool detach = status == JNI_EDETACHED;
+    if (detach) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+    } else if (status != JNI_OK) {
+        return false;
+    }
+    env->CallStaticVoidMethod(host, method, jboolean(audio), jint(max_dimension));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        blog(LOG_WARNING, "Could not request Android screen capture from source properties");
+    }
+    if (detach) jvm->DetachCurrentThread();
+    // This action changes the system capture session. The source settings stay intact.
+    return false;
+}
+
 const char *source_name(void *kind) { return names[reinterpret_cast<uintptr_t>(kind)]; }
 
 void source_defaults(void *type_data, obs_data_t *settings)
@@ -285,6 +324,10 @@ obs_properties_t *source_properties2(void *data, void *type_data)
     obs_properties_t *props = obs_properties_create();
     int kind = data ? static_cast<SourceInstance *>(data)->kind
                     : static_cast<int>(reinterpret_cast<uintptr_t>(type_data));
+    if (kind == 2) {
+        obs_properties_add_button(props, "request_screen_permission", "Autorizar captura de pantalla",
+                                  request_screen_permission);
+    }
     obs_property_t *dev = obs_properties_add_list(props, "device_id", "Dispositivo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     if (kind == 1) {
         obs_property_list_add_string(dev, "Predeterminado (Interfaz USB o Micrófono del celular)", "default");
@@ -1029,6 +1072,11 @@ Java_org_obsandroid_port_NativeBridge_registerCaptureHost(JNIEnv *env, jclass, j
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         g_host_enum_devices = nullptr;
+    }
+    g_host_screen_permission = env->GetStaticMethodID(g_host_class, "requestScreenCaptureFromSource", "(ZI)V");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_host_screen_permission = nullptr;
     }
 }
 extern "C" JNIEXPORT jboolean JNICALL

@@ -752,7 +752,12 @@ void update_vertical_wrapped_scene_locked(const char *scene_name, int fit_mode)
         }
         target_src = obs_source_get_ref(g_vert.program_canvas);
     } else if (scene_name && *scene_name) {
-        target_src = obs_get_source_by_name(scene_name);
+        obs_canvas_t *layout_canvas = obs_get_canvas_by_name("OBS Android 9:16");
+        if (layout_canvas) {
+            target_src = obs_canvas_get_source_by_name(layout_canvas, scene_name);
+            obs_canvas_release(layout_canvas);
+        }
+        if (!target_src) target_src = obs_get_source_by_name(scene_name);
     }
     if (!target_src) {
         target_src = obs_get_output_source(0);
