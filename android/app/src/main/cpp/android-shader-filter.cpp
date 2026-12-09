@@ -17,6 +17,7 @@ uniform int preset;
 uniform float intensity;
 uniform float elapsed_time;
 uniform float param_scale;
+uniform float pixel_size;
 
 sampler_state linearSampler {
 	Filter   = Linear;
@@ -49,6 +50,22 @@ float4 PSMain(VertData v_in) : TARGET
 {
 	float2 uv = v_in.uv;
 	float2 texel = 1.0 / max(uv_size, float2(1.0, 1.0));
+
+	// Sample the center of each square block, including partial blocks at the edges.
+	if (preset == 8) {
+		float2 start = floor(uv * uv_size / pixel_size) * pixel_size;
+		float2 end = min(start + pixel_size, uv_size);
+		return image.Sample(linearSampler, (start + end) * 0.5 * texel);
+	}
+	if (preset == 9) {
+		return image.Sample(linearSampler, float2(1.0 - uv.x, uv.y));
+	}
+	if (preset == 10) {
+		return image.Sample(linearSampler, float2(uv.x, 1.0 - uv.y));
+	}
+	if (preset == 11) {
+		return image.Sample(linearSampler, 1.0 - uv);
+	}
 	float4 src = image.Sample(linearSampler, uv);
 	float k = clamp(intensity, 0.0, 1.0);
 
@@ -123,12 +140,12 @@ float4 PSMain(VertData v_in) : TARGET
 		float band = floor(uv.y * 28.0 * max(0.5, param_scale));
 		float t = floor(elapsed_time * 12.0);
 		float rnd = hash11(band + t * 17.3);
-		float active = step(1.0 - 0.35 * k, rnd);
-		float offset = (hash11(band * 3.1 + t) - 0.5) * 0.08 * k * active;
+		float glitch_active = step(1.0 - 0.35 * k, rnd);
+		float offset = (hash11(band * 3.1 + t) - 0.5) * 0.08 * k * glitch_active;
 		float2 guv = float2(frac(uv.x + offset), uv.y);
-		float r = image.Sample(linearSampler, float2(clamp(guv.x + 0.008 * k * active, 0.0, 1.0), guv.y)).r;
+		float r = image.Sample(linearSampler, float2(clamp(guv.x + 0.008 * k * glitch_active, 0.0, 1.0), guv.y)).r;
 		float g = image.Sample(linearSampler, guv).g;
-		float b = image.Sample(linearSampler, float2(clamp(guv.x - 0.008 * k * active, 0.0, 1.0), guv.y)).b;
+		float b = image.Sample(linearSampler, float2(clamp(guv.x - 0.008 * k * glitch_active, 0.0, 1.0), guv.y)).b;
 		return float4(r, g, b, src.a);
 	}
 
@@ -158,12 +175,14 @@ struct ShaderFilter {
     gs_eparam_t *ep_intensity{nullptr};
     gs_eparam_t *ep_time{nullptr};
     gs_eparam_t *ep_scale{nullptr};
+    gs_eparam_t *ep_pixel_size{nullptr};
 
     int preset{0};
     float intensity{0.75f};
     float speed{1.0f};
     float param_scale{1.0f};
     float elapsed_time{0.0f};
+    int pixel_size{16};
 };
 
 const char *shader_name(void *) {
@@ -175,14 +194,24 @@ void shader_defaults(obs_data_t *settings) {
     obs_data_set_default_double(settings, "intensity", 0.75);
     obs_data_set_default_double(settings, "speed", 1.0);
     obs_data_set_default_double(settings, "param_scale", 1.0);
+    obs_data_set_default_int(settings, "pixel_size", 16);
 }
 
 void shader_update(void *data, obs_data_t *settings) {
     auto *f = static_cast<ShaderFilter *>(data);
-    f->preset = int(std::clamp<int64_t>(obs_data_get_int(settings, "preset"), 0, 7));
+    f->preset = int(std::clamp<int64_t>(obs_data_get_int(settings, "preset"), 0, 11));
+    f->pixel_size = int(std::clamp<int64_t>(obs_data_get_int(settings, "pixel_size"), 2, 128));
     f->intensity = std::clamp(float(obs_data_get_double(settings, "intensity")), 0.0f, 1.0f);
     f->speed = std::clamp(float(obs_data_get_double(settings, "speed")), 0.0f, 5.0f);
     f->param_scale = std::clamp(float(obs_data_get_double(settings, "param_scale")), 0.2f, 3.0f);
+}
+
+bool shader_preset_changed(obs_properties_t *props, obs_property_t *, obs_data_t *settings) {
+    const auto preset = obs_data_get_int(settings, "preset");
+    obs_property_set_visible(obs_properties_get(props, "pixel_size"), preset == 8);
+    for (const char *name : {"intensity", "param_scale", "speed"})
+        obs_property_set_visible(obs_properties_get(props, name), preset < 8);
+    return true;
 }
 
 obs_properties_t *shader_properties(void *) {
@@ -197,10 +226,16 @@ obs_properties_t *shader_properties(void *) {
     obs_property_list_add_int(list, "Nitidez (Sharpen)", 5);
     obs_property_list_add_int(list, "Glitch digital animado", 6);
     obs_property_list_add_int(list, "Espejo / Caleidoscopio", 7);
+    obs_property_list_add_int(list, "Pixelado", 8);
+    obs_property_list_add_int(list, "Espejo horizontal", 9);
+    obs_property_list_add_int(list, "Espejo vertical", 10);
+    obs_property_list_add_int(list, "Espejo horizontal y vertical", 11);
 
     obs_properties_add_float_slider(props, "intensity", "Intensidad", 0.0, 1.0, 0.01);
     obs_properties_add_float_slider(props, "param_scale", "Escala / Radio / Tono", 0.2, 3.0, 0.05);
     obs_properties_add_float_slider(props, "speed", "Velocidad animación", 0.0, 5.0, 0.1);
+    obs_property_set_visible(obs_properties_add_int_slider(props, "pixel_size", "Tamaño de bloque (px)", 2, 128, 1), false);
+    obs_property_set_modified_callback(list, shader_preset_changed);
     return props;
 }
 
@@ -220,6 +255,7 @@ void *shader_create(obs_data_t *settings, obs_source_t *source) {
         f->ep_intensity = gs_effect_get_param_by_name(f->effect, "intensity");
         f->ep_time = gs_effect_get_param_by_name(f->effect, "elapsed_time");
         f->ep_scale = gs_effect_get_param_by_name(f->effect, "param_scale");
+        f->ep_pixel_size = gs_effect_get_param_by_name(f->effect, "pixel_size");
     }
     obs_leave_graphics();
     shader_update(f, settings);
@@ -247,7 +283,7 @@ void shader_tick(void *data, float seconds) {
 
 void shader_render(void *data, gs_effect_t *) {
     auto *f = static_cast<ShaderFilter *>(data);
-    if (!f || !f->context || !f->effect || f->intensity <= 0.001f) {
+    if (!f || !f->context || !f->effect || (f->preset < 8 && f->intensity <= 0.001f)) {
         if (f && f->context) obs_source_skip_video_filter(f->context);
         return;
     }
@@ -273,6 +309,7 @@ void shader_render(void *data, gs_effect_t *) {
     if (f->ep_intensity) gs_effect_set_float(f->ep_intensity, f->intensity);
     if (f->ep_time) gs_effect_set_float(f->ep_time, f->elapsed_time);
     if (f->ep_scale) gs_effect_set_float(f->ep_scale, f->param_scale);
+    if (f->ep_pixel_size) gs_effect_set_float(f->ep_pixel_size, float(f->pixel_size));
     obs_source_process_filter_end(f->context, f->effect, w, h);
 }
 

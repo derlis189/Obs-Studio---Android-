@@ -5,6 +5,9 @@ import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
@@ -23,11 +26,14 @@ import java.io.File;
 import java.io.FileReader;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Set;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class DeviceHardwareProfiler {
@@ -306,11 +312,13 @@ final class DeviceHardwareProfiler {
             out.put("screen_height", screenH);
             out.put("refresh_hz", refreshHz);
 
-            // Hardware MediaCodec capabilities (H.264, HEVC, AAC)
+            // Hardware MediaCodec can advertise AV1 decoding independently of Surface encoding.
             MediaCodecInfo[] codecs = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
             inspectVideoEncoder(codecs, "video/avc", "h264", out);
             inspectVideoEncoder(codecs, "video/hevc", "hevc", out);
+            inspectVideoEncoder(codecs, MediaFormat.MIMETYPE_VIDEO_AV1, "av1", out);
             inspectAudioEncoder(codecs, out);
+            if (ctx != null) inspectCameras(ctx, out);
 
             // Thermal, Battery & Power Save
             int thermal = 0;
@@ -402,6 +410,40 @@ final class DeviceHardwareProfiler {
             try { out.put("error", t.toString()); } catch (Throwable ignored) {}
         }
         return out.toString();
+    }
+
+    private static void inspectCameras(Context context, JSONObject out) throws org.json.JSONException {
+        CameraManager manager = context.getSystemService(CameraManager.class);
+        if (manager == null) return;
+        JSONArray cameras = new JSONArray();
+        JSONArray concurrent = new JSONArray();
+        try {
+            for (String id : manager.getCameraIdList()) {
+                try {
+                    CameraCharacteristics c = manager.getCameraCharacteristics(id);
+                    Float focus = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+                    int[] capabilities = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+                    boolean manualSensor = capabilities != null && Arrays.stream(capabilities).anyMatch(
+                        capability -> capability == CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
+                    cameras.put(new JSONObject()
+                        .put("id", id)
+                        .put("facing", c.get(CameraCharacteristics.LENS_FACING))
+                        .put("manual_focus", focus != null && focus > 0f)
+                        .put("manual_sensor", manualSensor)
+                        .put("physical_ids", new JSONArray(c.getPhysicalCameraIds())));
+                } catch (CameraAccessException | IllegalArgumentException disappeared) {
+                    // An external camera can disconnect between enumeration and this query.
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                for (Set<String> combination : manager.getConcurrentCameraIds())
+                    concurrent.put(new JSONArray(combination));
+            }
+            out.put("camera2_concurrent_ids", concurrent);
+        } catch (CameraAccessException | SecurityException unavailable) {
+            out.put("camera2_unavailable", true);
+        }
+        out.put("camera2", cameras);
     }
 
     private static void inspectVideoEncoder(MediaCodecInfo[] codecs, String mime, String prefix, JSONObject out) {

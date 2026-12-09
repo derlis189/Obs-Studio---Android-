@@ -1377,6 +1377,35 @@ Java_org_obsandroid_port_NativeBridge_flutterGetFilters(JNIEnv *env, jclass, jst
     return env->NewStringUTF(arr.dump().c_str());
 }
 
+namespace {
+struct FilterClipboard {
+    std::string id;
+    std::string name;
+    std::string settings;
+    bool enabled;
+};
+std::optional<FilterClipboard> filterClipboard; // Protected by g_ops_mutex, no libobs references.
+
+std::string unique_filter_name(obs_source_t *source, const std::string &base)
+{
+    std::string name = base;
+    for (size_t suffix = 2; ; ++suffix) {
+        obs_source_t *existing = obs_source_get_filter_by_name(source, name.c_str());
+        if (!existing) return name;
+        obs_source_release(existing);
+        name = base + " " + std::to_string(suffix);
+    }
+}
+
+bool registered_filter(const std::string &id)
+{
+    const char *registered = nullptr;
+    for (size_t i = 0; obs_enum_filter_types(i, &registered); ++i)
+        if (id == registered) return true;
+    return false;
+}
+} // namespace
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_obsandroid_port_NativeBridge_flutterFilterAction(JNIEnv *env, jclass, jstring jJson)
 {
@@ -1385,59 +1414,89 @@ Java_org_obsandroid_port_NativeBridge_flutterFilterAction(JNIEnv *env, jclass, j
     json req = json::parse(j2s(env, jJson), nullptr, false);
     if (req.is_discarded() || !req.is_object()) return env->NewStringUTF("{\"ok\":false}");
 
-    std::string act = req.value("action", "");
-    std::string srcName = req.value("source", "");
-    obs_source_t *src = obs_get_source_by_name(srcName.c_str());
+    for (const char *key : {"action", "source", "filter", "typeId", "name"})
+        if (req.contains(key) && !req[key].is_string()) return env->NewStringUTF("{\"ok\":false}");
+    if (req.contains("enabled") && !req["enabled"].is_boolean()) return env->NewStringUTF("{\"ok\":false}");
+
+    const auto act = req.value("action", "");
+    if (act == "filter_clipboard_status") {
+        return env->NewStringUTF(filterClipboard ? "{\"ok\":true,\"available\":true}" : "{\"ok\":false,\"available\":false}");
+    }
+
+    const auto sourceName = req.value("source", "");
+    obs_source_t *src = obs_get_source_by_name(sourceName.c_str());
     if (!src) return env->NewStringUTF("{\"ok\":false,\"error\":\"Fuente no encontrada\"}");
 
+    const auto name = req.value("filter", "");
+    obs_source_t *flt = name.empty() ? nullptr : obs_source_get_filter_by_name(src, name.c_str());
+    const bool loadedFilter = flt && registered_filter(obs_source_get_id(flt));
+    const bool canCopy = loadedFilter && (obs_source_get_output_flags(flt) & OBS_SOURCE_DO_NOT_DUPLICATE) == 0;
     bool ok = false;
     std::string createdName;
-    if (act == "add_filter") {
-        std::string typeId = req.value("typeId", "");
-        std::string nm = req.value("name", "");
-        if (nm.empty()) {
-            const char *dn = obs_source_get_display_name(typeId.c_str());
-            nm = (dn && *dn) ? dn : typeId;
+    const char *error = "No se pudo realizar la operación";
+    if (act == "add_filter" || act == "paste_filter" || act == "duplicate_filter") {
+        obs_source_t *created = nullptr;
+        if (act == "duplicate_filter" && canCopy) {
+            createdName = unique_filter_name(src, name);
+            created = obs_source_duplicate(flt, createdName.c_str(), true);
+            if (created) obs_source_set_enabled(created, obs_source_enabled(flt));
+        } else if (act == "paste_filter" && filterClipboard && registered_filter(filterClipboard->id)) {
+            createdName = unique_filter_name(src, filterClipboard->name);
+            obs_data_t *settings = obs_data_create_from_json(filterClipboard->settings.c_str());
+            if (settings) {
+                created = obs_source_create_private(filterClipboard->id.c_str(), createdName.c_str(), settings);
+                if (created) obs_source_set_enabled(created, filterClipboard->enabled);
+                obs_data_release(settings);
+            }
+        } else if (act == "add_filter") {
+            const auto id = req.value("typeId", "");
+            if (registered_filter(id)) {
+                const char *displayName = obs_source_get_display_name(id.c_str());
+                auto base = req.value("name", "");
+                if (base.empty()) base = displayName && *displayName ? displayName : id;
+                createdName = unique_filter_name(src, base);
+                created = obs_source_create_private(id.c_str(), createdName.c_str(), nullptr);
+            }
         }
-        // Make filter name unique on this source
-        std::string uniq = nm;
-        for (int i = 2; i < 100; ++i) {
-            obs_source_t *ex = obs_source_get_filter_by_name(src, uniq.c_str());
-            if (!ex) break;
-            obs_source_release(ex);
-            uniq = nm + " " + std::to_string(i);
+        if (created) {
+            obs_source_filter_add(src, created);
+            ok = obs_source_filter_get_index(src, created) >= 0;
+            obs_source_release(created);
+            if (!ok) error = "Este filtro no es compatible con la fuente";
         }
-        obs_source_t *flt = obs_source_create_private(typeId.c_str(), uniq.c_str(), nullptr);
-        if (flt) {
-            obs_source_filter_add(src, flt);
-            obs_source_release(flt);
-            obs_flutter_save_collection_merged();
-            createdName = uniq;
-            ok = true;
-        }
-    } else if (act == "remove_filter") {
-        std::string fn = req.value("filter", "");
-        obs_source_t *flt = obs_source_get_filter_by_name(src, fn.c_str());
-        if (flt) {
+    } else if (flt) {
+        if (act == "copy_filter" && canCopy) {
+            obs_source_save(flt);
+            obs_data_t *settings = obs_source_get_settings(flt);
+            const char *settingsJson = obs_data_get_json(settings);
+            if (settingsJson) {
+                filterClipboard = FilterClipboard{obs_source_get_id(flt), name, settingsJson, obs_source_enabled(flt)};
+                ok = true;
+            }
+            obs_data_release(settings);
+        } else if (act == "remove_filter") {
             obs_source_filter_remove(src, flt);
-            obs_source_release(flt);
-            obs_flutter_save_collection_merged();
             ok = true;
-        }
-    } else if (act == "toggle_filter") {
-        std::string fn = req.value("filter", "");
-        bool en = req.value("enabled", true);
-        obs_source_t *flt = obs_source_get_filter_by_name(src, fn.c_str());
-        if (flt) {
-            obs_source_set_enabled(flt, en);
-            obs_source_release(flt);
-            obs_flutter_save_collection_merged();
+        } else if (act == "toggle_filter") {
+            obs_source_set_enabled(flt, req.value("enabled", true));
             ok = true;
+        } else if (act == "reset_filter" && loadedFilter) {
+            obs_source_reset_settings(flt, nullptr);
+            ok = true;
+        } else if (act == "move_filter_up" || act == "move_filter_down") {
+            const int before = obs_source_filter_get_index(src, flt);
+            obs_source_filter_set_order(src, flt, act == "move_filter_up" ? OBS_ORDER_MOVE_UP : OBS_ORDER_MOVE_DOWN);
+            ok = obs_source_filter_get_index(src, flt) != before;
+            if (!ok) error = "El filtro ya está en el límite de su grupo";
         }
     }
+    if (flt) obs_source_release(flt);
     obs_source_release(src);
+    if (ok && act != "copy_filter") obs_flutter_save_collection_merged();
+
     json out = {{"ok", ok}};
-    if (!createdName.empty()) out["name"] = createdName;
+    if (ok && !createdName.empty()) out["name"] = createdName;
+    if (!ok) out["error"] = error;
     return env->NewStringUTF(out.dump().c_str());
 }
 

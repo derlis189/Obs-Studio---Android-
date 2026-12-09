@@ -10,9 +10,9 @@ import org.json.JSONObject;
 
 /** Brief real capture test, only in the isolated package with a granted camera permission. */
 final class GpuCaptureRegression {
-    private static native boolean begin(String files, String data, String libs, Surface surface);
+    static native boolean begin(String files, String data, String libs, Surface surface);
     private static native boolean selectSource(boolean camera, String file);
-    private static native void end();
+    static native void end();
     private static void require(boolean ok, String reason) {
         if (!ok) throw new IllegalStateException(reason);
     }

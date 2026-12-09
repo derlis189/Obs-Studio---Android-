@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Exercises the real engine in an isolated process and data directory. No capture hosts or network output.
 #include <jni.h>
+#include <android/hardware_buffer.h>
+#include <android/hardware_buffer_jni.h>
 #include <obs.h>
 #include <util/platform-android.h>
 #include <nlohmann/json.hpp>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -20,6 +23,9 @@ extern "C" {
 jboolean Java_org_obsandroid_port_NativeBridge_flutterStartEngine(JNIEnv *, jclass, jstring, jstring, jstring);
 void Java_org_obsandroid_port_NativeBridge_flutterStopEngine(JNIEnv *, jclass);
 jstring Java_org_obsandroid_port_NativeBridge_flutterExecuteAction(JNIEnv *, jclass, jstring);
+jstring Java_org_obsandroid_port_NativeBridge_flutterFilterAction(JNIEnv *, jclass, jstring);
+jint Java_org_obsandroid_port_NativeBridge_cameraHardwareBuffer(
+    JNIEnv *, jclass, jobject, jint, jint, jlong, jint, jboolean, jboolean, jstring);
 jstring Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *, jclass, jstring);
 jstring Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *, jclass, jstring);
 jstring Java_org_obsandroid_port_NativeBridge_flutterGetState(JNIEnv *, jclass);
@@ -67,6 +73,165 @@ json call(JNIEnv *env, jstring (*fn)(JNIEnv *, jclass, jstring), const json &req
     if (!out.value("ok", false))
         throw std::runtime_error("action failed: " + request.dump() + " response=" + out.dump());
     return out;
+}
+std::array<unsigned, 4> sample_source_corners(obs_source_t *source, uint32_t width, uint32_t height)
+{
+    std::array<unsigned, 4> pixels{};
+    obs_enter_graphics();
+    auto *render = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
+    auto *stage = gs_stagesurface_create(width, height, GS_RGBA);
+    if (render && stage && gs_texrender_begin(render, width, height)) {
+        gs_ortho(0, float(width), 0, float(height), -1, 1);
+        obs_source_video_render(source);
+        gs_texrender_end(render);
+        gs_stage_texture(stage, gs_texrender_get_texture(render));
+        uint8_t *data = nullptr;
+        uint32_t stride = 0;
+        if (gs_stagesurface_map(stage, &data, &stride)) {
+            const std::array<uint32_t, 4> xs{4, width - 5, 4, width - 5}, ys{4, 4, height - 5, height - 5};
+            for (size_t i = 0; i < pixels.size(); ++i) {
+                const auto *pixel = data + stride * ys[i] + 4 * xs[i];
+                if (pixel[3] > 200)
+                    pixels[i] = (pixel[0] > 200 ? 1u : 0u) |
+                        (pixel[1] > 200 ? 2u : 0u) | (pixel[2] > 200 ? 4u : 0u);
+            }
+            gs_stagesurface_unmap(stage);
+        }
+    }
+    gs_stagesurface_destroy(stage);
+    gs_texrender_destroy(render);
+    obs_leave_graphics();
+    return pixels;
+}
+
+bool test_camera_orientation(JNIEnv *env)
+{
+    constexpr uint32_t width = 64, height = 32;
+    auto desc = AHardwareBuffer_Desc{};
+    desc.width = width;
+    desc.height = height;
+    desc.layers = 1;
+    desc.format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM;
+    desc.usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+    AHardwareBuffer *buffer = nullptr;
+    if (AHardwareBuffer_allocate(&desc, &buffer) != 0) return false;
+    AHardwareBuffer_describe(buffer, &desc);
+    void *raw = nullptr;
+    if (AHardwareBuffer_lock(buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &raw) != 0) {
+        AHardwareBuffer_release(buffer);
+        return false;
+    }
+    auto *pixels = static_cast<uint32_t *>(raw);
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x)
+            pixels[y * desc.stride + x] = y < height / 2 ? (x < width / 2 ? 0xff0000ffu : 0xff00ff00u)
+                                                         : (x < width / 2 ? 0xffff0000u : 0xffffffffu);
+    AHardwareBuffer_unlock(buffer, nullptr);
+    auto *hardware_buffer = AHardwareBuffer_toHardwareBuffer(env, buffer);
+    auto *source = obs_source_create_private("android_camera", "Camera rotation test", nullptr);
+    constexpr std::array expected{
+        std::array<unsigned, 4>{1, 2, 4, 7},
+        std::array<unsigned, 4>{4, 1, 7, 2},
+        std::array<unsigned, 4>{7, 4, 2, 1},
+        std::array<unsigned, 4>{2, 7, 1, 4}
+    };
+    auto push = [&](int angle) {
+        return Java_org_obsandroid_port_NativeBridge_cameraHardwareBuffer(
+            env, nullptr, hardware_buffer, width, height, 0, angle, JNI_FALSE, JNI_FALSE, nullptr) == -1;
+    };
+    bool ok = source && hardware_buffer;
+    if (ok) for (unsigned turn = 0; turn < expected.size(); ++turn) {
+        const auto w = turn % 2 == 0 ? width : height;
+        const auto h = turn % 2 == 0 ? height : width;
+        const bool pushed = push(int(turn) * 90);
+        const auto actual = sample_source_corners(source, w, h);
+        if (!pushed || obs_source_get_width(source) != w || obs_source_get_height(source) != h || actual != expected[turn]) {
+            blog(LOG_ERROR, "Camera rotation %u yielded corners [%u %u %u %u] and dimensions %ux%u",
+                turn * 90, actual[0], actual[1], actual[2], actual[3],
+                obs_source_get_width(source), obs_source_get_height(source));
+            ok = false;
+        }
+    }
+    if (ok) {
+        auto *settings = obs_data_create();
+        obs_data_set_bool(settings, "cam_follow_orientation", false);
+        obs_source_update(source, settings);
+        obs_data_release(settings);
+        ok = push(90);
+        for (unsigned i = 0; i < 50 && obs_source_get_width(source) != width; ++i)
+            std::this_thread::sleep_for(20ms);
+        ok = ok && obs_source_get_width(source) == width && obs_source_get_height(source) == height
+            && sample_source_corners(source, width, height) == expected[0];
+    }
+    if (source) obs_source_release(source);
+    if (hardware_buffer) env->DeleteLocalRef(hardware_buffer);
+    AHardwareBuffer_release(buffer);
+    return ok;
+}
+
+bool test_shader_filter_pixels()
+{
+    constexpr uint32_t size = 64;
+    obs_source_info input{};
+    input.id = "android_regression_quadrants";
+    input.type = OBS_SOURCE_TYPE_INPUT;
+    input.output_flags = OBS_SOURCE_VIDEO;
+    input.get_name = [](void *) { return "Regression quadrants"; };
+    input.get_width = [](void *) { return size; };
+    input.get_height = [](void *) { return size; };
+    input.create = [](obs_data_t *, obs_source_t *) -> void * {
+        std::array<uint32_t, size * size> data{};
+        for (uint32_t y = 0; y < size; ++y)
+            for (uint32_t x = 0; x < size; ++x)
+                data[y * size + x] = y < 16 ? (x < 16 ? 0xff0000ffu : 0xff00ff00u)
+                                             : (x < 16 ? 0xffff0000u : 0xffffffffu);
+        const uint8_t *bytes = reinterpret_cast<uint8_t *>(data.data());
+        obs_enter_graphics();
+        auto *texture = gs_texture_create(size, size, GS_RGBA, 1, &bytes, 0);
+        obs_leave_graphics();
+        return texture;
+    };
+    input.destroy = [](void *data) {
+        obs_enter_graphics();
+        gs_texture_destroy(static_cast<gs_texture_t *>(data));
+        obs_leave_graphics();
+    };
+    input.video_render = [](void *data, gs_effect_t *) {
+        obs_source_draw(static_cast<gs_texture_t *>(data), 0, 0, size, size, false);
+    };
+    obs_register_source(&input);
+    obs_source_t *source = obs_source_create_private(input.id, "Shader pixels", nullptr);
+    if (!source) return false;
+
+
+
+    const auto base = sample_source_corners(source, size, size);
+    bool ok = base == std::array<unsigned, 4>{1, 2, 4, 7};
+    const std::array<std::array<unsigned, 4>, 4> expected{
+        std::array<unsigned, 4>{7, 7, 7, 7},
+        {base[1], base[0], base[3], base[2]},
+        {base[2], base[3], base[0], base[1]},
+        {base[3], base[2], base[1], base[0]}
+    };
+    for (int preset = 8; preset <= 11; ++preset) {
+        obs_data_t *settings = obs_data_create();
+        obs_data_set_int(settings, "preset", preset);
+        obs_data_set_int(settings, "pixel_size", 64);
+        auto *filter = obs_source_create_private("android_shader_filter", "Test shader preset", settings);
+        obs_data_release(settings);
+        if (!filter) { ok = false; break; }
+        obs_source_filter_add(source, filter);
+        const auto actual = sample_source_corners(source, size, size);
+        if (actual != expected[preset - 8]) {
+            blog(LOG_ERROR, "Shader test preset %d yielded [%u %u %u %u]; baseline [%u %u %u %u]",
+                preset, actual[0], actual[1], actual[2], actual[3], base[0], base[1], base[2], base[3]);
+            ok = false;
+        }
+        obs_source_filter_remove(source, filter);
+        obs_source_release(filter);
+    }
+    obs_source_release(source);
+    return ok;
 }
 json fixture(const std::string &label, bool mic) {
     json data = {{"current_scene", "Scene"}, {"current_program_scene", "Scene"},
@@ -146,7 +311,7 @@ bool obs_android_egm_record_export_barrier() {
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jstring files, jstring data,
-                                                       jstring libs, jobject surface) {
+                                                       jstring libs, jobject surface, jboolean nativeOnly) {
     json report = {{"pass", false}, {"network", "not_started"}, {"capture_hosts", "not_registered"}};
     bool started = false;
     const auto root = str(env, files) + "/obs-studio";
@@ -166,6 +331,65 @@ Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jst
         write(root + "/basic/scenes/D.json", grouped_fixture(true).dump());
         started = Java_org_obsandroid_port_NativeBridge_flutterStartEngine(env, nullptr, files, data, libs);
         require(started, "direct engine startup failed");
+        if (nativeOnly) {
+            std::string error;
+            require(obs_flutter_switch_collection("B", error), "filter test collection B unavailable");
+            auto filter = [&](const char *action, const char *source, const char *name = "") {
+                auto request = json{{"action", action}, {"source", source}, {"filter", name}};
+                if (std::string(action) == "add_filter") {
+                    request["typeId"] = "color_filter_v2";
+                    request["name"] = name;
+                }
+                return call(env, Java_org_obsandroid_port_NativeBridge_flutterFilterAction, request);
+            };
+            filter("add_filter", "Color", "Original");
+            obs_source_t *color = obs_get_source_by_name("Color");
+            obs_source_t *original = obs_source_get_filter_by_name(color, "Original");
+            require(original != nullptr, "original OBS filter missing");
+            obs_data_t *filterSettings = obs_data_create();
+            obs_data_set_double(filterSettings, "contrast", 0.5);
+            obs_source_update(original, filterSettings);
+            obs_data_release(filterSettings);
+            obs_source_set_enabled(original, false);
+            filter("copy_filter", "Color", "Original");
+            require(filter("duplicate_filter", "Color", "Original").value("name", "") == "Original 2",
+                    "duplicate filter name not made unique");
+            filter("move_filter_down", "Color", "Original");
+            obs_source_t *duplicate = obs_source_get_filter_by_name(color, "Original 2");
+            require(duplicate && obs_source_filter_get_index(color, original) < obs_source_filter_get_index(color, duplicate),
+                    "filter order was not changed by libobs");
+            obs_source_release(duplicate);
+            filter("reset_filter", "Color", "Original");
+            filterSettings = obs_source_get_settings(original);
+            require(!obs_data_has_user_value(filterSettings, "contrast") && !obs_source_enabled(original),
+                    "reset did not preserve bypass or clear the setting");
+            obs_data_release(filterSettings);
+            obs_source_release(original);
+            obs_source_release(color);
+            filter("paste_filter", "Scene");
+            require(obs_flutter_switch_collection("A", error) && obs_flutter_switch_collection("B", error),
+                    "filter test collection did not reload");
+            obs_source_t *sceneWithFilter = obs_get_source_by_name("Scene");
+            obs_source_t *pasted = obs_source_get_filter_by_name(sceneWithFilter, "Original");
+            require(pasted && std::string(obs_source_get_id(pasted)) == "color_filter_v2",
+                    "pasted original OBS filter did not persist");
+            filterSettings = obs_source_get_settings(pasted);
+            require(obs_data_get_double(filterSettings, "contrast") == 0.5 && !obs_source_enabled(pasted),
+                    "clipboard did not preserve copied settings and bypass");
+            obs_data_release(filterSettings);
+            obs_source_release(pasted);
+            obs_source_release(sceneWithFilter);
+            report["mobile_filter_duplicate_reorder_reset_copy_paste_reload"] = true;
+            require(test_shader_filter_pixels(), "GPU pixelation/mirror output mismatch");
+            report["shader_filter_pixelation_and_mirror_pixels"] = true;
+            require(test_camera_orientation(env), "Camera source rotation or live toggle did not match");
+            report["camera_rotation_source_pixels_dimensions_and_toggle"] = true;
+
+            Java_org_obsandroid_port_NativeBridge_flutterStopEngine(env, nullptr);
+            report["pass"] = true;
+            return env->NewStringUTF(report.dump().c_str());
+        }
+
         call(env, Java_org_obsandroid_port_NativeBridge_flutterExecuteAction, {{"action", "set_theme"}, {"theme", "Yami"}});
         require(read(root + "/basic/profiles/Audit/service.json") == service, "theme rewrote service/authentication");
         report["service_unchanged_on_theme"] = true;
@@ -527,4 +751,53 @@ Java_org_obsandroid_port_GpuCaptureRegression_end(JNIEnv *env, jclass) {
     clear_gpu_capture_fixture();
     Java_org_obsandroid_port_NativeBridge_detachFlutterStudioPreview(env, nullptr);
     Java_org_obsandroid_port_NativeBridge_flutterStopEngine(env, nullptr);
+}
+
+namespace {
+obs_source_t *pair_sources[2]{};
+obs_scene_t *pair_scene{};
+
+void release_camera_pair()
+{
+    obs_set_output_source(0, nullptr);
+    if (pair_scene) obs_scene_release(pair_scene);
+    pair_scene = nullptr;
+    for (auto &source : pair_sources) {
+        if (source) obs_source_release(source);
+        source = nullptr;
+    }
+}
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_CameraPairRegression_createSources(JNIEnv *, jclass)
+{
+    pair_scene = obs_scene_create_private("Camera pair test");
+    if (!pair_scene) return JNI_FALSE;
+    const char *selectors[] = {"back", "front"};
+    for (size_t i = 0; i < 2; ++i) {
+        obs_data_t *settings = obs_data_create();
+        obs_data_set_string(settings, "device_id", selectors[i]);
+        obs_data_set_bool(settings, "cam_follow_orientation", false);
+        pair_sources[i] = obs_source_create_private("android_camera", selectors[i], settings);
+        obs_data_release(settings);
+        if (!pair_sources[i] || !obs_scene_add(pair_scene, pair_sources[i])) return JNI_FALSE;
+    }
+    obs_set_output_source(0, obs_scene_get_source(pair_scene));
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_org_obsandroid_port_CameraPairRegression_sourceWidths(JNIEnv *env, jclass)
+{
+    const jint widths[] = {jint(obs_source_get_width(pair_sources[0])), jint(obs_source_get_width(pair_sources[1]))};
+    jintArray result = env->NewIntArray(2);
+    env->SetIntArrayRegion(result, 0, 2, widths);
+    return result;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_CameraPairRegression_releaseSources(JNIEnv *, jclass)
+{
+    release_camera_pair();
 }

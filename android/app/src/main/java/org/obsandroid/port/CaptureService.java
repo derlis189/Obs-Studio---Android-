@@ -29,6 +29,8 @@ public final class CaptureService extends Service {
     private static volatile boolean nativeShutdownRequested;
     private static volatile CaptureService instance;
     private CameraController camera;
+    private CameraGroup cameraGroup;
+    private volatile boolean routedCameraMode;
     private final java.util.Map<String, AudioCaptureController> microphones = new java.util.LinkedHashMap<>();
     private ScreenController screen;
     private UsbUvcController uvc;
@@ -138,11 +140,18 @@ public final class CaptureService extends Service {
     }
     static boolean needsCameraRecovery() {
         CaptureService svc = instance;
-        return cameraDesired && (!cameraActive || svc == null || svc.camera == null);
+        return cameraDesired && (!cameraActive || svc == null || (!svc.routedCameraMode && svc.camera == null));
     }
     @Override public void onCreate() {
         super.onCreate();
         instance = this;
+        cameraGroup = new CameraGroup(this, main, STOP_EXECUTOR, () -> !nativeShutdownRequested && routedCameraMode,
+            active -> {
+                if (!routedCameraMode || nativeShutdownRequested) return;
+                cameraActive = active;
+                if (!active) VtuberSourceManager.onMainCameraStateChanged(this, false);
+                foreground();
+            });
         wakeLock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "obsandroid:capture");
         wakeLock.setReferenceCounted(false);
         getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel("obs_capture", "Captura OBS", NotificationManager.IMPORTANCE_LOW));
@@ -392,6 +401,10 @@ public final class CaptureService extends Service {
                 return START_NOT_STICKY;
             }
             if (CAMERA_RECOVER.equals(action)) {
+                if (routedCameraMode) {
+                    cameraGroup.recover();
+                    return START_NOT_STICKY;
+                }
                 if (cameraDesired && (!cameraActive || camera == null)) {
                     cameraRetryAttempt = 0;
                     attemptCameraReconnect();
@@ -399,6 +412,10 @@ public final class CaptureService extends Service {
                 return START_NOT_STICKY;
             }
             if (CAMERA_RECONFIGURE.equals(action)) {
+                if (routedCameraMode) {
+                    cameraGroup.reopen();
+                    return START_NOT_STICKY;
+                }
                 if (cameraDesired && cameraActive && camera != null) {
                     cameraRetryAttempt = 0;
                     startCameraControllerLocked(currentCameraId, currentZoom, currentExposure);
@@ -409,6 +426,23 @@ public final class CaptureService extends Service {
                 boolean enabled = intent.getBooleanExtra("enabled", true);
                 String devId = intent.getStringExtra("deviceId");
                 if (devId == null || devId.isEmpty()) devId = "default";
+                if (devId.startsWith("[")) {
+                    if (!routedCameraMode) {
+                        routedCameraMode = true;
+                        main.removeCallbacks(cameraRetryRunnable);
+                        CameraController old = camera;
+                        camera = null;
+                        stopCameraAsync(old);
+                    }
+                    cameraDesired = enabled;
+                    if (enabled && !cameraActive) {
+                        cameraActive = true;
+                        foreground();
+                    }
+                    cameraGroup.update(enabled ? devId : "[]");
+                    return START_NOT_STICKY;
+                }
+                if (routedCameraMode) return START_NOT_STICKY;
                 float zoom = intent.getFloatExtra("zoom", 1.0f);
                 int exposure = intent.getIntExtra("exposure", 0);
                 if (!enabled) {
@@ -420,7 +454,8 @@ public final class CaptureService extends Service {
                     stopCameraAsync(oldCam);
                     foreground();
                     VtuberSourceManager.onMainCameraStateChanged(this, false);
-                } else if (!cameraActive || camera == null || !devId.equals(currentCameraId)) {
+                } else if (!cameraActive || camera == null ||
+                        !CameraController.captureIdentity(devId).equals(CameraController.captureIdentity(currentCameraId))) {
                     cameraDesired = true;
                     cameraRetryAttempt = 0;
                     currentCameraId = devId;
@@ -431,13 +466,12 @@ public final class CaptureService extends Service {
                     startCameraControllerLocked(devId, zoom, exposure);
                 } else {
                     cameraDesired = true;
-                    if (Math.abs(zoom - currentZoom) > 0.01f) {
+                    if (!devId.equals(currentCameraId) || Math.abs(zoom - currentZoom) > 0.01f ||
+                            exposure != currentExposure) {
+                        currentCameraId = devId;
                         currentZoom = zoom;
-                        camera.setZoom(zoom);
-                    }
-                    if (exposure != currentExposure) {
                         currentExposure = exposure;
-                        camera.setExposure(exposure);
+                        camera.updateConfig(devId, zoom, exposure);
                     }
                 }
             } else if (MIC_CONFIG.equals(action)) {
@@ -520,7 +554,7 @@ public final class CaptureService extends Service {
                         });
                     });
                 }
-            } else if (CAMERA.equals(action)) {
+            } else if (CAMERA.equals(action) && !routedCameraMode) {
                 cameraActive = !cameraActive;
                 cameraDesired = cameraActive;
                 cameraRetryAttempt = 0;
@@ -574,7 +608,7 @@ public final class CaptureService extends Service {
                     foreground();
                     throw error;
                 }
-            } else if (SWITCH_CAMERA.equals(action)) {
+            } else if (SWITCH_CAMERA.equals(action) && !routedCameraMode) {
                 front = !front;
                 currentCameraId = front ? "front" : "default";
                 if (cameraActive) {
@@ -604,6 +638,7 @@ public final class CaptureService extends Service {
         Log.w("ObsCaptureService", "Foreground service type timeout (fgsType=" + fgsType + ", startId=" + startId + ")");
         if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) != 0 && cameraActive) {
             cameraActive = false;
+            if (routedCameraMode) cameraGroup.stop();
             CameraController oldCam = camera; camera = null;
             stopCameraAsync(oldCam);
         }
@@ -627,6 +662,10 @@ public final class CaptureService extends Service {
     }
     @Override public void onDestroy() {
         main.removeCallbacks(cameraRetryRunnable);
+        if (routedCameraMode) {
+            routedCameraMode = false;
+            cameraGroup.stop();
+        }
         cameraDesired = false;
         cameraActive = microphoneActive = screenActive = uvcActive = false;
         qtBroadcastActive = false;

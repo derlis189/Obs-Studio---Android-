@@ -1618,6 +1618,10 @@ Future<void> showSourceFiltersSheet({
         (filter) => audioOnly ? filter.audio : filter.video && !filter.audio,
       )
       .toList();
+  var canPaste = (await bridge.filterAction({
+    'action': 'filter_clipboard_status',
+  }))['ok'] == true;
+  String? feedback;
   if (!context.mounted) return;
 
   await showModalBottomSheet<void>(
@@ -1636,6 +1640,25 @@ Future<void> showSourceFiltersSheet({
               sourceName,
             )).where(matchesMedia).toList();
             if (ctx.mounted) setSheet(() {});
+          }
+
+          Future<void> filterCommand(String action, [String? filter]) async {
+            final result = await bridge.filterAction({
+              'action': action,
+              'source': sourceName,
+              'filter': ?filter,
+            });
+            if (!ctx.mounted) return;
+            final ok = result['ok'] == true;
+            setSheet(() {
+              if (ok && action == 'copy_filter') canPaste = true;
+              feedback = !ok
+                  ? (result['error'] as String? ?? 'No se pudo aplicar el cambio')
+                  : action == 'copy_filter'
+                  ? 'Filtro copiado'
+                  : null;
+            });
+            if (ok && action != 'copy_filter') await reload();
           }
 
           return keyboardSafeSheetFrame(
@@ -1665,6 +1688,11 @@ Future<void> showSourceFiltersSheet({
                             color: palette.text,
                           ),
                         ),
+                      ),
+                      IconButton(
+                        tooltip: 'Pegar filtro',
+                        onPressed: canPaste ? () => filterCommand('paste_filter') : null,
+                        icon: const Icon(Icons.content_paste_rounded, size: 18),
                       ),
                       OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
@@ -1742,6 +1770,8 @@ Future<void> showSourceFiltersSheet({
                     ],
                   ),
                   const Divider(height: 14),
+                  if (feedback != null)
+                    Text(feedback!, style: TextStyle(color: palette.textMuted)),
                   Expanded(
                     child: filters.isEmpty
                         ? Center(
@@ -1816,22 +1846,18 @@ Future<void> showSourceFiltersSheet({
                                         color: palette.primaryLight,
                                       ),
                                     ),
-                                    IconButton(
-                                      visualDensity: VisualDensity.compact,
-                                      tooltip: 'Eliminar filtro',
-                                      onPressed: () async {
-                                        await bridge.filterAction({
-                                          'action': 'remove_filter',
-                                          'source': sourceName,
-                                          'filter': flt.name,
-                                        });
-                                        await reload();
-                                      },
-                                      icon: Icon(
-                                        Icons.delete_outline_rounded,
-                                        size: 18,
-                                        color: palette.liveRed,
-                                      ),
+                                    PopupMenuButton<String>(
+                                      tooltip: 'Acciones del filtro',
+                                      onSelected: (action) =>
+                                          filterCommand(action, flt.name),
+                                      itemBuilder: (_) => const [
+                                        PopupMenuItem(value: 'move_filter_up', child: Text('Subir')),
+                                        PopupMenuItem(value: 'move_filter_down', child: Text('Bajar')),
+                                        PopupMenuItem(value: 'copy_filter', child: Text('Copiar')),
+                                        PopupMenuItem(value: 'duplicate_filter', child: Text('Duplicar')),
+                                        PopupMenuItem(value: 'reset_filter', child: Text('Restablecer valores')),
+                                        PopupMenuItem(value: 'remove_filter', child: Text('Eliminar')),
+                                      ],
                                     ),
                                   ],
                                 ),

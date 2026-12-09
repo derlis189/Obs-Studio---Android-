@@ -18,6 +18,8 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <memory>
+#include <nlohmann/json.hpp>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -34,6 +36,7 @@ struct GpuCaptureState : AndroidAhbSink {
     bool has_cpu_pending{false};
     std::atomic<uint32_t> reported_w{0};
     std::atomic<uint32_t> reported_h{0};
+    std::atomic<int> camera_rotation{0};
 
     void clear_pending() {
         AHardwareBuffer *old = nullptr;
@@ -50,6 +53,7 @@ struct GpuCaptureState : AndroidAhbSink {
         if (old) AHardwareBuffer_release(old);
         reported_w.store(0, std::memory_order_relaxed);
         reported_h.store(0, std::memory_order_relaxed);
+        camera_rotation.store(0, std::memory_order_relaxed);
     }
 };
 
@@ -115,7 +119,8 @@ struct SourceInstance {
     int fit_mode{0}; // 0=inner (no crop), 1=outer (fill)
     int last_fit_w{0};
     int last_fit_h{0};
-    int last_fit_rot{-1};
+    std::atomic<bool> follow_camera_orientation{false};
+    std::shared_ptr<GpuCaptureState> camera_feed;
     std::string device_id{"default"};
     float zoom{1.0f};
     int exposure{0};
@@ -134,6 +139,89 @@ struct Capture {
     GpuCaptureState gpu;
 };
 std::array<Capture, kNumCaptureKinds> captures;
+std::atomic<bool> camera_routing_active{false};
+using CameraFeeds = std::unordered_map<std::string, std::shared_ptr<GpuCaptureState>>;
+CameraFeeds camera_feeds;
+std::unordered_map<std::string, std::string> camera_routes;
+
+std::string camera_selector(const std::string &spec)
+{
+    return spec.substr(0, spec.find('@'));
+}
+
+std::shared_ptr<GpuCaptureState> create_camera_feed()
+{
+    return std::shared_ptr<GpuCaptureState>(new GpuCaptureState, [](GpuCaptureState *feed) {
+        feed->clear_pending();
+        if (obs_initialized()) {
+            obs_enter_graphics();
+            feed->destroy_gl_resources();
+            obs_leave_graphics();
+        }
+        delete feed;
+    });
+}
+
+void bind_camera_feed_locked(SourceInstance &inst)
+{
+    const auto route = camera_routes.find(camera_selector(inst.device_id));
+    const auto feed = route != camera_routes.end() ? camera_feeds.find(route->second) : camera_feeds.end();
+    std::atomic_store(&inst.camera_feed, feed != camera_feeds.end() ? feed->second : nullptr);
+}
+
+GpuCaptureState *source_gpu(SourceInstance &inst, std::shared_ptr<GpuCaptureState> &hold)
+{
+    if (inst.kind == 0 && camera_routing_active.load(std::memory_order_acquire)) {
+        hold = std::atomic_load(&inst.camera_feed);
+        return hold.get();
+    }
+    return &captures[inst.kind].gpu;
+}
+
+std::string camera_jni_string(JNIEnv *env, jstring value)
+{
+    if (!value) return {};
+    const char *text = env->GetStringUTFChars(value, nullptr);
+    if (!text) return {};
+    std::string result(text);
+    env->ReleaseStringUTFChars(value, text);
+    return result;
+}
+
+void set_camera_routes(const nlohmann::json &routes)
+{
+    CameraFeeds retired;
+    {
+        std::lock_guard<std::mutex> lock(source_mutex);
+        retired.swap(camera_feeds);
+        camera_routes.clear();
+        for (const auto &[selector, value] : routes.items()) {
+            if (!value.is_string()) continue;
+            const auto id = value.get<std::string>();
+            if (id.empty()) continue;
+            camera_routes.emplace(selector, id);
+            if (camera_feeds.count(id)) continue;
+            const auto previous = retired.find(id);
+            camera_feeds.emplace(id, previous != retired.end() ? previous->second : create_camera_feed());
+        }
+        for (auto *inst : captures[0].active_instances) bind_camera_feed_locked(*inst);
+        camera_routing_active.store(true, std::memory_order_release);
+    }
+}
+
+std::string camera_requests_locked()
+{
+    auto requests = nlohmann::json::array();
+    std::vector<std::string> selectors;
+    for (auto *inst : captures[0].active_instances) {
+        if (!inst || !inst->visible || !inst->enabled) continue;
+        auto selector = camera_selector(inst->device_id);
+        if (std::find(selectors.begin(), selectors.end(), selector) != selectors.end()) continue;
+        selectors.push_back(std::move(selector));
+        requests.push_back({{"spec", inst->device_id}, {"zoom", inst->zoom}, {"exposure", inst->exposure}});
+    }
+    return requests.dump();
+}
 std::atomic<uint64_t> mixed_frames{};
 std::atomic<float> mixed_peak{};
 std::atomic<float> g_mic_rms_level{0.0f};
@@ -144,7 +232,6 @@ struct AutoFitCtx {
     obs_source_t *target;
     uint32_t base_w;
     uint32_t base_h;
-    int rotation;
     int fit_mode;
 };
 
@@ -172,7 +259,7 @@ bool auto_fit_enum_items(obs_scene_t *, obs_sceneitem_t *item, void *param)
     vec2 bounds{float(ctx->base_w), float(ctx->base_h)};
     obs_sceneitem_set_alignment(item, OBS_ALIGN_TOP | OBS_ALIGN_LEFT);
     obs_sceneitem_set_pos(item, &pos);
-    obs_sceneitem_set_rot(item, float(ctx->rotation));
+    obs_sceneitem_set_rot(item, 0.0f);
     obs_sceneitem_set_bounds_type(item, ctx->fit_mode == 1 ? OBS_BOUNDS_SCALE_OUTER : OBS_BOUNDS_SCALE_INNER);
     obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
     obs_sceneitem_set_bounds(item, &bounds);
@@ -186,12 +273,12 @@ bool auto_fit_enum_scenes(void *param, obs_source_t *scene_src)
     return true;
 }
 
-void apply_auto_fit_to_source(obs_source_t *target, int rotation, int fit_mode)
+void apply_auto_fit_to_source(obs_source_t *target, int fit_mode)
 {
     if (!target || !obs_initialized()) return;
     obs_video_info ovi{};
     if (!obs_get_video_info(&ovi) || ovi.base_width == 0 || ovi.base_height == 0) return;
-    AutoFitCtx ctx{target, ovi.base_width, ovi.base_height, rotation, fit_mode};
+    AutoFitCtx ctx{target, ovi.base_width, ovi.base_height, fit_mode};
     obs_enum_scenes(auto_fit_enum_scenes, &ctx);
 }
 
@@ -306,10 +393,16 @@ void source_defaults(void *type_data, obs_data_t *settings)
     obs_data_set_default_string(settings, "device_id", "default");
     obs_data_set_default_bool(settings, "enabled", kind == 0 || kind == 1 || kind == 4);
     obs_data_set_default_bool(settings, "front_camera", false);
+    if (kind == 0) obs_data_set_default_bool(settings, "cam_follow_orientation", true);
     obs_data_set_default_double(settings, "zoom", 1.0);
     obs_data_set_default_int(settings, "exposure", 0);
     obs_data_set_default_int(settings, "cam_quality", 720);
     obs_data_set_default_int(settings, "cam_fps", 30);
+    obs_data_set_default_double(settings, "cam_focus_diopters", -1.0);
+    obs_data_set_default_bool(settings, "cam_manual_exposure", false);
+    obs_data_set_default_int(settings, "cam_exposure_us", 8000);
+    obs_data_set_default_int(settings, "cam_iso", 200);
+    obs_data_set_default_int(settings, "cam_awb", 1);
     obs_data_set_default_bool(settings, "cam_stab", true);
     obs_data_set_default_bool(settings, "cam_ae_lock", false);
     obs_data_set_default_bool(settings, "cam_torch", false);
@@ -382,11 +475,34 @@ obs_properties_t *source_properties2(void *data, void *type_data)
                                                       OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
         obs_property_list_add_int(fps, "30 fps (Estandar · mejor en poca luz)", 30);
         obs_property_list_add_int(fps, "60 fps (Fluido · si el sensor soporta)", 60);
+        auto *orientation = obs_properties_add_bool(props, "cam_follow_orientation", "Seguir orientación del teléfono");
+        obs_property_set_long_description(orientation, "Gira la imagen de la cámara al girar el teléfono. Desactívalo para mantenerla horizontal.");
         obs_properties_add_bool(props, "cam_stab", "Estabilizacion de video (EIS / OIS)");
         obs_properties_add_bool(props, "cam_ae_lock", "Bloquear exposicion automatica (AE Lock)");
         obs_properties_add_bool(props, "cam_torch", "Linterna / Flash continuo (camara trasera)");
         obs_properties_add_float_slider(props, "zoom", "Zoom", 0.6, 10.0, 0.1);
-        obs_properties_add_int_slider(props, "exposure", "Exposicion (EV)", -6, 6, 1);
+        obs_properties_add_int_slider(props, "exposure", "Compensación automática (EV)", -6, 6, 1);
+        auto *focus = obs_properties_add_float(props, "cam_focus_diopters", "Enfoque (−1 automático, 0 infinito)", -1.0, 20.0, 0.1);
+        obs_property_float_set_suffix(focus, " dpt");
+        auto *manual = obs_properties_add_bool(props, "cam_manual_exposure", "Exposición manual (si la cámara lo admite)");
+        obs_property_set_modified_callback(manual, [](obs_properties_t *p, obs_property_t *, obs_data_t *values) {
+            const bool enabled = obs_data_get_bool(values, "cam_manual_exposure");
+            obs_property_set_visible(obs_properties_get(p, "cam_exposure_us"), enabled);
+            obs_property_set_visible(obs_properties_get(p, "cam_iso"), enabled);
+            return true;
+        });
+        auto *shutter = obs_properties_add_int(props, "cam_exposure_us", "Tiempo de exposición", 100, 33000, 100);
+        obs_property_int_set_suffix(shutter, " µs");
+        obs_property_set_visible(shutter, false);
+        obs_property_set_visible(obs_properties_add_int(props, "cam_iso", "Sensibilidad ISO", 50, 12800, 50), false);
+        auto *wb = obs_properties_add_list(props, "cam_awb", "Balance de blancos",
+                                            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(wb, "Automático", 1);
+        obs_property_list_add_int(wb, "Incandescente", 2);
+        obs_property_list_add_int(wb, "Fluorescente", 3);
+        obs_property_list_add_int(wb, "Luz de día", 5);
+        obs_property_list_add_int(wb, "Nublado", 6);
+        obs_property_list_add_int(wb, "Sombra", 8);
     }
     return props;
 }
@@ -401,7 +517,16 @@ std::string resolve_camera_device_id(obs_data_t *settings)
     if (q <= 0) q = 720;
     int fps = int(obs_data_get_int(settings, "cam_fps"));
     if (fps != 60) fps = 30;
-    return base + "@" + std::to_string(q) + ":" + std::to_string(fps);
+    const auto spec = base + "@" + std::to_string(q) + ":" + std::to_string(fps);
+    const double focus = obs_data_get_double(settings, "cam_focus_diopters");
+    const int focusMd = std::isfinite(focus) && focus >= 0.0 ? int(std::lround(std::min(focus, 20.0) * 1000.0)) : -1;
+    const bool manual = obs_data_get_bool(settings, "cam_manual_exposure");
+    const auto shutterUs = manual ? std::clamp<int64_t>(obs_data_get_int(settings, "cam_exposure_us"), 100, 33000) : 0;
+    const auto iso = manual ? std::clamp<int64_t>(obs_data_get_int(settings, "cam_iso"), 50, 12800) : 0;
+    const auto awb = std::clamp<int64_t>(obs_data_get_int(settings, "cam_awb"), 1, 8);
+    if (focusMd < 0 && !manual && awb == 1) return spec;
+    return spec + "#" + std::to_string(focusMd) + ":" + std::to_string(shutterUs) + ":" +
+        std::to_string(iso) + ":" + std::to_string(awb);
 }
 
 int pack_camera_controls(obs_data_t *settings)
@@ -461,7 +586,12 @@ void refresh_visible_video_capture(int kind)
     bool enabled = false;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
-        enabled = collect_visible_video_capture_locked(kind, device_id, zoom, exposure);
+        if (kind == 0) {
+            device_id = camera_requests_locked();
+            enabled = device_id != "[]";
+        } else {
+            enabled = collect_visible_video_capture_locked(kind, device_id, zoom, exposure);
+        }
     }
     notify_java_capture(kind, enabled, device_id, zoom, exposure);
 }
@@ -507,9 +637,10 @@ void source_update(void *data, obs_data_t *settings)
         inst->fit_mode = int(obs_data_get_int(settings, "fit_mode"));
         inst->last_fit_w = 0;
         inst->last_fit_h = 0;
-        inst->last_fit_rot = -1;
         if (inst->kind == 0) {
+            inst->follow_camera_orientation.store(obs_data_get_bool(settings, "cam_follow_orientation"), std::memory_order_relaxed);
             inst->device_id = resolve_camera_device_id(settings);
+            bind_camera_feed_locked(*inst);
             double z = obs_data_get_double(settings, "zoom");
             inst->zoom = float(z > 0.1 ? z : 1.0);
             inst->exposure = pack_camera_controls(settings);
@@ -528,7 +659,10 @@ void source_update(void *data, obs_data_t *settings)
         if (kind == 1) {
             device_id = collect_active_mic_specs_locked();
             enabled = !device_id.empty();
-        } else if (kind == 0 || kind == 4) {
+        } else if (kind == 0) {
+            device_id = camera_requests_locked();
+            enabled = device_id != "[]";
+        } else if (kind == 4) {
             enabled = collect_visible_video_capture_locked(kind, device_id, zoom, exposure);
         } else {
             enabled = inst->enabled;
@@ -555,6 +689,7 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
     inst->auto_fit = obs_data_get_bool(settings, "auto_fit");
     inst->fit_mode = int(obs_data_get_int(settings, "fit_mode"));
     if (kind == 0) {
+        inst->follow_camera_orientation.store(obs_data_get_bool(settings, "cam_follow_orientation"), std::memory_order_relaxed);
         inst->device_id = resolve_camera_device_id(settings);
         double z = obs_data_get_double(settings, "zoom");
         inst->zoom = float(z > 0.1 ? z : 1.0);
@@ -578,6 +713,7 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         std::lock_guard<std::mutex> guard(source_mutex);
         captures[kind].active_sources.push_back(source);
         captures[kind].active_instances.push_back(inst);
+        if (kind == 0) bind_camera_feed_locked(*inst);
         if (kind == 1) {
             notify_dev = collect_active_mic_specs_locked();
             notify_en = !notify_dev.empty();
@@ -633,18 +769,37 @@ void source_destroy(void *data)
     delete inst;
 }
 
+int source_image_rotation(const SourceInstance &inst, const GpuCaptureState &gpu)
+{
+    if (inst.kind != 0 || !inst.follow_camera_orientation.load(std::memory_order_relaxed)) return 0;
+    return gpu.camera_rotation.load(std::memory_order_relaxed);
+}
+
+bool swaps_image_dimensions(int rotation)
+{
+    return rotation == 90 || rotation == 270;
+}
+
 uint32_t gpu_source_get_width(void *data)
 {
     auto *inst = static_cast<SourceInstance *>(data);
     if (!inst || (inst->kind != 0 && inst->kind != 2)) return 0;
-    return captures[inst->kind].gpu.reported_w.load(std::memory_order_relaxed);
+    std::shared_ptr<GpuCaptureState> hold;
+    const auto *gpu = source_gpu(*inst, hold);
+    if (!gpu) return 0;
+    const bool quarter_turn = swaps_image_dimensions(source_image_rotation(*inst, *gpu));
+    return (quarter_turn ? gpu->reported_h : gpu->reported_w).load(std::memory_order_relaxed);
 }
 
 uint32_t gpu_source_get_height(void *data)
 {
     auto *inst = static_cast<SourceInstance *>(data);
     if (!inst || (inst->kind != 0 && inst->kind != 2)) return 0;
-    return captures[inst->kind].gpu.reported_h.load(std::memory_order_relaxed);
+    std::shared_ptr<GpuCaptureState> hold;
+    const auto *gpu = source_gpu(*inst, hold);
+    if (!gpu) return 0;
+    const bool quarter_turn = swaps_image_dimensions(source_image_rotation(*inst, *gpu));
+    return (quarter_turn ? gpu->reported_w : gpu->reported_h).load(std::memory_order_relaxed);
 }
 
 void blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, int h, int kind)
@@ -662,7 +817,10 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
 {
     auto *inst = static_cast<SourceInstance *>(data);
     if (!inst || (inst->kind != 0 && inst->kind != 2)) return;
-    auto &gpu = captures[inst->kind].gpu;
+    std::shared_ptr<GpuCaptureState> hold;
+    auto *feed = source_gpu(*inst, hold);
+    if (!feed) return;
+    auto &gpu = *feed;
 
     AHardwareBuffer *ahb = nullptr;
     int ahb_w = 0, ahb_h = 0;
@@ -711,15 +869,26 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
         gs_effect_set_texture_srgb(param, gpu.obs_tex);
     else
         gs_effect_set_texture(param, gpu.obs_tex);
+    const int rotation = source_image_rotation(*inst, gpu);
+    if (rotation != 0) {
+        // Translate the rotated texture so its top-left corner stays at the source origin.
+        const float x = rotation == 90 ? float(gpu.tex_h) : rotation == 180 ? float(gpu.tex_w) : 0.0f;
+        const float y = rotation == 270 ? float(gpu.tex_w) : rotation == 180 ? float(gpu.tex_h) : 0.0f;
+        gs_matrix_push();
+        gs_matrix_translate3f(x, y, 0.0f);
+        gs_matrix_rotaa4f(0.0f, 0.0f, 1.0f, float(rotation) * 0.017453292519943295f);
+    }
     while (gs_effect_loop(eff, "Draw")) {
         gs_draw_sprite(gpu.obs_tex, 0, gpu.tex_w, gpu.tex_h);
     }
+    if (rotation != 0) gs_matrix_pop();
     gs_enable_framebuffer_srgb(previous_srgb);
 }
 
 void fit(Capture &capture, int kind, int width, int height, int rotation, bool mirror);
 
-int push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::VideoFrameMetadata &frame, bool allow_async = false)
+int push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::VideoFrameMetadata &frame,
+                           bool allow_async = false, const std::string &camera_id = {})
 {
 	const int width = int(frame.width);
 	const int height = int(frame.height);
@@ -728,19 +897,29 @@ int push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::Vid
 	const uint64_t timestamp = frame.presentation_time_ns;
     if (!ahb || width <= 0 || height <= 0 || width > 4096 || height > 4096 || (kind != 0 && kind != 2)) return -2;
     std::vector<std::pair<obs_source_t *, int>> to_autofit;
-    bool has_consumers = false;
+    std::shared_ptr<GpuCaptureState> hold;
+    GpuCaptureState *target_gpu = nullptr;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         auto &capture = captures[kind];
         if (capture.active_sources.empty() && !capture.source) return -2;
-        has_consumers = true;
-        fit(capture, kind, width, height, rotation, mirror);
+        if (kind == 0 && !camera_id.empty()) {
+            const auto feed = camera_feeds.find(camera_id);
+            if (feed == camera_feeds.end()) return -2;
+            hold = feed->second;
+            target_gpu = hold.get();
+            capture.width = width;
+            capture.height = height;
+        } else {
+            if (kind == 0 && camera_routing_active.load(std::memory_order_relaxed)) return -2;
+            target_gpu = &capture.gpu;
+            fit(capture, kind, width, height, rotation, mirror);
+        }
         for (SourceInstance *inst : capture.active_instances) {
-            if (inst && inst->auto_fit && inst->source &&
-                (inst->last_fit_w != width || inst->last_fit_h != height || (kind == 0 && inst->last_fit_rot != rotation))) {
+            if (inst && inst->auto_fit && inst->source && (!hold || inst->camera_feed == hold) &&
+                (inst->last_fit_w != width || inst->last_fit_h != height)) {
                 inst->last_fit_w = width;
                 inst->last_fit_h = height;
-                inst->last_fit_rot = rotation;
                 obs_source_t *ref = obs_source_get_ref(inst->source);
                 if (ref) to_autofit.emplace_back(ref, inst->fit_mode);
             }
@@ -749,18 +928,19 @@ int push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::Vid
         capture.timestamp = timestamp;
     }
     int release_fd = -1;
-    if (has_consumers) {
+    if (target_gpu) {
         // The Java Image still owns the BufferQueue slot for this call. Copy before returning.
         obs_enter_graphics();
-        auto &gpu = captures[kind].gpu;
+        auto &gpu = *target_gpu;
         blit_ahb_to_gpu_texture(gpu, ahb, width, height, kind);
         release_fd = android_gpu_release_fence(allow_async);
+        if (kind == 0) gpu.camera_rotation.store(rotation, std::memory_order_relaxed);
         gpu.reported_w.store(uint32_t(width), std::memory_order_relaxed);
         gpu.reported_h.store(uint32_t(height), std::memory_order_relaxed);
         obs_leave_graphics();
     }
     for (auto &item : to_autofit) {
-        apply_auto_fit_to_source(item.first, kind == 0 ? rotation : 0, item.second);
+        apply_auto_fit_to_source(item.first, item.second);
         obs_source_release(item.first);
     }
     return release_fd;
@@ -861,6 +1041,8 @@ void android_captures_initialize(obs_scene_t *first, obs_scene_t *second)
 void android_captures_shutdown()
 {
     android_uvc_stop_all();
+    set_camera_routes(nlohmann::json::object());
+    camera_routing_active.store(false, std::memory_order_release);
     if (audio_callback_registered) obs_remove_raw_audio_callback(0, on_mixed_audio, nullptr);
     audio_callback_registered = false;
     {
@@ -1095,7 +1277,14 @@ Java_org_obsandroid_port_NativeBridge_enableCapture(JNIEnv *, jclass, jint kind,
         return !capture.active_sources.empty();
     }
     guard.unlock();
-    obs_source_t *created = obs_source_create(ids[kind], names[kind], nullptr, nullptr);
+    obs_data_t *settings = nullptr;
+    if (kind == 0) {
+        // Legacy demo items already rotate through their scene transform.
+        settings = obs_data_create();
+        obs_data_set_bool(settings, "cam_follow_orientation", false);
+    }
+    obs_source_t *created = obs_source_create(ids[kind], names[kind], settings, nullptr);
+    if (settings) obs_data_release(settings);
     guard.lock();
     capture.source = created;
     if (!capture.source) return false;
@@ -1128,9 +1317,21 @@ obs_android_test_push_ahb(int kind, AHardwareBuffer *ahb, int width, int height)
 	push_ahb_capture_frame(kind, ahb, frame);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_setCameraRoutes(JNIEnv *env, jclass, jstring routes)
+{
+    AndroidCallbackScope callback;
+    if (!callback) return;
+    const auto text = camera_jni_string(env, routes);
+    const auto object = routes ? nlohmann::json::parse(text, nullptr, false) : nlohmann::json::object();
+    if (!object.is_object()) return;
+    set_camera_routes(object);
+    if (!routes) camera_routing_active.store(false, std::memory_order_release);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_org_obsandroid_port_NativeBridge_cameraHardwareBuffer(JNIEnv *env, jclass, jobject buffer,
-    jint width, jint height, jlong timestamp, jint rotation, jboolean mirror, jboolean allowAsync)
+    jint width, jint height, jlong timestamp, jint rotation, jboolean mirror, jboolean allowAsync, jstring cameraId)
 {
     AndroidCallbackScope callback;
     if (!callback) return -2;
@@ -1144,7 +1345,7 @@ Java_org_obsandroid_port_NativeBridge_cameraHardwareBuffer(JNIEnv *env, jclass, 
 	frame.pixel_format = obs_mobile::VideoPixelFormat::OpaqueNative;
 	frame.rotation_degrees = uint16_t(((rotation % 360) + 360) % 360);
 	frame.mirrored = mirror == JNI_TRUE;
-	return push_ahb_capture_frame(0, ahb, frame, allowAsync == JNI_TRUE);
+	return push_ahb_capture_frame(0, ahb, frame, allowAsync == JNI_TRUE, camera_jni_string(env, cameraId));
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -1167,7 +1368,7 @@ Java_org_obsandroid_port_NativeBridge_screenHardwareBuffer(JNIEnv *env, jclass, 
 extern "C" JNIEXPORT void JNICALL
 Java_org_obsandroid_port_NativeBridge_cameraFrame(JNIEnv *env, jclass, jobject y, jobject u, jobject v,
     jint y_stride, jint u_stride, jint v_stride, jint u_pixel_stride, jint v_pixel_stride,
-    jint width, jint height, jlong timestamp, jint rotation, jboolean mirror, jboolean full_range, jboolean rec709)
+    jint width, jint height, jlong timestamp, jint rotation, jboolean mirror, jboolean full_range, jboolean rec709, jstring cameraId)
 {
     AndroidCallbackScope callback;
     if (!callback) return ;
@@ -1188,19 +1389,30 @@ Java_org_obsandroid_port_NativeBridge_cameraFrame(JNIEnv *env, jclass, jobject y
         pixel_strides[1] <= 0 || pixel_strides[2] <= 0) return;
 
     std::vector<std::pair<obs_source_t *, int>> to_autofit;
-    bool has_consumers = false;
+    const auto id = camera_jni_string(env, cameraId);
+    std::shared_ptr<GpuCaptureState> hold;
+    GpuCaptureState *target_gpu = nullptr;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         auto &capture = captures[0];
         if (capture.active_sources.empty() && !capture.source) return;
-        has_consumers = true;
-        fit(capture, 0, width, height, frame.rotation_degrees, frame.mirrored);
+        if (!id.empty()) {
+            const auto feed = camera_feeds.find(id);
+            if (feed == camera_feeds.end()) return;
+            hold = feed->second;
+            target_gpu = hold.get();
+            capture.width = width;
+            capture.height = height;
+        } else {
+            if (camera_routing_active.load(std::memory_order_relaxed)) return;
+            target_gpu = &capture.gpu;
+            fit(capture, 0, width, height, frame.rotation_degrees, frame.mirrored);
+        }
         for (SourceInstance *inst : capture.active_instances) {
-            if (inst && inst->auto_fit && inst->source &&
-                (inst->last_fit_w != width || inst->last_fit_h != height || inst->last_fit_rot != rotation)) {
+            if (inst && inst->auto_fit && inst->source && (!hold || inst->camera_feed == hold) &&
+                (inst->last_fit_w != width || inst->last_fit_h != height)) {
                 inst->last_fit_w = width;
                 inst->last_fit_h = height;
-                inst->last_fit_rot = rotation;
                 obs_source_t *ref = obs_source_get_ref(inst->source);
                 if (ref) to_autofit.emplace_back(ref, inst->fit_mode);
             }
@@ -1208,11 +1420,11 @@ Java_org_obsandroid_port_NativeBridge_cameraFrame(JNIEnv *env, jclass, jobject y
         capture.frames++; capture.timestamp = frame.presentation_time_ns;
     }
 
-    if (has_consumers &&
+    if (target_gpu &&
         int64_t(height - 1) * strides[0] + width <= capacities[0] &&
         int64_t(height / 2 - 1) * strides[1] + int64_t(width / 2 - 1) * pixel_strides[1] < capacities[1] &&
         int64_t(height / 2 - 1) * strides[2] + int64_t(width / 2 - 1) * pixel_strides[2] < capacities[2]) {
-        auto rgba = acquire_cpu_rgba(captures[0].gpu, size_t(width) * size_t(height) * 4);
+        auto rgba = acquire_cpu_rgba(*target_gpu, size_t(width) * size_t(height) * 4);
         const float kr = rec709 ? 1.5748f : 1.402f;
         const float kgu = rec709 ? 0.187324f : 0.344136f;
         const float kgv = rec709 ? 0.468124f : 0.714136f;
@@ -1235,13 +1447,14 @@ Java_org_obsandroid_port_NativeBridge_cameraFrame(JNIEnv *env, jclass, jobject y
                 dst[col * 4 + 3] = 255;
             }
         }
-        auto &gpu = captures[0].gpu;
+        auto &gpu = *target_gpu;
         queue_cpu_rgba(gpu, rgba, width, height);
+        gpu.camera_rotation.store(frame.rotation_degrees, std::memory_order_relaxed);
         gpu.reported_w.store(uint32_t(width), std::memory_order_relaxed);
         gpu.reported_h.store(uint32_t(height), std::memory_order_relaxed);
     }
     for (auto &item : to_autofit) {
-        apply_auto_fit_to_source(item.first, frame.rotation_degrees, item.second);
+        apply_auto_fit_to_source(item.first, item.second);
         obs_source_release(item.first);
     }
 }
@@ -1289,7 +1502,7 @@ Java_org_obsandroid_port_NativeBridge_screenFrame(JNIEnv *env, jclass, jobject r
         gpu.reported_h.store(uint32_t(height), std::memory_order_relaxed);
     }
     for (auto &item : to_autofit) {
-        apply_auto_fit_to_source(item.first, 0, item.second);
+        apply_auto_fit_to_source(item.first, item.second);
         obs_source_release(item.first);
     }
 }

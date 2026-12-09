@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Debug-only isolated libobs regression. Never registers camera/microphone hosts. */
 public final class EgmRegressionActivity extends Activity {
-    private static native String runProbe(String files, String data, String libs, Surface surface);
+    private static native String runProbe(String files, String data, String libs, Surface surface, boolean nativeOnly);
     private static EgmRegressionActivity regressionActivity;
     private final AtomicBoolean completed = new AtomicBoolean();
     private static final AtomicInteger recordingFinishedCallbacks = new AtomicInteger();
@@ -60,6 +60,7 @@ public final class EgmRegressionActivity extends Activity {
         recordingFinishedCallbacks.set(0);
         NativeBridge.registerActivityHost(EgmRegressionActivity.class);
         final String runId = getIntent().getStringExtra("run_id");
+        final boolean nativeOnly = getIntent().getBooleanExtra("native_integration_only", false);
         TextView label = new TextView(this);
         label.setText("Verificando regresiones EGM con datos aislados…");
         setContentView(label);
@@ -106,14 +107,38 @@ public final class EgmRegressionActivity extends Activity {
                     getApplicationInfo().nativeLibraryDir);
                 NativeBridge.reopenSession();
                 report = runProbe(isolated.getAbsolutePath(), new File(getFilesDir(), "obs-data").getAbsolutePath(),
-                    getApplicationInfo().nativeLibraryDir, reader.getSurface());
+                    getApplicationInfo().nativeLibraryDir, reader.getSurface(), nativeOnly);
                 org.json.JSONObject result = new org.json.JSONObject(report);
-                if (result.optBoolean("pass")) GpuCaptureRegression.run(this, isolated.getAbsolutePath(),
-                    new File(getFilesDir(), "obs-data").getAbsolutePath(), reader.getSurface(), result);
-                GraphicsFeatureRegression.run(this, result);
-                VtsApiRegression.run(result);
+                if (!nativeOnly) {
+                    if (result.optBoolean("pass")) GpuCaptureRegression.run(this, isolated.getAbsolutePath(),
+                        new File(getFilesDir(), "obs-data").getAbsolutePath(), reader.getSurface(), result);
+                    GraphicsFeatureRegression.run(this, result);
+                    VtsApiRegression.run(result);
+                }
+                if (nativeOnly && result.optBoolean("pass") && getIntent().getBooleanExtra("camera_pair", false)) {
+                    CameraPairRegression.run(this, isolated.getAbsolutePath(),
+                        new File(getFilesDir(), "obs-data").getAbsolutePath(), reader.getSurface(), result);
+                }
                 if (invalidRecordingCallback.get()) result.put("pass", false).put("error", "recording callback ran before MP4 tracks were readable");
                 result.put("mp4_tracks_readable_in_finished_callback", !invalidRecordingCallback.get());
+                if (nativeOnly) {
+                    int[] rear = {90, 180, 270, 0};
+                    int[] front = {270, 180, 90, 0};
+                    for (int i = 0; i < rear.length; ++i) {
+                        if (CameraController.cameraFrameRotation(90, i * 90, false) != rear[i] ||
+                                CameraController.cameraFrameRotation(270, i * 90, true) != front[i]) {
+                            throw new IllegalStateException("Camera frame compensation mismatch at " + i * 90);
+                        }
+                    }
+                    result.put("camera_portrait_and_landscape_compensation", true);
+                }
+                org.json.JSONObject hardware = new org.json.JSONObject(DeviceHardwareProfiler.collectJson(this));
+                org.json.JSONObject platform = new org.json.JSONObject();
+                for (String key : new String[]{"h264_hw", "h264_1080p60", "h264_2160p60",
+                        "hevc_hw", "hevc_1080p60", "av1_hw", "camera2", "camera2_concurrent_ids"}) {
+                    if (hardware.has(key)) platform.put(key, hardware.get(key));
+                }
+                result.put("advertised_android_capabilities", platform);
                 boolean handoffTestRan = result.optBoolean("mode_switch_waits_for_recording_finished_callback", false);
                 boolean callbackReachedJava = recordingFinishedCallbacks.get() > 0;
                 result.put("java_recording_finished_callback", callbackReachedJava);

@@ -33,7 +33,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class CameraController {
-    private static volatile CameraController sActiveInstance;
+    private static volatile CameraController sFaceCamera;
+    private final String routedId;
+    private final boolean concurrent;
+    private final CountDownLatch deviceClosed = new CountDownLatch(1);
+    private volatile boolean openRequested;
+    private Runnable onDeviceOpened;
+    private Runnable pendingConfiguration;
     private final Context context;
     private final Runnable failure;
     private final HandlerThread thread = new HandlerThread("OBS-Camera2");
@@ -48,6 +54,47 @@ final class CameraController {
     private String requestedDeviceId;
     private int requestedHeight = 720;
     private int requestedFps = 30;
+    private int activeFps = 30;
+    private Integer templateAf;
+    private Integer templateAe;
+    private Integer templateAwb;
+    private boolean manualExposureActive;
+    private boolean manualFocusActive;
+    private ManualControls manualControls;
+
+    private static final class ManualControls {
+        final int focusMillidiopters, exposureUs, iso, awb;
+        ManualControls(int focusMillidiopters, int exposureUs, int iso, int awb) {
+            this.focusMillidiopters = focusMillidiopters;
+            this.exposureUs = exposureUs;
+            this.iso = iso;
+            this.awb = awb;
+        }
+    }
+
+    private static int controlsSeparator(String spec) {
+        int identityEnd = spec.indexOf('@');
+        return identityEnd < 0 ? -1 : spec.indexOf('#', identityEnd);
+    }
+
+    static String captureIdentity(String spec) {
+        int split = controlsSeparator(spec);
+        return split < 0 ? spec : spec.substring(0, split);
+    }
+
+    private static ManualControls parseManualControls(String spec) {
+        int split = controlsSeparator(spec);
+        if (split >= 0) {
+            String[] values = spec.substring(split + 1).split(":", -1);
+            if (values.length == 4) {
+                try {
+                    return new ManualControls(Integer.parseInt(values[0]), Integer.parseInt(values[1]),
+                        Integer.parseInt(values[2]), Integer.parseInt(values[3]));
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        return new ManualControls(-1, 0, 0, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+    }
     private boolean front;
     private volatile boolean cpuReadEnabled;
     private volatile boolean faceDetectActive;
@@ -66,6 +113,17 @@ final class CameraController {
     private Runnable onOpenedCallback;
 
     void setOnOpenedCallback(Runnable callback) { this.onOpenedCallback = callback; }
+    void setOnDeviceOpenedCallback(Runnable callback) { this.onDeviceOpened = callback; }
+
+    void configureOpenedDevice() {
+        if (handler == null) return;
+        handler.post(() -> {
+            if (stopped || pendingConfiguration == null) return;
+            Runnable configure = pendingConfiguration;
+            pendingConfiguration = null;
+            configure.run();
+        });
+    }
 
     CameraController(Context context, boolean front, Runnable failure) {
         this(context, front ? "front" : "default", 1.0f, 0, failure);
@@ -83,8 +141,17 @@ final class CameraController {
     }
 
     CameraController(Context context, String deviceId, float initialZoom, int initialExposure, Runnable failure) {
+        this(context, deviceId, initialZoom, initialExposure, failure, null, false);
+    }
+
+    CameraController(Context context, String deviceId, float initialZoom, int initialExposure,
+                     Runnable failure, String routedId, boolean concurrent) {
         this.context = context;
+        this.routedId = routedId;
+        this.concurrent = concurrent;
         String raw = (deviceId == null || deviceId.isEmpty()) ? "default" : deviceId;
+        manualControls = parseManualControls(raw);
+        raw = captureIdentity(raw);
         int at = raw.indexOf('@');
         if (at >= 0) {
             this.requestedDeviceId = raw.substring(0, at);
@@ -108,7 +175,12 @@ final class CameraController {
         this.orientationListener = new OrientationEventListener(context, SensorManager.SENSOR_DELAY_UI) {
             @Override public void onOrientationChanged(int orientation) {
                 if (orientation == ORIENTATION_UNKNOWN) return;
-                deviceOrientationDegrees = ((orientation + 45) / 90 * 90) % 360;
+                int previous = deviceOrientationDegrees;
+                int distance = previous < 0 ? 180 : Math.abs(previous - orientation);
+                // Leave a margin around the diagonal so the preview does not flip back and forth.
+                if (Math.min(distance, 360 - distance) > 55) {
+                    deviceOrientationDegrees = ((orientation + 45) / 90 * 90) % 360;
+                }
             }
         };
     }
@@ -144,19 +216,21 @@ final class CameraController {
         thread.start(); handler = new Handler(thread.getLooper());
         EngineRuntime.EXECUTOR.execute(() -> {
             if (stopped) return;
-            if (!NativeBridge.enableCapture(0, true)) { failed(new IllegalStateException("OBS camera source unavailable")); return; }
+            if (routedId == null && !NativeBridge.enableCapture(0, true)) { failed(new IllegalStateException("OBS camera source unavailable")); return; }
             handler.post(this::open);
         });
     }
 
-    private void applyZoomAndExposureLocked() {
+    private void applyControls() {
         if (request == null || characteristics == null) return;
-        if (Build.VERSION.SDK_INT >= 30) {
-            Range<Float> zoomRange = characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
-            if (zoomRange != null) {
-                float clamped = Math.max(zoomRange.getLower(), Math.min(targetZoom, zoomRange.getUpper()));
-                request.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped);
-            }
+        Range<Float> zoomRange = Build.VERSION.SDK_INT >= 30
+            ? characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) : null;
+        if (zoomRange != null) {
+            float lower = concurrent ? Math.max(1f, zoomRange.getLower()) : zoomRange.getLower();
+            Float maxDigital = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
+            float upper = concurrent && maxDigital != null ? Math.min(maxDigital, zoomRange.getUpper()) : zoomRange.getUpper();
+            float clamped = Math.max(lower, Math.min(targetZoom, upper));
+            request.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped);
         } else {
             Rect active = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
             Float maximum = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM);
@@ -192,16 +266,17 @@ final class CameraController {
             for (int m : oisModes) {
                 if (m == CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) {
                     request.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                        targetStabilization ? CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
+                        targetStabilization && !eisSupported ? CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
                                             : CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
                     break;
                 }
             }
         }
+        applyManualControls();
         // AE Lock
         Boolean aeLockAvail = characteristics.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE);
         if (Boolean.TRUE.equals(aeLockAvail)) {
-            request.set(CaptureRequest.CONTROL_AE_LOCK, targetAeLock);
+            request.set(CaptureRequest.CONTROL_AE_LOCK, targetAeLock && !manualExposureActive);
         }
         // Torch / Flash (rear camera only)
         Boolean flashAvail = characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
@@ -209,6 +284,55 @@ final class CameraController {
             request.set(CaptureRequest.FLASH_MODE,
                 targetTorch ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
         }
+    }
+
+    private void applyManualControls() {
+        ManualControls settings = manualControls;
+        Float minFocus = characteristics.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        int[] af = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if (settings.focusMillidiopters >= 0 && minFocus != null && minFocus > 0 &&
+                contains(af, CaptureRequest.CONTROL_AF_MODE_OFF)) {
+            request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
+            request.set(CaptureRequest.LENS_FOCUS_DISTANCE, Math.min(minFocus, settings.focusMillidiopters / 1000f));
+            manualFocusActive = true;
+        } else if (manualFocusActive) {
+            request.set(CaptureRequest.CONTROL_AF_MODE, templateAf);
+            request.set(CaptureRequest.LENS_FOCUS_DISTANCE, null);
+            manualFocusActive = false;
+        }
+
+        int[] ae = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES);
+        int[] capabilities = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        Range<Long> exposureRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+        Range<Integer> isoRange = characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+        long frameNs = 1_000_000_000L / activeFps;
+        if (settings.exposureUs > 0 && settings.iso > 0 && exposureRange != null && isoRange != null &&
+                contains(capabilities, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) &&
+                contains(ae, CaptureRequest.CONTROL_AE_MODE_OFF) && exposureRange.getLower() <= frameNs) {
+            long shutterNs = Math.min(frameNs, exposureRange.clamp(settings.exposureUs * 1000L));
+            request.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
+            request.set(CaptureRequest.SENSOR_FRAME_DURATION, frameNs);
+            request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, shutterNs);
+            request.set(CaptureRequest.SENSOR_SENSITIVITY, isoRange.clamp(settings.iso));
+            manualExposureActive = true;
+        } else if (manualExposureActive) {
+            request.set(CaptureRequest.CONTROL_AE_MODE, templateAe);
+            request.set(CaptureRequest.SENSOR_FRAME_DURATION, null);
+            request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, null);
+            request.set(CaptureRequest.SENSOR_SENSITIVITY, null);
+            manualExposureActive = false;
+        }
+
+        int[] awb = characteristics.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES);
+        if (settings.awb != CaptureRequest.CONTROL_AWB_MODE_AUTO && contains(awb, settings.awb))
+            request.set(CaptureRequest.CONTROL_AWB_MODE, settings.awb);
+        else if (templateAwb != null)
+            request.set(CaptureRequest.CONTROL_AWB_MODE, templateAwb);
+    }
+
+    private static boolean contains(int[] values, int target) {
+        if (values != null) for (int value : values) if (value == target) return true;
+        return false;
     }
 
     private int computeDisplayRelativeRotation() {
@@ -220,16 +344,21 @@ final class CameraController {
                 if (wm != null && wm.getDefaultDisplay() != null) {
                     int r = wm.getDefaultDisplay().getRotation();
                     if (r == Surface.ROTATION_0) displayDeg = 0;
-                    else if (r == Surface.ROTATION_90) displayDeg = 90;
+                    // Display reports counterclockwise angles; the sensor listener reports clockwise.
+                    else if (r == Surface.ROTATION_90) displayDeg = 270;
                     else if (r == Surface.ROTATION_180) displayDeg = 180;
-                    else if (r == Surface.ROTATION_270) displayDeg = 270;
+                    else if (r == Surface.ROTATION_270) displayDeg = 90;
                 }
             } catch (Throwable ignored) {}
         }
-        if (front) {
-            return (rotation + displayDeg) % 360;
-        }
-        return (rotation - displayDeg + 360) % 360;
+        return cameraFrameRotation(rotation, displayDeg, front);
+    }
+
+    static int cameraFrameRotation(int sensorDegrees, int deviceClockwiseDegrees, boolean front) {
+        // OBS draws the camera buffer clockwise in source coordinates. The front lens
+        // faces the opposite way, so its physical rotation contributes the opposite sign.
+        int compensation = front ? -deviceClockwiseDegrees : deviceClockwiseDegrees;
+        return Math.floorMod(sensorDegrees + compensation, 360);
     }
 
     private final CameraCaptureSession.CaptureCallback faceCallback = new CameraCaptureSession.CaptureCallback() {
@@ -265,7 +394,7 @@ final class CameraController {
     }
 
     static void refreshFaceTrackingMode() {
-        CameraController inst = sActiveInstance;
+        CameraController inst = sFaceCamera;
         if (inst == null || inst.stopped || inst.handler == null) return;
         inst.handler.post(() -> {
             if (inst.stopped || inst.request == null || inst.session == null) return;
@@ -279,30 +408,32 @@ final class CameraController {
         });
     }
 
+    static String selector(String spec) {
+        String identity = captureIdentity(spec);
+        int at = identity.indexOf('@');
+        return at < 0 ? identity : identity.substring(0, at);
+    }
+
+    static String resolveSelection(CameraManager manager, String selection)
+            throws android.hardware.camera2.CameraAccessException {
+        String[] ids = manager.getCameraIdList();
+        for (String id : ids) if (id.equals(selection)) return id;
+        final boolean automatic = selection.isEmpty() || "default".equals(selection);
+        final boolean rear = automatic || "back".equals(selection);
+        if (!rear && !"front".equals(selection)) return null;
+        int facing = rear ? CameraCharacteristics.LENS_FACING_BACK : CameraCharacteristics.LENS_FACING_FRONT;
+        for (String id : ids) {
+            Integer actual = manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
+            if (actual != null && actual == facing) return id;
+        }
+        return automatic && ids.length > 0 ? ids[0] : null;
+    }
+
     @SuppressWarnings("MissingPermission") private void open() {
         if (stopped) return;
         try {
             CameraManager manager = context.getSystemService(CameraManager.class);
-            String[] allIds = manager.getCameraIdList();
-            String selected = null;
-            for (String id : allIds) {
-                if (id.equals(requestedDeviceId)) {
-                    selected = id;
-                    break;
-                }
-            }
-            if (selected == null) {
-                int wantFacing = "front".equals(requestedDeviceId)
-                    ? CameraCharacteristics.LENS_FACING_FRONT
-                    : CameraCharacteristics.LENS_FACING_BACK;
-                for (String id : allIds) {
-                    CameraCharacteristics candidate = manager.getCameraCharacteristics(id);
-                    Integer lens = candidate.get(CameraCharacteristics.LENS_FACING);
-                    if (lens != null && lens == wantFacing) { selected = id; break; }
-                }
-            }
-            boolean explicitFacing = "front".equals(requestedDeviceId) || "back".equals(requestedDeviceId);
-            if (selected == null && !explicitFacing && allIds.length > 0) selected = allIds[0];
+            String selected = routedId != null ? routedId : resolveSelection(manager, requestedDeviceId);
             if (selected == null) throw new IllegalStateException("Requested camera is not available");
             characteristics = manager.getCameraCharacteristics(selected);
             Integer lensFacing = characteristics.get(CameraCharacteristics.LENS_FACING);
@@ -311,17 +442,34 @@ final class CameraController {
             if (map == null) throw new IllegalStateException("Camera output formats unavailable");
             Size[] sizes = map.getOutputSizes(ImageFormat.YUV_420_888);
             final boolean eco = ThermalController.isEcoMode();
-            final int effectiveHeight = eco ? Math.min(requestedHeight, 720) : requestedHeight;
-            final int effectiveFps = eco ? 30 : requestedFps;
+            final int effectiveHeight = eco || concurrent ? Math.min(requestedHeight, 720) : requestedHeight;
+            final int targetFps = eco || concurrent ? 30 : requestedFps;
             final int tgtH = Math.max(480, Math.min(2160, effectiveHeight));
-            final int tgtW = (tgtH == 480) ? 854 : (tgtH == 1080 ? 1920 : (tgtH >= 1440 ? 2560 : 1280));
+            final int tgtW = Math.round(tgtH * 16f / 9f);
             final int maxW = tgtH >= 1440 ? 3840 : (tgtH >= 1080 ? 1920 : (tgtH >= 720 ? 1280 : 960));
             final int maxH = tgtH >= 1440 ? 2160 : (tgtH >= 1080 ? 1080 : (tgtH >= 720 ? 720 : 540));
-            Size size = Arrays.stream(sizes).filter(s -> s.getWidth() <= maxW && s.getHeight() <= maxH)
-                .min(Comparator.comparingLong(s -> Math.abs((long)s.getWidth()*s.getHeight()-(long)tgtW*tgtH) + 1000L*Math.abs(s.getWidth()*9-s.getHeight()*16)))
-                .orElseGet(() -> Arrays.stream(sizes).filter(s -> s.getWidth() <= 1920 && s.getHeight() <= 1080)
-                    .min(Comparator.comparingLong(s -> Math.abs((long)s.getWidth()*s.getHeight()-1280L*720)))
-                    .orElse(sizes[0]));
+            if (sizes == null || sizes.length == 0)
+                throw new IllegalStateException("Camera has no YUV output sizes");
+            Range<Integer>[] ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            final boolean supportsHighRate = targetFps > 30 && ranges != null &&
+                Arrays.stream(ranges).anyMatch(range -> range.contains(targetFps));
+            Comparator<Size> byRequestedSize = Comparator.comparingLong(size ->
+                Math.abs((long) size.getWidth() * size.getHeight() - (long) tgtW * tgtH)
+                    + 1000L * Math.abs(size.getWidth() * 9 - size.getHeight() * 16));
+            Size[] candidates = Arrays.stream(sizes)
+                .filter(size -> size.getWidth() <= maxW && size.getHeight() <= maxH)
+                .sorted(byRequestedSize)
+                .toArray(Size[]::new);
+            Size highRateSize = supportsHighRate ? Arrays.stream(candidates).filter(size -> {
+                long duration = map.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size);
+                // Allow rounding and nominal rates such as 59.94 FPS.
+                return duration > 0 && duration <= 1_001_000_020L / targetFps;
+            }).findFirst().orElse(null) : null;
+            final int effectiveFps = highRateSize != null ? targetFps : 30;
+            Size size = highRateSize != null ? highRateSize
+                : candidates.length > 0 ? candidates[0] : Arrays.stream(sizes).min(byRequestedSize).orElseThrow();
+            if (targetFps != effectiveFps)
+                Log.i("ObsCamera", "Falling back to 30 FPS: YUV output does not advertise " + targetFps + " FPS");
             Integer timestampSource = characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
             realtime = timestampSource != null && timestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
             Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
@@ -345,51 +493,67 @@ final class CameraController {
                 cpuReadEnabled = front;
             }
             reader.setOnImageAvailableListener(this::frame, handler);
-            sActiveInstance = this;
-            Log.i("ObsCamera", "Opening camera=" + selected + " size=" + size + " front=" + front + " zoom=" + targetZoom
+            if (front || sFaceCamera == null) sFaceCamera = this;
+            Log.i("ObsCamera", "Opening camera=" + selected + " size=" + size + " front=" + front + " concurrent=" + concurrent + " zoom=" + targetZoom
                 + " sensorRotation=" + rotation + " zeroCopyGpu=" + (Build.VERSION.SDK_INT >= 29)
                 + " faceDetect=" + wantFace + " cpuRead=" + cpuReadEnabled);
+            openRequested = true;
             manager.openCamera(selected, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice device) {
                     if (stopped) { device.close(); return; }
                     camera = device;
-                    try {
-                        request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-                        request.addTarget(reader.getSurface());
-                        request.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
-                        int[] modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
-                        if (modes != null && Arrays.stream(modes).anyMatch(mode -> mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO))
-                            request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
-                        Range<Integer>[] ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-                        if (ranges != null) {
-                            final int wantFps = effectiveFps;
-                            Arrays.stream(ranges).filter(range -> range.contains(wantFps))
-                                .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - wantFps) * 100 + Math.abs(wantFps - range.getLower())))
-                                .or(() -> Arrays.stream(ranges).filter(range -> range.contains(30))
-                                    .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - 30) * 100 + 30 - range.getLower())))
-                                .ifPresent(range -> {
-                                    request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range);
-                                    Log.i("ObsCamera", "Selected AE FPS range: " + range + " (requested=" + wantFps + ")");
-                                });
-                        }
-                        applyZoomAndExposureLocked();
-                        applyFaceDetectLocked(VtuberSourceManager.isFaceTrackingNeeded());
-                        camera.createCaptureSession(Arrays.asList(reader.getSurface()), new CameraCaptureSession.StateCallback() {
-                            @Override public void onConfigured(CameraCaptureSession configured) {
-                                if (stopped) { configured.close(); return; }
-                                session = configured;
-                                try {
-                                    session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
-                                    Runnable cb = onOpenedCallback;
-                                    if (cb != null) cb.run();
-                                } catch (Exception error) { failed(error); }
-                            }
-                            @Override public void onConfigureFailed(CameraCaptureSession configured) { configured.close(); failed(new IllegalStateException("Camera session failed")); }
-                        }, handler);
-                    } catch (Exception error) { failed(error); }
+                    if (onDeviceOpened == null) configureSession(ranges, effectiveFps);
+                    else {
+                        pendingConfiguration = () -> configureSession(ranges, effectiveFps);
+                        onDeviceOpened.run();
+                    }
                 }
                 @Override public void onDisconnected(CameraDevice device) { device.close(); failed(new IllegalStateException("Camera disconnected")); }
                 @Override public void onError(CameraDevice device, int code) { device.close(); failed(new IllegalStateException("Camera error " + code)); }
+                @Override public void onClosed(CameraDevice device) { deviceClosed.countDown(); }
+            }, handler);
+        } catch (Exception error) {
+            deviceClosed.countDown();
+            failed(error);
+        }
+    }
+
+    private void configureSession(Range<Integer>[] ranges, int effectiveFps) {
+        try {
+            request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+            request.addTarget(reader.getSurface());
+            request.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+            int[] modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+            if (modes != null && Arrays.stream(modes).anyMatch(mode -> mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO))
+                request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+            if (ranges != null) {
+                final int wantFps = effectiveFps;
+                Arrays.stream(ranges).filter(range -> range.contains(wantFps))
+                    .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - wantFps) * 100 + Math.abs(wantFps - range.getLower())))
+                    .or(() -> Arrays.stream(ranges).filter(range -> range.contains(30))
+                        .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - 30) * 100 + 30 - range.getLower())))
+                    .ifPresent(range -> {
+                        request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range);
+                        Log.i("ObsCamera", "Selected AE FPS range: " + range + " (requested=" + wantFps + ")");
+                    });
+            }
+            activeFps = effectiveFps;
+            templateAf = request.get(CaptureRequest.CONTROL_AF_MODE);
+            templateAe = request.get(CaptureRequest.CONTROL_AE_MODE);
+            templateAwb = request.get(CaptureRequest.CONTROL_AWB_MODE);
+            applyFaceDetectLocked(VtuberSourceManager.isFaceTrackingNeeded());
+            camera.createCaptureSession(Arrays.asList(reader.getSurface()), new CameraCaptureSession.StateCallback() {
+                @Override public void onConfigured(CameraCaptureSession configured) {
+                    if (stopped) { configured.close(); return; }
+                    session = configured;
+                    try {
+                        applyControls();
+                        session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
+                        Runnable cb = onOpenedCallback;
+                        if (cb != null) cb.run();
+                    } catch (Exception error) { failed(error); }
+                }
+                @Override public void onConfigureFailed(CameraCaptureSession configured) { configured.close(); failed(new IllegalStateException("Camera session failed")); }
             }, handler);
         } catch (Exception error) { failed(error); }
     }
@@ -416,7 +580,7 @@ final class CameraController {
                 android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
                 if (hb != null) {
                     try {
-                        lease.submitted(NativeBridge.cameraHardwareBuffer(hb, image.getWidth(), image.getHeight(), timestamp, displayRot, front, lease.allowAsync()));
+                        lease.submitted(NativeBridge.cameraHardwareBuffer(hb, image.getWidth(), image.getHeight(), timestamp, displayRot, front, lease.allowAsync(), routedId));
                         deliveredZeroCopy = true;
                     } finally {
                         hb.close();
@@ -443,7 +607,7 @@ final class CameraController {
                 }
                 NativeBridge.cameraFrame(plane[0].getBuffer().slice(), plane[1].getBuffer().slice(), plane[2].getBuffer().slice(),
                     plane[0].getRowStride(), plane[1].getRowStride(), plane[2].getRowStride(), plane[1].getPixelStride(), plane[2].getPixelStride(),
-                    image.getWidth(), image.getHeight(), timestamp, displayRot, front, full, rec709);
+                    image.getWidth(), image.getHeight(), timestamp, displayRot, front, full, rec709, routedId);
             }
             if (front && cpuReadEnabled && VtuberSourceManager.isFaceTrackingNeeded()) {
                 try { FaceTrackerManager.onFrontCameraYuv(image, true); } catch (Exception ignored) {}
@@ -464,13 +628,33 @@ final class CameraController {
         }
     }
 
+    void updateConfig(String spec, float zoom, int exposure) {
+        Handler captureHandler = handler;
+        if (captureHandler == null) return;
+        captureHandler.post(() -> {
+            if (stopped) return;
+            targetZoom = Math.max(0.5f, zoom);
+            decodeControls(exposure);
+            manualControls = parseManualControls(spec);
+            if (request != null && session != null) updateRepeatingControls();
+        });
+    }
+
+    private void updateRepeatingControls() {
+        try {
+            applyControls();
+            session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
+        } catch (Exception error) {
+            failed(error);
+        }
+    }
+
     void setZoom(float value) {
         targetZoom = Math.max(0.5f, value);
         if (handler == null) return;
         handler.post(() -> {
             if (stopped || request == null || session == null) return;
-            applyZoomAndExposureLocked();
-            try { session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler); } catch (Exception error) { failed(error); }
+            updateRepeatingControls();
         });
     }
 
@@ -479,8 +663,7 @@ final class CameraController {
         if (handler == null) return;
         handler.post(() -> {
             if (stopped || request == null || session == null) return;
-            applyZoomAndExposureLocked();
-            try { session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler); } catch (Exception error) { failed(error); }
+            updateRepeatingControls();
         });
     }
 
@@ -489,7 +672,7 @@ final class CameraController {
     void stop() {
         stopped = true;
         orientationListener.disable();
-        if (sActiveInstance == this) sActiveInstance = null;
+        if (sFaceCamera == this) sFaceCamera = null;
         if (handler != null) {
             CountDownLatch closed = new CountDownLatch(1);
             handler.post(() -> {
@@ -498,9 +681,12 @@ final class CameraController {
                 if (reader != null) reader.close(); reader = null;
                 closed.countDown();
             });
-            try { closed.await(2, TimeUnit.SECONDS); } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+            try {
+                closed.await(2, TimeUnit.SECONDS);
+                if (openRequested) deviceClosed.await(750, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
             thread.quitSafely();
         }
-        EngineRuntime.EXECUTOR.execute(() -> NativeBridge.enableCapture(0, false));
+        if (routedId == null) EngineRuntime.EXECUTOR.execute(() -> NativeBridge.enableCapture(0, false));
     }
 }

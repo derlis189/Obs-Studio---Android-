@@ -30,6 +30,7 @@ final class ScreenController {
     private VirtualDisplay display;
     private ImageReader reader;
     private AudioCaptureController audio;
+    private int audioGeneration;
     private volatile boolean stopped;
     private volatile int maxDimension = 1920;
     private int lastRawWidth = 0;
@@ -67,7 +68,7 @@ final class ScreenController {
                         DisplayMetrics metrics = new DisplayMetrics(); manager.getDefaultDisplay().getRealMetrics(metrics); width = metrics.widthPixels; height = metrics.heightPixels;
                     }
                     resize(width, height);
-                    if (captureAudio) { audio = new AudioCaptureController(projection, stoppedCallback); audio.start(); }
+                    if (captureAudio) updatePlaybackAudio(true);
                     Log.i("ObsScreen", "MediaProjection started with new user consent; playbackAudio=" + captureAudio);
                 } catch (Exception error) { Log.e("ObsScreen", "Projection start failed", error); stoppedCallback.run(); }
             });
@@ -77,11 +78,11 @@ final class ScreenController {
         if (stopped || projection == null || width <= 0 || height <= 0) return;
         lastRawWidth = width;
         lastRawHeight = height;
+        ImageReader next = null;
         try {
             float scale = Math.min(1f, floatMaxDim() / Math.max(width, height));
             int outputWidth = Math.max(2, Math.round(width*scale) & ~1), outputHeight = Math.max(2, Math.round(height*scale) & ~1);
             if (reader != null && reader.getWidth() == outputWidth && reader.getHeight() == outputHeight) return;
-            ImageReader next = null;
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 try {
                     readerMaxImages = 8;
@@ -100,10 +101,18 @@ final class ScreenController {
             if (display == null) display = projection.createVirtualDisplay("OBS Android screen", outputWidth, outputHeight, density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, next.getSurface(), null, handler);
             else { display.resize(outputWidth, outputHeight, density); display.setSurface(next.getSurface()); }
-                ImageReader previous = reader; reader = next;
+            if (display == null) throw new IllegalStateException("MediaProjection did not create a display");
+            ImageReader previous = reader;
+            reader = next;
+            next = null;
             if (previous != null) previous.close();
             Log.i("ObsScreen", "Projection size=" + outputWidth + "x" + outputHeight + " zeroCopyGpu=" + (android.os.Build.VERSION.SDK_INT >= 29));
-        } catch (Exception error) { Log.e("ObsScreen", "Projection resize failed", error); stoppedCallback.run(); }
+        } catch (Exception error) {
+            Log.e("ObsScreen", "Projection resize failed", error);
+            stoppedCallback.run();
+        } finally {
+            if (next != null) next.close();
+        }
     }
     private void frame(ImageReader source) {
         if (source != reader || stopped) return;
@@ -182,35 +191,50 @@ final class ScreenController {
     }
     void setAudioEnabled(boolean enableAudio) {
         if (stopped || handler == null) return;
-        handler.post(() -> {
-            if (stopped || projection == null) return;
-            if (enableAudio && audio == null) {
-                try {
-                    audio = new AudioCaptureController(projection, stoppedCallback);
-                    audio.start();
-                    Log.i("ObsScreen", "Enabled independent screen playback audio");
-                } catch (Exception e) {
-                    Log.w("ObsScreen", "Failed enabling screen audio", e);
-                }
-            } else if (!enableAudio && audio != null) {
-                audio.stop();
-                audio = null;
-                Log.i("ObsScreen", "Disabled independent screen playback audio");
-            }
-        });
+        handler.post(() -> updatePlaybackAudio(enableAudio));
+    }
+
+    private void updatePlaybackAudio(boolean enable) {
+        if (stopped || projection == null) return;
+        if (!enable) {
+            stopPlaybackAudio();
+            return;
+        }
+        if (audio != null) return;
+        int generation = ++audioGeneration;
+        audio = new AudioCaptureController(projection, () -> handler.post(() -> {
+            if (stopped || generation != audioGeneration) return;
+            Log.w("ObsScreen", "Playback audio unavailable; continuing MediaProjection video");
+            stopPlaybackAudio();
+        }));
+        audio.start();
+    }
+
+    private void stopPlaybackAudio() {
+        ++audioGeneration;
+        if (audio == null) return;
+        AudioCaptureController previous = audio;
+        audio = null;
+        previous.stop();
     }
 
     void stop() {
         if (stopped) return;
         stopped = true;
-        if (audio != null) { audio.stop(); audio = null; }
         if (handler != null) {
             CountDownLatch closed = new CountDownLatch(1);
             handler.post(() -> {
-                        if (display != null) display.release(); display = null;
-                if (reader != null) reader.close(); reader = null;
-                if (projection != null) projection.stop(); projection = null;
-                closed.countDown();
+                try {
+                    stopPlaybackAudio();
+                    if (display != null) display.release();
+                    display = null;
+                    if (reader != null) reader.close();
+                    reader = null;
+                    if (projection != null) projection.stop();
+                    projection = null;
+                } finally {
+                    closed.countDown();
+                }
             });
             try { closed.await(2, TimeUnit.SECONDS); } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
             thread.quitSafely();

@@ -65,11 +65,12 @@ final class NativeBridge {
     static native String flutterGetSettings();
     static native String flutterSaveSettings(String settingsJson);
     static native boolean enableCapture(int kind, boolean enabled);
+    static native void setCameraRoutes(String routes);
     static native void cameraFrame(java.nio.ByteBuffer y, java.nio.ByteBuffer u, java.nio.ByteBuffer v,
         int yStride, int uStride, int vStride, int uPixelStride, int vPixelStride,
-        int width, int height, long timestamp, int rotation, boolean mirror, boolean fullRange, boolean rec709);
+        int width, int height, long timestamp, int rotation, boolean mirror, boolean fullRange, boolean rec709, String cameraId);
     static native int cameraHardwareBuffer(android.hardware.HardwareBuffer buffer,
-        int width, int height, long timestamp, int rotation, boolean mirror, boolean allowAsync);
+        int width, int height, long timestamp, int rotation, boolean mirror, boolean allowAsync, String cameraId);
     static native void screenFrame(java.nio.ByteBuffer rgba, int stride, int width, int height, long timestamp);
     static native int screenHardwareBuffer(android.hardware.HardwareBuffer buffer,
         int width, int height, long timestamp, boolean allowAsync);

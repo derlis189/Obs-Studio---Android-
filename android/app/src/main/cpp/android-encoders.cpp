@@ -320,7 +320,8 @@ struct Encoder {
     std::atomic<int32_t> pending_bitrate_kbps{0};
     std::atomic<int32_t> pending_network_bitrate_kbps{-1};
     int32_t network_bitrate_kbps{0};
-    int32_t last_thermal_tier{0};
+    std::atomic<bool> allow_thermal_bitrate{false};
+    int32_t max_codec_bitrate_kbps{0};
     uint32_t thermal_check_frames{0};
     std::string codec_name;
     bool hardware{true};
@@ -463,21 +464,27 @@ struct Encoder {
             user_bitrate_kbps = next_br;
             force_check = true;
         }
-        // Check thermal bitrate governor every ~60 frames (~2s) or on explicit user bitrate update
+        // Refresh thermal policy periodically and apply explicit bitrate changes immediately.
         if (!force_check && (++thermal_check_frames % 60u) != 0u) return;
         const int tier = obs_android_get_thermal_tier();
-        const int32_t base_br = user_bitrate_kbps > 0 ? user_bitrate_kbps : bitrate_kbps;
-        const int32_t target_br = android_video_bitrate_target(base_br, network_bitrate_kbps, tier);
-        if (target_br == bitrate_kbps && tier == last_thermal_tier) return;
-        last_thermal_tier = tier;
+        const bool allow_thermal = allow_thermal_bitrate.load(std::memory_order_acquire);
+        const int32_t base_br = configured_bitrate();
+        const int32_t target_br = android_video_bitrate_target(base_br, network_bitrate_kbps, tier, allow_thermal);
         if (target_br == bitrate_kbps) return;
-        bitrate_kbps = target_br;
         AMediaFormat *params = AMediaFormat_new();
-        AMediaFormat_setInt32(params, "video-bitrate", bitrate_kbps * 1000);
+        if (!params) return;
+        AMediaFormat_setInt32(params, "video-bitrate", target_br * 1000);
         media_status_t st = AMediaCodec_setParameters(codec, params);
         AMediaFormat_delete(params);
-        blog(LOG_INFO, "MediaCodec live bitrate (%s) -> %d kbps (base=%d, thermalTier=%d, status=%d)",
-             mime_type(), bitrate_kbps, base_br, tier, st);
+        if (st == AMEDIA_OK) bitrate_kbps = target_br;
+        blog(st == AMEDIA_OK ? LOG_INFO : LOG_WARNING,
+             "MediaCodec live bitrate (%s): requested=%d applied=%d kbps (base=%d, thermalTier=%d, thermalAllowed=%d, status=%d)",
+             mime_type(), target_br, bitrate_kbps, base_br, tier, allow_thermal, st);
+    }
+
+    int32_t configured_bitrate() const {
+        const int32_t base = user_bitrate_kbps > 0 ? user_bitrate_kbps : bitrate_kbps;
+        return max_codec_bitrate_kbps > 0 ? std::min(base, max_codec_bitrate_kbps) : base;
     }
 
     bool start_codec_surface() {
@@ -485,9 +492,10 @@ struct Encoder {
         if (started) reset_codec();
         if (!resolve_video_params()) return fail("Invalid encoder video dimensions");
 
+        max_codec_bitrate_kbps = 0;
         const char *mime = mime_type();
         nlohmann::json req{{"mime", mime}, {"width", width}, {"height", height},
-            {"fps", double(fps_num) / std::max(1u, fps_den)}, {"bitrate", bitrate_kbps * 1000},
+            {"fps", double(fps_num) / std::max(1u, fps_den)}, {"bitrate", configured_bitrate() * 1000},
             {"mode", bitrate_mode}, {"codec", codec_name}, {"hardware", hardware}};
         char selected[1024] = {};
         if (!obs_android_select_video_codec(req.dump().c_str(), selected, sizeof(selected)))
@@ -498,9 +506,7 @@ struct Encoder {
                                  : "No hay códec software CPU compatible con los ajustes seleccionados");
         codec_name = choice.value("codec", "");
         const int max_br_bps = choice.value("max_bitrate", 0);
-        if (!hardware && max_br_bps >= 500000 && bitrate_kbps * 1000 > max_br_bps) {
-            bitrate_kbps = max_br_bps / 1000;
-        }
+        if (max_br_bps >= 500000) max_codec_bitrate_kbps = max_br_bps / 1000;
         const int limit = choice.value("max_instances", 1);
         {
             std::lock_guard<std::mutex> lock(codec_budget_mutex);
@@ -517,9 +523,8 @@ struct Encoder {
         }
 
         const int init_tier = obs_android_get_thermal_tier();
-        const int32_t base_br = user_bitrate_kbps > 0 ? user_bitrate_kbps : bitrate_kbps;
-        bitrate_kbps = android_video_bitrate_target(base_br, network_bitrate_kbps, init_tier);
-        last_thermal_tier = init_tier;
+        bitrate_kbps = android_video_bitrate_target(configured_bitrate(), network_bitrate_kbps, init_tier,
+                                                    allow_thermal_bitrate.load(std::memory_order_acquire));
 
         AMediaFormat *format = AMediaFormat_new();
         AMediaFormat_setString(format, "mime", mime);
@@ -793,6 +798,7 @@ struct Encoder {
         int64_t bf = obs_data_get_int(settings, "max_bframes");
         if (bf >= 0) max_bframes = std::clamp(int32_t(bf), 0, 2);
         low_latency = obs_data_get_bool(settings, "low_latency");
+        allow_thermal_bitrate.store(obs_data_get_bool(settings, "android_thermal_bitrate"), std::memory_order_release);
         int64_t aprof = obs_data_get_int(settings, "aac_profile");
         if (aprof == 2 || aprof == 5) aac_profile = int32_t(aprof);
         hardware = obs_data_get_bool(settings, "hardware");
@@ -831,6 +837,8 @@ bool update(void *data, obs_data_t *settings) {
     // OBS serializes encoder initialization, but live bitrate updates can arrive
     // from an output's networking thread while MediaCodec is encoding.
     if (obs_encoder_active(encoder.obs)) {
+        if (!encoder.audio)
+            encoder.allow_thermal_bitrate.store(obs_data_get_bool(settings, "android_thermal_bitrate"), std::memory_order_release);
         const int64_t bitrate = obs_data_get_int(settings, "bitrate");
         if (!encoder.audio && bitrate > 0 && bitrate <= 1000000)
             encoder.pending_bitrate_kbps.store(int32_t(bitrate), std::memory_order_release);
@@ -1015,6 +1023,7 @@ void video_defaults(obs_data_t *settings) {
     obs_data_set_default_int(settings, "profile", 8);
     obs_data_set_default_int(settings, "max_bframes", 0);
     obs_data_set_default_bool(settings, "low_latency", true);
+    obs_data_set_default_bool(settings, "android_thermal_bitrate", false);
     obs_data_set_default_int(settings, "color_format", 21);
     obs_data_set_default_bool(settings, "hardware", true);
     obs_data_set_default_string(settings, "codec_name", "");
@@ -1046,6 +1055,7 @@ obs_properties_t *video_properties(void *) {
     obs_property_t *bf = obs_properties_add_int(props, "max_bframes", "Máximo de B-frames (0 = baja latencia)", 0, 2, 1);
     (void)bf;
     obs_properties_add_bool(props, "low_latency", "Modo baja latencia en tiempo real (MediaCodec)");
+    obs_properties_add_bool(props, "android_thermal_bitrate", "Permitir reducir el bitrate por temperatura");
     return props;
 }
 

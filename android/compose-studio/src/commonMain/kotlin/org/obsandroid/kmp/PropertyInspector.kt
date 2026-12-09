@@ -477,13 +477,33 @@ fun SourceFiltersDialog(
     var filters by remember { mutableStateOf<List<ObsFilterItem>>(emptyList()) }
     var editingFilter by remember { mutableStateOf<String?>(null) }
     var showAddPicker by remember { mutableStateOf(false) }
+    var canPaste by remember { mutableStateOf(false) }
+    var feedback by remember(sourceName) { mutableStateOf<String?>(null) }
     var audioTab by remember(defaultAudioTab) { mutableStateOf(defaultAudioTab) }
 
     suspend fun reload() {
         filters = bridge.getFilters(sourceName)
     }
 
-    LaunchedEffect(sourceName) { reload() }
+    fun filterCommand(action: String, filterName: String = "") {
+        scope.launch {
+            val result = bridge.filterAction(
+                action, mapOf("source" to sourceName, "filter" to filterName),
+            )
+            feedback = when {
+                !result.ok -> result.error.ifEmpty { "No se pudo aplicar el cambio" }
+                action == "copy_filter" -> "Filtro copiado"
+                else -> null
+            }
+            if (result.ok && action == "copy_filter") canPaste = true
+            if (result.ok && action != "copy_filter") reload()
+        }
+    }
+
+    LaunchedEffect(sourceName) {
+        reload()
+        canPaste = bridge.filterAction("filter_clipboard_status").ok
+    }
 
     val videoFilters = remember(filters) { filters.filter { it.video || !it.audio } }
     val audioFilters = remember(filters) { filters.filter { it.audio && !it.video } }
@@ -581,6 +601,9 @@ fun SourceFiltersDialog(
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
                     )
+                    IconButton(enabled = canPaste, onClick = { filterCommand("paste_filter") }) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = "Pegar filtro")
+                    }
                     FilledTonalButton(onClick = { showAddPicker = true }) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -614,6 +637,9 @@ fun SourceFiltersDialog(
                     )
                 }
 
+                feedback?.let {
+                    Text(it, color = ObsColors.TextSecondary, modifier = Modifier.padding(horizontal = 12.dp))
+                }
                 if (visibleFilters.isEmpty()) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         Text(
@@ -659,16 +685,29 @@ fun SourceFiltersDialog(
                                 IconButton(onClick = { editingFilter = flt.name }) {
                                     Icon(Icons.Default.Tune, contentDescription = "Ajustar", tint = ObsColors.Accent)
                                 }
-                                IconButton(onClick = {
-                                    scope.launch {
-                                        bridge.filterAction(
-                                            "remove_filter",
-                                            mapOf("source" to sourceName, "filter" to flt.name),
-                                        )
-                                        reload()
+                                Box {
+                                    var expanded by remember { mutableStateOf(false) }
+                                    IconButton(onClick = { expanded = true }) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "Acciones del filtro")
                                     }
-                                }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Quitar", tint = ObsColors.LiveRed)
+                                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                                        listOf(
+                                            "move_filter_up" to "Subir",
+                                            "move_filter_down" to "Bajar",
+                                            "copy_filter" to "Copiar",
+                                            "duplicate_filter" to "Duplicar",
+                                            "reset_filter" to "Restablecer valores",
+                                            "remove_filter" to "Eliminar",
+                                        ).forEach { (action, label) ->
+                                            DropdownMenuItem(
+                                                text = { Text(label) },
+                                                onClick = {
+                                                    expanded = false
+                                                    filterCommand(action, flt.name)
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
