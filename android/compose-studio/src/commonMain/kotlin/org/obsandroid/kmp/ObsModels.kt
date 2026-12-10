@@ -24,6 +24,14 @@ data class ObsSourceItem(
 @Immutable
 data class ObsSceneCollection(val id: String, val name: String)
 
+data class ObsSceneTemplate(val id: String, val name: String, val description: String)
+
+data class ObsSceneCollections(
+    val current: String = "",
+    val collections: List<ObsSceneCollection> = emptyList(),
+    val templates: List<ObsSceneTemplate> = emptyList(),
+)
+
 @Immutable
 data class ObsAudioChannel(
     val name: String,
@@ -328,7 +336,7 @@ interface ObsStudioBridge {
     suspend fun getAudioLevels(): Map<String, ObsAudioLevel>
     suspend fun executeAction(action: String, params: Map<String, Any?> = emptyMap()): ObsActionResult
     suspend fun sceneSourceAction(action: String, params: Map<String, Any?> = emptyMap()): ObsActionResult
-    suspend fun getCollections(): Pair<String, List<ObsSceneCollection>> = "" to emptyList()
+    suspend fun getCollections(): ObsSceneCollections = ObsSceneCollections()
     suspend fun getCatalog(): ObsCatalog
     suspend fun getProperties(sourceName: String, filterName: String = ""): List<ObsProperty>
     suspend fun updateProperties(

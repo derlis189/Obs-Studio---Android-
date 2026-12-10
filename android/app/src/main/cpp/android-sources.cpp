@@ -37,6 +37,7 @@ struct GpuCaptureState : AndroidAhbSink {
     std::atomic<uint32_t> reported_w{0};
     std::atomic<uint32_t> reported_h{0};
     std::atomic<int> camera_rotation{0};
+    std::atomic<bool> camera_mirror{false};
 
     void clear_pending() {
         AHardwareBuffer *old = nullptr;
@@ -870,18 +871,23 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
     else
         gs_effect_set_texture(param, gpu.obs_tex);
     const int rotation = source_image_rotation(*inst, gpu);
+    const bool mirror = inst->kind == 0 && gpu.camera_mirror.load(std::memory_order_relaxed);
+    gs_matrix_push();
+    if (mirror) {
+        gs_matrix_translate3f(float(swaps_image_dimensions(rotation) ? gpu.tex_h : gpu.tex_w), 0.0f, 0.0f);
+        gs_matrix_scale3f(-1.0f, 1.0f, 1.0f);
+    }
     if (rotation != 0) {
         // Translate the rotated texture so its top-left corner stays at the source origin.
         const float x = rotation == 90 ? float(gpu.tex_h) : rotation == 180 ? float(gpu.tex_w) : 0.0f;
         const float y = rotation == 270 ? float(gpu.tex_w) : rotation == 180 ? float(gpu.tex_h) : 0.0f;
-        gs_matrix_push();
         gs_matrix_translate3f(x, y, 0.0f);
         gs_matrix_rotaa4f(0.0f, 0.0f, 1.0f, float(rotation) * 0.017453292519943295f);
     }
     while (gs_effect_loop(eff, "Draw")) {
         gs_draw_sprite(gpu.obs_tex, 0, gpu.tex_w, gpu.tex_h);
     }
-    if (rotation != 0) gs_matrix_pop();
+    gs_matrix_pop();
     gs_enable_framebuffer_srgb(previous_srgb);
 }
 
@@ -934,7 +940,7 @@ int push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::Vid
         auto &gpu = *target_gpu;
         blit_ahb_to_gpu_texture(gpu, ahb, width, height, kind);
         release_fd = android_gpu_release_fence(allow_async);
-        if (kind == 0) gpu.camera_rotation.store(rotation, std::memory_order_relaxed);
+        if (kind == 0) { gpu.camera_rotation.store(rotation, std::memory_order_relaxed); gpu.camera_mirror.store(mirror, std::memory_order_relaxed); }
         gpu.reported_w.store(uint32_t(width), std::memory_order_relaxed);
         gpu.reported_h.store(uint32_t(height), std::memory_order_relaxed);
         obs_leave_graphics();
@@ -1450,6 +1456,7 @@ Java_org_obsandroid_port_NativeBridge_cameraFrame(JNIEnv *env, jclass, jobject y
         auto &gpu = *target_gpu;
         queue_cpu_rgba(gpu, rgba, width, height);
         gpu.camera_rotation.store(frame.rotation_degrees, std::memory_order_relaxed);
+        gpu.camera_mirror.store(frame.mirrored, std::memory_order_relaxed);
         gpu.reported_w.store(uint32_t(width), std::memory_order_relaxed);
         gpu.reported_h.store(uint32_t(height), std::memory_order_relaxed);
     }

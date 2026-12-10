@@ -387,33 +387,6 @@ public final class QtObsActivity extends QtActivity {
 
     private void startDirectoryPickerFlow(long requestId, String title) {
         pendingDirReqId = requestId;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle((title != null && !title.isEmpty()) ? title : "Carpeta de grabaciones")
-                .setMessage("Para grabar directamente en cualquier carpeta del teléfono o tarjeta SD (como Movies, Descargas o DCIM), puedes otorgar acceso a archivos a OBS Studio, o elegir una carpeta para exportar al terminar cada grabación.")
-                .setPositiveButton("Permitir acceso", (d, w) -> {
-                    try {
-                        Intent perm = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                            Uri.parse("package:" + getPackageName()));
-                        startActivityForResult(perm, 205);
-                    } catch (Exception e) {
-                        launchDocumentTreePicker();
-                    }
-                })
-                .setNeutralButton("Elegir carpeta", (d, w) -> launchDocumentTreePicker())
-                .setNegativeButton("Cancelar", (d, w) -> {
-                    long id = pendingDirReqId;
-                    pendingDirReqId = 0;
-                    if (id != 0) NativeBridge.onDirectoryPicked(id, "");
-                })
-                .setOnCancelListener(d -> {
-                    long id = pendingDirReqId;
-                    pendingDirReqId = 0;
-                    if (id != 0) NativeBridge.onDirectoryPicked(id, "");
-                })
-                .show();
-            return;
-        }
         launchDocumentTreePicker();
     }
 
@@ -480,6 +453,8 @@ public final class QtObsActivity extends QtActivity {
     private File getSafStagingDir() {
         return getSafStagingDir(this);
     }
+
+    public static int openRecordingFd(String path) { return ObsHost.openRecordingFd(path); }
 
     public static void onRecordingFinished(String filePath) { ObsHost.onRecordingFinished(filePath); }
 
@@ -654,12 +629,17 @@ public final class QtObsActivity extends QtActivity {
                     requestPermissions(new String[]{Manifest.permission.CAMERA}, 200);
                     return;
                 }
-                startService(new Intent(this, CaptureService.class)
+                Intent camIntent = new Intent(this, CaptureService.class)
                     .setAction(CaptureService.CAMERA_CONFIG)
                     .putExtra("enabled", enabled)
                     .putExtra("deviceId", pendingCameraDevice)
                     .putExtra("zoom", zoom)
-                    .putExtra("exposure", exposure));
+                    .putExtra("exposure", exposure);
+                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    try { startForegroundService(camIntent); } catch (Throwable ignored) { startService(camIntent); }
+                } else {
+                    startService(camIntent);
+                }
             } else if (kind == 1) {
                 pendingMicDevice = (deviceId != null && !deviceId.isEmpty()) ? deviceId : "default";
                 if (!enabled && !CaptureService.isCapturing()) return;
@@ -667,10 +647,15 @@ public final class QtObsActivity extends QtActivity {
                     requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 201);
                     return;
                 }
-                startService(new Intent(this, CaptureService.class)
+                Intent micIntent = new Intent(this, CaptureService.class)
                     .setAction(CaptureService.MIC_CONFIG)
                     .putExtra("enabled", enabled)
-                    .putExtra("deviceId", pendingMicDevice));
+                    .putExtra("deviceId", pendingMicDevice);
+                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    try { startForegroundService(micIntent); } catch (Throwable ignored) { startService(micIntent); }
+                } else {
+                    startService(micIntent);
+                }
             } else if (kind == 2 || kind == 3) {
                 boolean wantAudio = (kind == 3) || (exposure != 0);
                 if (kind == 2 && deviceId != null && !deviceId.isEmpty()) {
@@ -699,17 +684,17 @@ public final class QtObsActivity extends QtActivity {
             return;
         }
         if (requestCode == 200) {
-            startService(new Intent(this, CaptureService.class)
+            CaptureService.startAction(this, new Intent(this, CaptureService.class)
                 .setAction(CaptureService.CAMERA_CONFIG)
                 .putExtra("enabled", true)
                 .putExtra("deviceId", pendingCameraDevice)
                 .putExtra("zoom", pendingCameraZoom)
-                .putExtra("exposure", pendingCameraExposure));
+                .putExtra("exposure", pendingCameraExposure), true);
         } else if (requestCode == 201) {
-            startService(new Intent(this, CaptureService.class)
+            CaptureService.startAction(this, new Intent(this, CaptureService.class)
                 .setAction(CaptureService.MIC_CONFIG)
                 .putExtra("enabled", true)
-                .putExtra("deviceId", pendingMicDevice));
+                .putExtra("deviceId", pendingMicDevice), true);
         }
     }
 
@@ -717,12 +702,12 @@ public final class QtObsActivity extends QtActivity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if ((requestCode == 202 || requestCode == 203) && resultCode == RESULT_OK && data != null) {
-            startService(new Intent(this, CaptureService.class)
+            CaptureService.startAction(this, new Intent(this, CaptureService.class)
                 .setAction(CaptureService.SCREEN)
                 .putExtra("resultCode", resultCode)
                 .putExtra("consent", data)
                 .putExtra("audio", requestCode == 203)
-                .putExtra("maxDim", pendingScreenMaxDim));
+                .putExtra("maxDim", pendingScreenMaxDim), true);
         } else if (requestCode == 205) {
             if (pendingDirReqId != 0) {
                 launchDocumentTreePicker();
@@ -842,6 +827,7 @@ public final class QtObsActivity extends QtActivity {
             Os.setenv("OBS_ANDROID_UI_HANDOFF",
                 getIntent().getBooleanExtra(ModeSwitchActivity.EXTRA_UI_HANDOFF, false) ? "1" : "0", true);
             Os.setenv("QT_QPA_PLATFORM", "android", true);
+            Os.setenv("QT_BLOCK_EVENT_LOOPS_WHEN_SUSPENDED", "0", true);
             Os.setenv("QT_SCALE_FACTOR", String.format(Locale.US, "%.3f", qtScaleFactor), true);
         } catch (Exception e) {
             Log.e("QtObsActivity", "setenv failed", e);
@@ -1000,8 +986,8 @@ public final class QtObsActivity extends QtActivity {
         }
         if (CaptureService.needsCameraRecovery()) {
             try {
-                startService(new Intent(this, CaptureService.class)
-                    .setAction(CaptureService.CAMERA_RECOVER));
+                CaptureService.startAction(this, new Intent(this, CaptureService.class)
+                    .setAction(CaptureService.CAMERA_RECOVER), true);
             } catch (Throwable ignored) {}
         }
     }
@@ -1011,6 +997,23 @@ public final class QtObsActivity extends QtActivity {
         CustomBrowserDockManager.onActivityPaused(true);
         try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
         LiveGraphicsManager.saveState();
+        // Promote SPECIAL_USE keepalive in onPause() while the Activity still holds foreground/TOP state
+        // on Android 14-17, avoiding ForegroundServiceStartNotAllowedException in onStop().
+        if (!isFinishing() && !FlutterStudioActivity.isForeground() && !ComposeStudioActivity.isForeground()
+                && !CaptureService.hasHardwareOrBroadcastForeground()) {
+            try {
+                Intent keepalive = new Intent(this, CaptureService.class)
+                    .setAction(CaptureService.SESSION_KEEPALIVE)
+                    .putExtra("active", true);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(keepalive);
+                } else {
+                    startService(keepalive);
+                }
+            } catch (Throwable t) {
+                Log.w("QtObsActivity", "Background session keepalive skipped: " + t.getMessage());
+            }
+        }
         super.onPause();
     }
 
@@ -1020,20 +1023,6 @@ public final class QtObsActivity extends QtActivity {
         LiveGraphicsManager.saveState();
         if (!isFinishing() && !FlutterStudioActivity.isForeground() && !ComposeStudioActivity.isForeground()) {
             FloatingSceneOverlay.onAppBackgrounded(this);
-            if (!CaptureService.hasHardwareOrBroadcastForeground()) {
-                try {
-                    Intent keepalive = new Intent(this, CaptureService.class)
-                        .setAction(CaptureService.SESSION_KEEPALIVE)
-                        .putExtra("active", true);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(keepalive);
-                    } else {
-                        startService(keepalive);
-                    }
-                } catch (Throwable t) {
-                    Log.w("QtObsActivity", "Background session keepalive skipped: " + t.getMessage());
-                }
-            }
         }
         super.onStop();
     }

@@ -9,6 +9,8 @@ final class NativeBridge {
     static native void registerChatHost(Class<?> hostClass);
     static native void registerBrowserDockHost(Class<?> hostClass);
     static native void setPreviewFpsLimit(int fps);
+    static native boolean attachPipPreview(android.view.Surface surface, int width, int height);
+    static native void detachPipPreview();
     static native void setAppForeground(boolean foreground);
     static native void setPerformanceHintsEnabled(boolean enabled);
     static native String getPerformanceHintsStats();

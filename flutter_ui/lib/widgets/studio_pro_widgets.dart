@@ -1210,6 +1210,7 @@ Future<void> showCollectionsSheet({
   required SnackCallback onSnack,
 }) async {
   var data = await bridge.getCollections();
+  var creating = false;
 
   if (!context.mounted) return;
 
@@ -1262,31 +1263,58 @@ Future<void> showCollectionsSheet({
                         ),
                         minimumSize: const Size(0, 30),
                       ),
-                      onPressed: () async {
-                        final created = await showDialog<String>(
+                      onPressed: creating ? null : () async {
+                        const empty = (id: '', name: 'Colección vacía', description: '');
+                        final chosen = data.templates.isEmpty
+                            ? empty
+                            : await showDialog<ObsSceneTemplate>(
+                                context: ctx,
+                                builder: (dialog) => SimpleDialog(
+                                  title: const Text('Elegir plantilla'),
+                                  children: [
+                                    for (final option in [empty, ...data.templates])
+                                      SimpleDialogOption(
+                                        onPressed: () => Navigator.pop(dialog, option),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(option.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                            if (option.description.isNotEmpty)
+                                              Text(option.description, style: Theme.of(dialog).textTheme.bodySmall),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+                        if (!ctx.mounted || chosen == null) return;
+                        final input = await showDialog<String>(
                           context: ctx,
-                          builder: (_) => const ObsTextPromptDialog(
+                          builder: (_) => ObsTextPromptDialog(
                             title: 'Nueva colección de escenas',
-                            labelText: 'Nombre (ej. Iglesia, Gaming, Podcast)',
-                            initialValue: '',
+                            labelText: 'Nombre de la colección',
+                            initialValue: chosen.id.isEmpty ? '' : chosen.name,
                             confirmLabel: 'Crear',
                           ),
                         );
-                        if (created != null && created.isNotEmpty) {
-                          final res = await bridge.sceneSourceAction({
-                            'action': 'create_collection',
-                            'name': created,
-                          });
-                          if (res['ok'] == true) {
-                            await onSwitched();
-                            if (ctx.mounted) Navigator.pop(ctx);
-                            onSnack('Colección "$created" creada');
-                          } else {
-                            onSnack(
-                              (res['error'] as String?) ?? 'No se pudo crear',
-                              isError: true,
-                            );
-                          }
+                        final created = input?.trim() ?? '';
+                        if (!ctx.mounted || created.isEmpty) return;
+                        setSheet(() => creating = true);
+                        final res = await bridge.sceneSourceAction({
+                          'action': 'create_collection',
+                          'name': created,
+                          'template': chosen.id,
+                        });
+                        if (res['ok'] == true) {
+                          await onSwitched();
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          onSnack('Colección "$created" creada');
+                        } else {
+                          if (ctx.mounted) setSheet(() => creating = false);
+                          onSnack(
+                            (res['error'] as String?) ?? 'No se pudo crear',
+                            isError: true,
+                          );
                         }
                       },
                       icon: const Icon(Icons.add_rounded, size: 15),

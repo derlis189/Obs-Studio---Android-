@@ -32,9 +32,9 @@ public final class ScreenCaptureController {
         audio = playbackRequested || (videoRequested && videoWithAudio);
         if (maxDim >= 720 && maxDim <= 2560) maxDimension = maxDim;
         if (CaptureService.screenActive) {
-            context.startService(new Intent(context, CaptureService.class)
+            CaptureService.startAction(context, new Intent(context, CaptureService.class)
                 .setAction(requested ? CaptureService.SCREEN_AUDIO : CaptureService.STOP_SCREEN)
-                .putExtra("audio", audio).putExtra("maxDim", maxDimension));
+                .putExtra("audio", audio).putExtra("maxDim", maxDimension), requested);
         } else if (!requesting && !"denied".equals(lastState)) {
             lastState = requested ? "needs_permission" : "stopped";
         }

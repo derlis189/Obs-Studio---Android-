@@ -15,6 +15,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
 import android.view.WindowManager;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -28,6 +29,8 @@ final class ScreenController {
     private Handler handler;
     private MediaProjection projection;
     private VirtualDisplay display;
+    private DisplayManager displayManager;
+    private DisplayManager.DisplayListener displayListener;
     private ImageReader reader;
     private AudioCaptureController audio;
     private int audioGeneration;
@@ -59,21 +62,50 @@ final class ScreenController {
                     projection.registerCallback(new MediaProjection.Callback() {
                         @Override public void onStop() { if (!stopped) stoppedCallback.run(); }
                         @Override public void onCapturedContentResize(int width, int height) { if (!stopped) resize(width, height); }
+                        @Override public void onCapturedContentVisibilityChanged(boolean isVisible) {
+                            if (!stopped) Log.i("ObsScreen", "Captured content visibility changed: visible=" + isVisible);
+                        }
                     }, handler);
-                    WindowManager manager = context.getSystemService(WindowManager.class);
-                    int width, height;
-                    if (android.os.Build.VERSION.SDK_INT >= 30) {
-                        Rect bounds = manager.getMaximumWindowMetrics().getBounds(); width = bounds.width(); height = bounds.height();
-                    } else {
-                        DisplayMetrics metrics = new DisplayMetrics(); manager.getDefaultDisplay().getRealMetrics(metrics); width = metrics.widthPixels; height = metrics.heightPixels;
+                    // On Android 10-13 (API 29-33), MediaProjection.Callback.onCapturedContentResize does not exist;
+                    // listen to DisplayManager changes so rotating the phone resizes the persistent VirtualDisplay.
+                    if (android.os.Build.VERSION.SDK_INT < 34) {
+                        displayManager = context.getSystemService(DisplayManager.class);
+                        if (displayManager != null) {
+                            displayListener = new DisplayManager.DisplayListener() {
+                                @Override public void onDisplayAdded(int displayId) {}
+                                @Override public void onDisplayRemoved(int displayId) {}
+                                @Override public void onDisplayChanged(int displayId) {
+                                    if (stopped || displayId != Display.DEFAULT_DISPLAY) return;
+                                    int[] dims = queryScreenDimensions();
+                                    if (dims[0] > 0 && dims[1] > 0 &&
+                                        (dims[0] != lastRawWidth || dims[1] != lastRawHeight)) {
+                                        resize(dims[0], dims[1]);
+                                    }
+                                }
+                            };
+                            displayManager.registerDisplayListener(displayListener, handler);
+                        }
                     }
-                    resize(width, height);
+                    int[] dims = queryScreenDimensions();
+                    resize(dims[0], dims[1]);
                     if (captureAudio) updatePlaybackAudio(true);
                     Log.i("ObsScreen", "MediaProjection started with new user consent; playbackAudio=" + captureAudio);
                 } catch (Exception error) { Log.e("ObsScreen", "Projection start failed", error); stoppedCallback.run(); }
             });
         });
     }
+    private int[] queryScreenDimensions() {
+        WindowManager manager = context.getSystemService(WindowManager.class);
+        if (manager == null) return new int[]{1280, 720};
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            Rect bounds = manager.getMaximumWindowMetrics().getBounds();
+            return new int[]{bounds.width(), bounds.height()};
+        }
+        DisplayMetrics metrics = new DisplayMetrics();
+        manager.getDefaultDisplay().getRealMetrics(metrics);
+        return new int[]{metrics.widthPixels, metrics.heightPixels};
+    }
+
     private void resize(int width, int height) {
         if (stopped || projection == null || width <= 0 || height <= 0) return;
         lastRawWidth = width;
@@ -127,8 +159,9 @@ final class ScreenController {
         }
         final int maxAsync = Math.max(1, readerMaxImages - 3);
         try (GpuImageLease lease = GpuImageLease.tryAcquire(source, inFlightImages, maxAsync)) {
-            if (lease == null || lease.image == null || stopped) {
-                if (!stopped && lease == null && inFlightImages.get() > 0) {
+            if (lease == null || lease.image == null || stopped
+                    || (!lease.allowAsync() && inFlightImages.get() >= maxAsync)) {
+                if (!stopped && inFlightImages.get() > 0) {
                     long nowMs = android.os.SystemClock.uptimeMillis();
                     if (nowMs - lastBusyDropLogMs >= 5000) {
                         lastBusyDropLogMs = nowMs;
@@ -225,6 +258,11 @@ final class ScreenController {
             CountDownLatch closed = new CountDownLatch(1);
             handler.post(() -> {
                 try {
+                    if (displayManager != null && displayListener != null) {
+                        displayManager.unregisterDisplayListener(displayListener);
+                    }
+                    displayListener = null;
+                    displayManager = null;
                     stopPlaybackAudio();
                     if (display != null) display.release();
                     display = null;

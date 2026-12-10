@@ -7,6 +7,7 @@
 #include <GLES3/gl3.h>
 #include <graphics/graphics.h>
 #include <cstdint>
+#include <list>
 #include <unordered_map>
 
 enum class AndroidOesBlitMode {
@@ -17,9 +18,17 @@ enum class AndroidOesBlitMode {
 
 bool android_oes_ensure_ready();
 void android_oes_shutdown();
+uint64_t android_ahb_cache_key(AHardwareBuffer *ahb);
 
 struct AndroidAhbSink {
-    static constexpr size_t kMaxCachedImages = 4;
+    // Larger than Camera2's readerMaxImages (8) so rotating BufferQueue slots hit cache without thrashing.
+    static constexpr size_t kMaxCachedImages = 12;
+
+    struct CachedImage {
+        uint64_t key{0};
+        AHardwareBuffer *ahb{nullptr};
+        EGLImageKHR img{EGL_NO_IMAGE_KHR};
+    };
 
     gs_texture_t *obs_tex{nullptr};
     uint32_t tex_w{0};
@@ -31,7 +40,8 @@ struct AndroidAhbSink {
     bool logged_active{false};
     AndroidOesBlitMode last_filter_mode{AndroidOesBlitMode::OpaqueLinear};
     EGLDisplay cached_dpy{EGL_NO_DISPLAY};
-    std::unordered_map<AHardwareBuffer *, EGLImageKHR> img_cache;
+    std::list<CachedImage> img_lru;
+    std::unordered_map<uint64_t, std::list<CachedImage>::iterator> img_index;
 
     void clear_img_cache();
     void destroy_gl_resources();

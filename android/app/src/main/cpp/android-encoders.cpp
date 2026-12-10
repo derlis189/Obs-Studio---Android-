@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-encoders.h"
+#include "android-ffmpeg-output.h"
 #include "android-bitrate-policy.h"
 #include <obs.h>
 #include <obs-avc.h>
 #include <obs-hevc.h>
+#include <obs-av1.h>
 #include <graphics/graphics.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -312,7 +314,7 @@ struct QueuedPacket {
 struct Encoder {
     obs_encoder_t *obs{};
     AMediaCodec *codec{};
-    bool audio{}, hevc{}, started{}, planar{}, surface_mode{};
+    bool audio{}, hevc{}, av1{}, started{}, planar{}, surface_mode{};
     uint32_t width{}, height{}, stride{}, slice_height{}, rate{}, fps_num{30}, fps_den{1};
     int32_t bitrate_kbps{2500}, user_bitrate_kbps{2500}, keyint_sec{2}, bitrate_mode{2}, color_format{21};
     int32_t profile{0}, max_bframes{0}, aac_profile{2};
@@ -343,6 +345,8 @@ struct Encoder {
     video_colorspace colorspace{VIDEO_CS_709};
     video_range_type range{VIDEO_RANGE_PARTIAL};
     std::unordered_map<const gs_texture_t *, GLuint> tex_cache;
+    bool has_last_video_dts{false};
+    int64_t last_video_dts{0};
 
     GLuint resolve_gl_tex(gs_texture_t *tex) {
         if (!tex) return 0;
@@ -400,6 +404,8 @@ struct Encoder {
         if (counted_surface) { --active_surface_codecs; counted_surface = false; }
         if (counted_buffer) { --active_buffer_codecs; counted_buffer = false; }
         started = false;
+        has_last_video_dts = false;
+        last_video_dts = 0;
         output_queue.clear();
         extra.clear();
         extra_ready.store(false, std::memory_order_release);
@@ -451,7 +457,7 @@ struct Encoder {
     }
 
     const char *mime_type() const {
-        return audio ? "audio/mp4a-latm" : (hevc ? "video/hevc" : "video/avc");
+        return audio ? "audio/mp4a-latm" : (av1 ? "video/av01" : hevc ? "video/hevc" : "video/avc");
     }
 
     void apply_pending_bitrate() {
@@ -538,13 +544,14 @@ struct Encoder {
         AMediaFormat_setInt32(format, "color-transfer", 3);
         AMediaFormat_setInt32(format, "i-frame-interval", keyint_sec);
         AMediaFormat_setInt32(format, "bitrate-mode", bitrate_mode);
-        if (!hevc) {
+        if (!hevc && !av1) {
             const int32_t avc_prof = (profile == 2 || profile == 8 || profile == 1) ? profile : 1;
             AMediaFormat_setInt32(format, "profile", avc_prof);
-        } else if (profile == 1) {
+        } else if (hevc && profile == 1) {
             AMediaFormat_setInt32(format, "profile", 1);
         }
-        AMediaFormat_setInt32(format, "max-bframes", std::clamp(max_bframes, 0, 2));
+        // AMediaCodec does not expose separate DTS; force max-bframes=0 so PTS==DTS stays monotonic.
+        AMediaFormat_setInt32(format, "max-bframes", 0);
         if (low_latency) {
             AMediaFormat_setInt32(format, "latency", 1);
             AMediaFormat_setInt32(format, "priority", 0);
@@ -562,6 +569,7 @@ struct Encoder {
             AMediaFormat_setInt32(fallback, "frame-rate", int32_t(std::max(1u, fps_num / std::max(1u, fps_den))));
             AMediaFormat_setInt32(fallback, "color-format", kColorFormatSurface);
             AMediaFormat_setInt32(fallback, "i-frame-interval", keyint_sec);
+            AMediaFormat_setInt32(fallback, "max-bframes", 0);
             status = AMediaCodec_configure(codec, fallback, nullptr, nullptr, AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
             AMediaFormat_delete(fallback);
         }
@@ -683,11 +691,12 @@ struct Encoder {
             AMediaFormat_setInt32(format, "color-transfer", 3);
             AMediaFormat_setInt32(format, "i-frame-interval", keyint_sec);
             AMediaFormat_setInt32(format, "bitrate-mode", bitrate_mode);
-            if (!hevc) {
+            if (!hevc && !av1) {
                 const int32_t avc_prof = (profile == 2 || profile == 8 || profile == 1) ? profile : 1;
                 AMediaFormat_setInt32(format, "profile", avc_prof);
             }
-            AMediaFormat_setInt32(format, "max-bframes", std::clamp(max_bframes, 0, 2));
+            // AMediaCodec does not expose separate DTS; force max-bframes=0 so PTS==DTS stays monotonic.
+        AMediaFormat_setInt32(format, "max-bframes", 0);
             if (low_latency) {
                 AMediaFormat_setInt32(format, "latency", 1);
                 AMediaFormat_setInt32(format, "priority", 0);
@@ -754,9 +763,15 @@ struct Encoder {
         output_queue.pop_front();
         packet = std::move(qp.data);
         read_format();
+        if (av1 && !extra_ready.load(std::memory_order_acquire)) {
+            uint8_t *data = nullptr, *headers = nullptr; size_t size = 0, headerSize = 0;
+            obs_extract_av1_headers(packet.data(), packet.size(), &data, &size, &headers, &headerSize);
+            if (headerSize) { extra.assign(headers, headers + headerSize); extra_ready.store(true, std::memory_order_release); }
+            bfree(data); bfree(headers);
+        }
         if (!extra_ready.load(std::memory_order_acquire))
             return fail("Missing actual codec initialization data");
-        if (!audio && (packet.size() < 4 || packet[0] || packet[1] ||
+        if (!audio && !av1 && (packet.size() < 4 || packet[0] || packet[1] ||
             !(packet[2] == 1 || (packet[2] == 0 && packet[3] == 1))))
             return fail(hevc ? "Expected Annex B HEVC from MediaCodec" : "Expected Annex B H.264 from MediaCodec");
         pkt->data = packet.data();
@@ -765,12 +780,25 @@ struct Encoder {
         pkt->pts = audio
             ? std::llround(double(qp.pts_us) * rate / 1000000.0)
             : std::llround(double(qp.pts_us - (surface_mode ? 1000000LL : 0LL)) * double(fps_num) / (1000000.0 * std::max<uint32_t>(1, fps_den)));
-        pkt->dts = pkt->pts;
-        pkt->keyframe = qp.keyframe || (!audio && (hevc ? obs_hevc_keyframe(packet.data(), packet.size())
+        if (!audio) {
+            int64_t dts = pkt->pts;
+            if (has_last_video_dts && dts <= last_video_dts) {
+                dts = last_video_dts + 1;
+            }
+            pkt->dts = dts;
+            if (pkt->pts < pkt->dts) {
+                pkt->pts = pkt->dts;
+            }
+            last_video_dts = pkt->dts;
+            has_last_video_dts = true;
+        } else {
+            pkt->dts = pkt->pts;
+        }
+        pkt->keyframe = qp.keyframe || (!audio && (av1 ? obs_av1_keyframe(packet.data(), packet.size()) : hevc ? obs_hevc_keyframe(packet.data(), packet.size())
                                                         : obs_avc_keyframe(packet.data(), packet.size())));
         if (!audio) {
             pkt->priority = pkt->drop_priority =
-                hevc ? obs_parse_hevc_packet_priority(pkt) : obs_parse_avc_packet_priority(pkt);
+                av1 ? 3 : hevc ? obs_parse_hevc_packet_priority(pkt) : obs_parse_avc_packet_priority(pkt);
         }
         *received = true;
         return true;
@@ -796,7 +824,8 @@ struct Encoder {
         int64_t prof = obs_data_get_int(settings, "profile");
         if (prof >= 0) profile = int32_t(prof);
         int64_t bf = obs_data_get_int(settings, "max_bframes");
-        if (bf >= 0) max_bframes = std::clamp(int32_t(bf), 0, 2);
+        (void)bf;
+        max_bframes = 0;
         low_latency = obs_data_get_bool(settings, "low_latency");
         allow_thermal_bitrate.store(obs_data_get_bool(settings, "android_thermal_bitrate"), std::memory_order_release);
         int64_t aprof = obs_data_get_int(settings, "aac_profile");
@@ -811,6 +840,7 @@ const char *name(void *td) {
     if (kind == 1) return "Android MediaCodec AAC";
     if (kind == 2) return "Android MediaCodec HEVC / H.265 (GPU)";
     if (kind == 3) return "Android CPU H.264 (Software)";
+    if (kind == 4) return "Android MediaCodec AV1 (GPU, requiere hardware compatible)";
     return "Android MediaCodec H.264 (GPU)";
 }
 
@@ -819,6 +849,7 @@ void *create(obs_data_t *settings, obs_encoder_t *obs) {
     encoder->obs = obs;
     encoder->audio = obs_encoder_get_type(obs) == OBS_ENCODER_AUDIO;
     const char *id = obs_encoder_get_id(obs);
+    encoder->av1 = (!encoder->audio && id && std::strcmp(id, "android_mediacodec_av1") == 0);
     encoder->hevc = (!encoder->audio && id && std::strcmp(id, "android_mediacodec_hevc") == 0);
     const bool is_cpu_sw = (!encoder->audio && id && std::strcmp(id, "android_cpu_h264") == 0);
     encoder->bitrate_kbps = encoder->audio ? 160 : 2500;
@@ -1052,8 +1083,8 @@ obs_properties_t *video_properties(void *) {
     obs_property_list_add_int(prof, "High (Recomendado · mejor calidad)", 8);
     obs_property_list_add_int(prof, "Main (Estándar streaming)", 2);
     obs_property_list_add_int(prof, "Baseline (Máxima compatibilidad / baja latencia)", 1);
-    obs_property_t *bf = obs_properties_add_int(props, "max_bframes", "Máximo de B-frames (0 = baja latencia)", 0, 2, 1);
-    (void)bf;
+    obs_property_t *bf = obs_properties_add_int(props, "max_bframes", "Máximo de B-frames (0 = requerido por MediaCodec DTS)", 0, 0, 1);
+    obs_property_set_enabled(bf, false);
     obs_properties_add_bool(props, "low_latency", "Modo baja latencia en tiempo real (MediaCodec)");
     obs_properties_add_bool(props, "android_thermal_bitrate", "Permitir reducir el bitrate por temperatura");
     return props;
@@ -1072,6 +1103,7 @@ obs_properties_t *audio_properties(void *) {
 } // namespace
 
 void android_encoders_register() {
+    android_ffmpeg_outputs_register();
     obs_encoder_info video{};
     video.id = "android_mediacodec_h264";
     video.type = OBS_ENCODER_VIDEO;
@@ -1094,6 +1126,11 @@ void android_encoders_register() {
     hevc_video.codec = "hevc";
     hevc_video.type_data = reinterpret_cast<void *>(2);
     obs_register_encoder(&hevc_video);
+
+    obs_encoder_info av1_video = video;
+    av1_video.id = "android_mediacodec_av1"; av1_video.codec = "av1";
+    av1_video.type_data = reinterpret_cast<void *>(4);
+    obs_register_encoder(&av1_video);
 
     obs_encoder_info cpu_video = video;
     cpu_video.id = "android_cpu_h264";

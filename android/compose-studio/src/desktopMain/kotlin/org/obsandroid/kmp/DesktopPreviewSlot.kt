@@ -13,7 +13,7 @@ import androidx.compose.ui.graphics.Color
 actual fun ObsVideoPreview(
     modifier: Modifier,
     onSurfaceReady: (Any, Int, Int) -> Unit,
-    onSurfaceDestroyed: () -> Unit,
+    onSurfaceDestroyed: (() -> Unit) -> Unit,
 ) {
     Box(modifier = modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         Text("OBS Desktop Preview", color = ObsColors.TextSecondary)

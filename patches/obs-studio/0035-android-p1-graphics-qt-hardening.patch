@@ -1,0 +1,514 @@
+diff --git a/frontend/dialogs/OBSRemux.cpp b/frontend/dialogs/OBSRemux.cpp
+index 46930f6..683686e 100644
+--- a/frontend/dialogs/OBSRemux.cpp
++++ b/frontend/dialogs/OBSRemux.cpp
+@@ -28,6 +28,9 @@
+ #include <QDropEvent>
+ #include <QMimeData>
+ #include <QPushButton>
++#ifdef __ANDROID__
++#include <dlfcn.h>
++#endif
+ 
+ #include "moc_OBSRemux.cpp"
+ 
+@@ -300,6 +303,17 @@ void OBSRemux::remuxFinished(bool success)
+ 
+ 		OBSBasic *main = OBSBasic::Get();
+ 		main->ShowStatusBarMessage(QTStr("Basic.StatusBar.AutoRemuxedTo").arg(autoRemuxFile));
++#ifdef __ANDROID__
++		if (success) {
++			void *h = dlopen("libobs-android-jni.so", RTLD_NOW | RTLD_NOLOAD);
++			if (h) {
++				using RecDoneFn = void (*)(const char *);
++				auto fn = reinterpret_cast<RecDoneFn>(dlsym(h, "obs_android_on_recording_finished"));
++				if (fn)
++					fn(QT_TO_UTF8(autoRemuxFile));
++			}
++		}
++#endif
+ 	}
+ 
+ 	remuxNextEntry();
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+index 918c0d8..e53b94e 100644
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -1350,21 +1350,45 @@ bool PrepareUiSwitchBridge()
+ {
+     auto *app = QCoreApplication::instance();
+     if (!app) return false;
+-    bool ready = false;
+-    auto prepare = [&ready]() {
++    auto runPrepare = []() -> bool {
+         auto *main = OBSBasic::Get();
+         if (!main || androidFrontendClosing.load() || androidFrontendWorkers.load() != 0 ||
+             QApplication::activeModalWidget() || obs_video_active() ||
+             obs_frontend_streaming_active() || obs_frontend_recording_active() ||
+-            obs_frontend_replay_buffer_active()) return;
++            obs_frontend_replay_buffer_active()) return false;
+         SaveAllObsStateOnGuiThread();
+         androidFrontendClosing.store(true);
+         main->setEnabled(false);
+-        ready = true;
++        return true;
++    };
++    if (QThread::currentThread() == app->thread()) return runPrepare();
++
++    struct SwitchWait {
++        std::mutex mutex;
++        std::condition_variable cv;
++        bool done = false;
++        bool ready = false;
+     };
+-    if (QThread::currentThread() == app->thread()) prepare();
+-    else QMetaObject::invokeMethod(app, prepare, Qt::BlockingQueuedConnection);
+-    return ready;
++    auto wait = std::make_shared<SwitchWait>();
++    const bool queued = QMetaObject::invokeMethod(
++        app,
++        [wait, runPrepare]() {
++            const bool res = runPrepare();
++            {
++                std::lock_guard<std::mutex> lock(wait->mutex);
++                wait->ready = res;
++                wait->done = true;
++            }
++            wait->cv.notify_one();
++        },
++        Qt::QueuedConnection);
++    if (!queued) return false;
++    std::unique_lock<std::mutex> lock(wait->mutex);
++    if (!wait->cv.wait_for(lock, std::chrono::milliseconds(1500), [&]() { return wait->done; })) {
++        blog(LOG_WARNING, "PrepareUiSwitchBridge timed out waiting for Qt GUI thread");
++        return false;
++    }
++    return wait->ready;
+ }
+ 
+ std::string BuildStateJsonOnGuiThread()
+diff --git a/frontend/utility/platform-android.cpp b/frontend/utility/platform-android.cpp
+index 48b9a29..ea13304 100644
+--- a/frontend/utility/platform-android.cpp
++++ b/frontend/utility/platform-android.cpp
+@@ -33,6 +33,10 @@
+ #include <QTextEdit>
+ #include <QThread>
+ #include <QTimer>
++#include <chrono>
++#include <condition_variable>
++#include <memory>
++#include <mutex>
+ #include <QWidget>
+ 
+ #include <algorithm>
+@@ -497,15 +501,36 @@ static bool HandleAndroidBackFromJNI()
+ 	QCoreApplication *app = QCoreApplication::instance();
+ 	if (!app)
+ 		return false;
+-	bool handled = false;
+-	if (QThread::currentThread() == app->thread()) {
+-		handled = AndroidTouchHelper::HandleAndroidBack();
+-	} else {
+-		QMetaObject::invokeMethod(
+-			app, [&handled]() { handled = AndroidTouchHelper::HandleAndroidBack(); },
+-			Qt::BlockingQueuedConnection);
++	if (QThread::currentThread() == app->thread())
++		return AndroidTouchHelper::HandleAndroidBack();
++
++	struct BackWait {
++		std::mutex mutex;
++		std::condition_variable cv;
++		bool done = false;
++		bool handled = false;
++	};
++	auto wait = std::make_shared<BackWait>();
++	const bool queued = QMetaObject::invokeMethod(
++		app,
++		[wait]() {
++			const bool res = AndroidTouchHelper::HandleAndroidBack();
++			{
++				std::lock_guard<std::mutex> lock(wait->mutex);
++				wait->handled = res;
++				wait->done = true;
++			}
++			wait->cv.notify_one();
++		},
++		Qt::QueuedConnection);
++	if (!queued)
++		return false;
++	std::unique_lock<std::mutex> lock(wait->mutex);
++	if (!wait->cv.wait_for(lock, std::chrono::milliseconds(750), [&]() { return wait->done; })) {
++		blog(LOG_WARNING, "HandleAndroidBackFromJNI timed out waiting for Qt GUI thread");
++		return false;
+ 	}
+-	return handled;
++	return wait->handled;
+ }
+ 
+ void InstallAndroidTouchHelper(QCoreApplication *app)
+diff --git a/frontend/widgets/OBSBasic_Recording.cpp b/frontend/widgets/OBSBasic_Recording.cpp
+index 73d5ef7..de75ccd 100644
+--- a/frontend/widgets/OBSBasic_Recording.cpp
++++ b/frontend/widgets/OBSBasic_Recording.cpp
+@@ -249,7 +249,13 @@ void OBSBasic::RecordingStop(int code, QString last_error)
+ #ifdef __ANDROID__
+ 	if (code == OBS_OUTPUT_SUCCESS && outputHandler && !outputHandler->lastRecordingPath.empty()) {
+ 		bool autoRemux = config_get_bool(Config(), "Video", "AutoRemux");
+-		if (!autoRemux) {
++		QFileInfo recFi(QT_UTF8(outputHandler->lastRecordingPath.c_str()));
++		QString recSuffix = recFi.suffix();
++		// AutoRemux only generates a separate output file for non-MP4/non-AVI containers;
++		// OBSRemux::remuxFinished notifies Android for remuxed outputs, while direct MP4 exports now.
++		bool willAutoRemuxToNewFile = autoRemux && recSuffix.compare("mp4", Qt::CaseInsensitive) != 0 &&
++					      recSuffix.compare("avi", Qt::CaseInsensitive) != 0;
++		if (!willAutoRemuxToNewFile) {
+ 			void *h = dlopen("libobs-android-jni.so", RTLD_NOW | RTLD_NOLOAD);
+ 			if (h) {
+ 				using RecDoneFn = void (*)(const char *);
+diff --git a/libobs-opengl/gl-android-egl.c b/libobs-opengl/gl-android-egl.c
+index 3be9655..cfff663 100644
+--- a/libobs-opengl/gl-android-egl.c
++++ b/libobs-opengl/gl-android-egl.c
+@@ -74,6 +74,9 @@ struct gl_windowinfo {
+ 	uint32_t win_cx;
+ 	uint32_t win_cy;
+ 	bool swap_interval_set;
++	bool is_srgb;
++	bool surface_invalid;
++	int rebuild_retries;
+ 	uint8_t *readback_buf;
+ 	size_t readback_cap;
+ 	struct ahb_slot ahb[3];
+@@ -320,37 +323,40 @@ static EGLSurface create_pbuffer_swap(struct gl_platform *platform, uint32_t cx,
+ 	const EGLint attrs[] = {EGL_WIDTH, w, EGL_HEIGHT, h, EGL_NONE};
+ 	return eglCreatePbufferSurface(platform->display, platform->config, attrs);
+ }
+-bool gl_platform_init_swapchain(struct gs_swap_chain *swap)
++static bool create_window_surface(struct gl_platform *platform, struct gs_swap_chain *swap)
+ {
+-	struct gl_platform *platform = swap->device->plat;
+-	if (!swap->wi->window) {
+-		uint32_t cx = swap->info.cx > 0 ? swap->info.cx : 16;
+-		uint32_t cy = swap->info.cy > 0 ? swap->info.cy : 16;
+-		swap->wi->surface = create_pbuffer_swap(platform, cx, cy);
+-		if (swap->wi->surface == EGL_NO_SURFACE) {
+-			blog(LOG_ERROR, "Android pbuffer swapchain failed: 0x%x", eglGetError());
+-			return false;
+-		}
+-		swap->wi->pbuf_cx = cx;
+-		swap->wi->pbuf_cy = cy;
+-		return true;
+-	}
++	if (!swap || !swap->wi || !swap->wi->window)
++		return false;
+ 	EGLint visual;
+ 	if (!eglGetConfigAttrib(platform->display, platform->config, EGL_NATIVE_VISUAL_ID, &visual))
+ 		return false;
+ 	if (ANativeWindow_setBuffersGeometry(swap->wi->window, 0, 0, visual) != 0)
+ 		return false;
+ 	const char *extensions = eglQueryString(platform->display, EGL_EXTENSIONS);
+-	if (!extensions || !strstr(extensions, "EGL_KHR_gl_colorspace")) {
+-		blog(LOG_ERROR, "Android EGL window requires sRGB colorspace support");
+-		return false;
++	EGLSurface surf = EGL_NO_SURFACE;
++	bool is_srgb = false;
++	if (extensions && strstr(extensions, "EGL_KHR_gl_colorspace")) {
++		const EGLint attributes[] = {EGL_GL_COLORSPACE_KHR, EGL_GL_COLORSPACE_SRGB_KHR, EGL_NONE};
++		surf = eglCreateWindowSurface(platform->display, platform->config, swap->wi->window, attributes);
++		if (surf != EGL_NO_SURFACE) {
++			is_srgb = true;
++		} else {
++			blog(LOG_WARNING,
++			     "Android sRGB window surface failed (0x%x); falling back to linear EGLSurface",
++			     eglGetError());
++		}
+ 	}
+-	const EGLint attributes[] = {EGL_GL_COLORSPACE_KHR, EGL_GL_COLORSPACE_SRGB_KHR, EGL_NONE};
+-	swap->wi->surface = eglCreateWindowSurface(platform->display, platform->config, swap->wi->window, attributes);
+-	if (swap->wi->surface == EGL_NO_SURFACE) {
+-		blog(LOG_ERROR, "Android window surface failed: 0x%x", eglGetError());
+-		return false;
++	if (surf == EGL_NO_SURFACE) {
++		surf = eglCreateWindowSurface(platform->display, platform->config, swap->wi->window, NULL);
++		if (surf == EGL_NO_SURFACE) {
++			blog(LOG_ERROR, "Android window surface failed: 0x%x", eglGetError());
++			return false;
++		}
+ 	}
++	swap->wi->surface = surf;
++	swap->wi->is_srgb = is_srgb;
++	swap->wi->surface_invalid = false;
++	swap->wi->rebuild_retries = 0;
+ 	swap->wi->swap_interval_set = false;
+ 	EGLint w = 0, h = 0;
+ 	eglQuerySurface(platform->display, swap->wi->surface, EGL_WIDTH, &w);
+@@ -359,6 +365,43 @@ bool gl_platform_init_swapchain(struct gs_swap_chain *swap)
+ 	swap->wi->win_cy = h > 0 ? (uint32_t)h : swap->info.cy;
+ 	return true;
+ }
++
++static void invalidate_swap_surface(gs_device_t *device, struct gs_swap_chain *swap)
++{
++	if (!device || !device->plat || !swap || !swap->wi)
++		return;
++	struct gl_platform *platform = device->plat;
++	EGLSurface def_surf = platform->surfaceless_supported ? EGL_NO_SURFACE : platform->pbuffer;
++	make_current(platform, def_surf);
++	if (swap->wi->surface != EGL_NO_SURFACE) {
++		eglDestroySurface(platform->display, swap->wi->surface);
++		swap->wi->surface = EGL_NO_SURFACE;
++	}
++	swap->wi->swap_interval_set = false;
++	swap->wi->surface_invalid = true;
++	if (device->cur_swap == swap) {
++		device->cur_swap = NULL;
++		device->cur_fbo = NULL;
++	}
++}
++
++bool gl_platform_init_swapchain(struct gs_swap_chain *swap)
++{
++	struct gl_platform *platform = swap->device->plat;
++	if (!swap->wi->window) {
++		uint32_t cx = swap->info.cx > 0 ? swap->info.cx : 16;
++		uint32_t cy = swap->info.cy > 0 ? swap->info.cy : 16;
++		swap->wi->surface = create_pbuffer_swap(platform, cx, cy);
++		if (swap->wi->surface == EGL_NO_SURFACE) {
++			blog(LOG_ERROR, "Android pbuffer swapchain failed: 0x%x", eglGetError());
++			return false;
++		}
++		swap->wi->pbuf_cx = cx;
++		swap->wi->pbuf_cy = cy;
++		return true;
++	}
++	return create_window_surface(platform, swap);
++}
+ void gl_platform_cleanup_swapchain(struct gs_swap_chain *swap)
+ {
+ 	if (!swap->wi)
+@@ -368,10 +411,17 @@ void gl_platform_cleanup_swapchain(struct gs_swap_chain *swap)
+ 		ahb_slot_destroy(platform, &swap->wi->ahb[i]);
+ 	}
+ 	if (swap->wi->surface != EGL_NO_SURFACE) {
++		if (eglGetCurrentSurface(EGL_DRAW) == swap->wi->surface ||
++		    eglGetCurrentSurface(EGL_READ) == swap->wi->surface) {
++			EGLSurface def_surf = platform->surfaceless_supported ? EGL_NO_SURFACE : platform->pbuffer;
++			make_current(platform, def_surf);
++		}
+ 		eglDestroySurface(platform->display, swap->wi->surface);
+ 		swap->wi->surface = EGL_NO_SURFACE;
+ 	}
+ 	swap->wi->swap_interval_set = false;
++	swap->wi->surface_invalid = false;
++	swap->wi->rebuild_retries = 0;
+ 	swap->wi->win_cx = 0;
+ 	swap->wi->win_cy = 0;
+ }
+@@ -392,11 +442,24 @@ void device_leave_context(gs_device_t *device)
+ }
+ void device_load_swapchain(gs_device_t *device, gs_swapchain_t *swap)
+ {
+-	if (device->cur_swap == swap)
++	if (device->cur_swap == swap && (!swap || !swap->wi->surface_invalid))
+ 		return;
+ 	EGLSurface def_surf = device->plat->surfaceless_supported ? EGL_NO_SURFACE : device->plat->pbuffer;
+-	if (!make_current(device->plat, swap ? swap->wi->surface : def_surf))
++	if (swap && swap->wi->window && (swap->wi->surface == EGL_NO_SURFACE || swap->wi->surface_invalid)) {
++		if (swap->wi->rebuild_retries >= 3 || !create_window_surface(device->plat, swap)) {
++			swap->wi->rebuild_retries++;
++			make_current(device->plat, def_surf);
++			device->cur_swap = NULL;
++			device->cur_fbo = NULL;
++			return;
++		}
++	}
++	if (!make_current(device->plat, swap ? swap->wi->surface : def_surf)) {
++		if (swap && swap->wi->window) {
++			invalidate_swap_surface(device, swap);
++		}
+ 		return;
++	}
+ 	if (swap && swap->wi->window && !swap->wi->swap_interval_set) {
+ 		eglSwapInterval(device->plat->display, 0);
+ 		swap->wi->swap_interval_set = true;
+@@ -444,6 +507,17 @@ void gl_update(gs_device_t *device)
+ 		}
+ 		return;
+ 	}
++	if (wi->surface == EGL_NO_SURFACE || wi->surface_invalid) {
++		if (wi->rebuild_retries < 3 && create_window_surface(device->plat, device->cur_swap)) {
++			if (!make_current(device->plat, wi->surface)) {
++				invalidate_swap_surface(device, device->cur_swap);
++				return;
++			}
++		} else {
++			wi->rebuild_retries++;
++			return;
++		}
++	}
+ 	EGLint w = 0, h = 0;
+ 	eglQuerySurface(device->plat->display, wi->surface, EGL_WIDTH, &w);
+ 	eglQuerySurface(device->plat->display, wi->surface, EGL_HEIGHT, &h);
+@@ -560,8 +634,15 @@ void device_present(gs_device_t *device)
+ 		}
+ 		return;
+ 	}
+-	if (!eglSwapBuffers(device->plat->display, device->cur_swap->wi->surface))
+-		blog(LOG_ERROR, "Android eglSwapBuffers failed: 0x%x", eglGetError());
++	if (device->cur_swap->wi->surface == EGL_NO_SURFACE || device->cur_swap->wi->surface_invalid)
++		return;
++	if (!eglSwapBuffers(device->plat->display, device->cur_swap->wi->surface)) {
++		EGLint err = eglGetError();
++		blog(LOG_ERROR, "Android eglSwapBuffers failed: 0x%x", err);
++		if (err == EGL_BAD_SURFACE || err == EGL_BAD_NATIVE_WINDOW || err == EGL_CONTEXT_LOST) {
++			invalidate_swap_surface(device, device->cur_swap);
++		}
++	}
+ }
+ void *device_get_device_obj(gs_device_t *device)
+ {
+diff --git a/libobs-opengl/gl-android-loader.c b/libobs-opengl/gl-android-loader.c
+index dab00b4..27f4c4e 100644
+--- a/libobs-opengl/gl-android-loader.c
++++ b/libobs-opengl/gl-android-loader.c
+@@ -239,10 +239,13 @@ bool gl_android_has_extension(const char *extension)
+     }
+     return false;
+ }
++typedef void (*PFN_glClearDepthf_obs)(float);
++static PFN_glClearDepthf_obs fn_clear_depthf = NULL;
++
+ static void clear_depth(double depth)
+ {
+-    typedef void (*clear_depth_f)(float);
+-    ((clear_depth_f)load_proc("glClearDepthf"))((float)depth);
++    if (fn_clear_depthf)
++        fn_clear_depthf((float)depth);
+ }
+ bool gl_android_load(void)
+ {
+@@ -344,8 +347,9 @@ bool gl_android_load(void)
+     LOAD_GL(glUseProgram);
+     LOAD_GL(glVertexAttribPointer);
+     LOAD_GL(glViewport);
++    fn_clear_depthf = (PFN_glClearDepthf_obs)load_proc("glClearDepthf");
++    if (!fn_clear_depthf) return false;
+     glad_glClearDepth = clear_depth;
+-    if (!load_proc("glClearDepthf")) return false;
+     GLAD_GL_EXT_texture_sRGB_decode = gl_android_has_extension("GL_EXT_texture_sRGB_decode");
+     GLAD_GL_EXT_texture_filter_anisotropic = gl_android_has_extension("GL_EXT_texture_filter_anisotropic");
+     glad_glPushDebugGroupKHR = (__typeof__(glad_glPushDebugGroupKHR))load_proc("glPushDebugGroup");
+diff --git a/libobs-opengl/gl-shaderparser.c b/libobs-opengl/gl-shaderparser.c
+index 764fa34..8b0354c 100644
+--- a/libobs-opengl/gl-shaderparser.c
++++ b/libobs-opengl/gl-shaderparser.c
+@@ -83,7 +83,11 @@ static bool gl_write_type_n(struct gl_shader_parser *glsp, const char *type, siz
+ 	else if (cmp_type(type, len, "texture_cube", 12) == 0)
+ 		dstr_cat(&glsp->gl_string, "samplerCube");
+ 	else if (cmp_type(type, len, "texture_rect", 12) == 0)
++#ifdef __ANDROID__
++		dstr_cat(&glsp->gl_string, "sampler2D");
++#else
+ 		dstr_cat(&glsp->gl_string, "sampler2DRect");
++#endif
+ 	else
+ 		return false;
+ 
+@@ -233,10 +237,14 @@ static void gl_write_struct(struct gl_shader_parser *glsp, struct shader_struct
+ 
+ static void gl_write_interface_block(struct gl_shader_parser *glsp)
+ {
++#ifndef __ANDROID__
+ 	if (glsp->type == GS_SHADER_VERTEX) {
+ 		dstr_cat(&glsp->gl_string, "out gl_PerVertex {\n"
+ 					   "\tvec4 gl_Position;\n};\n\n");
+ 	}
++#else
++	UNUSED_PARAMETER(glsp);
++#endif
+ }
+ 
+ static inline void gl_write_structs(struct gl_shader_parser *glsp)
+@@ -784,7 +792,7 @@ static bool gl_shader_buildstring(struct gl_shader_parser *glsp)
+ 	}
+ 
+ #ifdef __ANDROID__
+-    dstr_copy(&glsp->gl_string, "#version 320 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler3D;\n\n");
++    dstr_copy(&glsp->gl_string, "#version 320 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\nprecision highp sampler3D;\nprecision highp samplerCube;\n\n");
+ #else
+ 	dstr_copy(&glsp->gl_string, "#version 330\n\n");
+ #endif
+diff --git a/libobs-opengl/gl-subsystem.c b/libobs-opengl/gl-subsystem.c
+index 24f84fb..d8e97c5 100644
+--- a/libobs-opengl/gl-subsystem.c
++++ b/libobs-opengl/gl-subsystem.c
+@@ -1237,7 +1237,7 @@ void device_clear(gs_device_t *device, uint32_t clear_flags, const struct vec4 *
+ 	/* Tile-based GPU loadOp=DONT_CARE equivalent: when clearing an entire FBO
+ 	 * without scissor clipping, invalidate the cleared attachments first so
+ 	 * Adreno/Mali skips loading old tile contents from main RAM. */
+-	if (device->cur_fbo && clear_flags && !glIsEnabled(GL_SCISSOR_TEST)) {
++	if (device->cur_fbo && clear_flags && !device->scissor_enabled) {
+ 		GLenum inv_atts[3];
+ 		GLsizei inv_cnt = 0;
+ 		if (clear_flags & GS_CLEAR_COLOR)
+@@ -1475,14 +1475,14 @@ void device_get_viewport(const gs_device_t *device, struct gs_rect *rect)
+ 
+ void device_set_scissor_rect(gs_device_t *device, const struct gs_rect *rect)
+ {
+-	UNUSED_PARAMETER(device);
+-
+ 	if (rect != NULL) {
+ 		glScissor(rect->x, rect->y, rect->cx, rect->cy);
+-		if (gl_success("glScissor") && gl_enable(GL_SCISSOR_TEST))
++		if (gl_success("glScissor") && gl_enable(GL_SCISSOR_TEST)) {
++			device->scissor_enabled = true;
+ 			return;
+-
++		}
+ 	} else if (gl_disable(GL_SCISSOR_TEST)) {
++		device->scissor_enabled = false;
+ 		return;
+ 	}
+ 
+diff --git a/libobs-opengl/gl-subsystem.h b/libobs-opengl/gl-subsystem.h
+index 6756919..e9a6ec6 100644
+--- a/libobs-opengl/gl-subsystem.h
++++ b/libobs-opengl/gl-subsystem.h
+@@ -669,6 +669,7 @@ struct gs_device {
+ 	DARRAY(struct matrix4) proj_stack;
+ 
+ 	struct fbo_info *cur_fbo;
++	bool scissor_enabled;
+ };
+ 
+ typedef void *gs_sync;
+diff --git a/libobs/util/pipe-posix.c b/libobs/util/pipe-posix.c
+index 41160ce..9235b8f 100644
+--- a/libobs/util/pipe-posix.c
++++ b/libobs/util/pipe-posix.c
+@@ -131,7 +131,11 @@ os_process_pipe_t *os_process_pipe_create(const char *cmd_line, const char *type
+ 		return NULL;
+ 
+ 	char *argv[4] = {"sh", "-c", (char *)cmd_line, NULL};
++#ifdef __ANDROID__
++	return os_process_pipe_create_internal("/system/bin/sh", argv, type);
++#else
+ 	return os_process_pipe_create_internal("/bin/sh", argv, type);
++#endif
+ }
+ 
+ os_process_pipe_t *os_process_pipe_create2(const os_process_args_t *args, const char *type)
+diff --git a/libobs/util/threading-posix.c b/libobs/util/threading-posix.c
+index ebb0efe..6ed4701 100644
+--- a/libobs/util/threading-posix.c
++++ b/libobs/util/threading-posix.c
+@@ -261,7 +261,7 @@ void os_set_thread_name(const char *name)
+ 	pthread_setname_np(name);
+ #elif defined(__FreeBSD__)
+ 	pthread_set_name_np(pthread_self(), name);
+-#elif defined(__GLIBC__) && !defined(__MINGW32__)
++#elif (defined(__GLIBC__) || defined(__ANDROID__)) && !defined(__MINGW32__)
+ 	if (strlen(name) <= 15) {
+ 		pthread_setname_np(pthread_self(), name);
+ 	} else {

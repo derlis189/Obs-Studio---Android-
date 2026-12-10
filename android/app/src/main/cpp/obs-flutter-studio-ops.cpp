@@ -1212,7 +1212,8 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         ok = obs_flutter_switch_collection(nm, err);
     } else if (act == "create_collection") {
         std::string nm = req.value("name", "");
-        ok = obs_flutter_create_collection(nm, err);
+        const std::string templateId = req.value("template", "");
+        ok = obs_flutter_create_collection(nm, err, templateId);
     } else if (act == "rename_collection") {
         std::string oldName = req.value("oldName", "");
         std::string newName = req.value("name", "");

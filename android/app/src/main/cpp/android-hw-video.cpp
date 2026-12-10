@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "android-ahb-sink.h"
 #include "android-gpu-sync.h"
 #include "android-hw-video.h"
 #include <obs.h>
@@ -27,6 +28,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <list>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -176,7 +178,14 @@ struct HwVideoSource {
     bool fbo_ready{false};
     EGLDisplay cached_dpy{EGL_NO_DISPLAY};
     uint64_t cached_gen{0};
-    std::unordered_map<AHardwareBuffer *, EGLImageKHR> img_cache;
+    struct HwCachedImage {
+        uint64_t key{0};
+        AHardwareBuffer *ahb{nullptr};
+        EGLImageKHR img{EGL_NO_IMAGE_KHR};
+    };
+    static constexpr size_t kHwMaxCachedImages = 12;
+    std::list<HwCachedImage> img_lru;
+    std::unordered_map<uint64_t, std::list<HwCachedImage>::iterator> img_index;
 
     void set_pending_ahb(AHardwareBuffer *hb, AImage *image, int w, int h, int rot_q, uint64_t gen) {
         AHardwareBuffer *old = nullptr;
@@ -213,20 +222,21 @@ struct HwVideoSource {
     }
 
     void clear_img_cache() {
-        if (img_cache.empty()) {
+        if (img_lru.empty()) {
             cached_dpy = EGL_NO_DISPLAY;
             return;
         }
         if (oes_tex) {
             glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
         }
-        for (auto &kv : img_cache) {
-            if (kv.second != EGL_NO_IMAGE_KHR && cached_dpy != EGL_NO_DISPLAY && g_hw_oes.destroy_img) {
-                g_hw_oes.destroy_img(cached_dpy, kv.second);
+        for (auto &entry : img_lru) {
+            if (entry.img != EGL_NO_IMAGE_KHR && cached_dpy != EGL_NO_DISPLAY && g_hw_oes.destroy_img) {
+                g_hw_oes.destroy_img(cached_dpy, entry.img);
             }
-            if (kv.first) AHardwareBuffer_release(kv.first);
+            if (entry.ahb) AHardwareBuffer_release(entry.ahb);
         }
-        img_cache.clear();
+        img_index.clear();
+        img_lru.clear();
         cached_dpy = EGL_NO_DISPLAY;
     }
 
@@ -605,23 +615,35 @@ void hw_video_render(void *data, gs_effect_t *effect)
     if (ahb && w > 0 && h > 0 && ensure_hw_oes_ready()) {
         EGLDisplay dpy = eglGetCurrentDisplay();
         if (dpy != EGL_NO_DISPLAY) {
-            if (self->cached_dpy != dpy || self->cached_gen != gen || self->img_cache.size() >= 12) {
+            if (self->cached_dpy != dpy || self->cached_gen != gen) {
                 self->clear_img_cache();
                 self->cached_dpy = dpy;
                 self->cached_gen = gen;
             }
             EGLImageKHR img = EGL_NO_IMAGE_KHR;
-            auto it = self->img_cache.find(ahb);
-            if (it != self->img_cache.end()) {
-                img = it->second;
+            const uint64_t key = android_ahb_cache_key(ahb);
+            auto it = self->img_index.find(key);
+            if (it != self->img_index.end()) {
+                self->img_lru.splice(self->img_lru.begin(), self->img_lru, it->second);
+                img = it->second->img;
             } else {
+                if (self->img_lru.size() >= HwVideoSource::kHwMaxCachedImages) {
+                    auto victim = self->img_lru.back();
+                    self->img_index.erase(victim.key);
+                    self->img_lru.pop_back();
+                    if (victim.img != EGL_NO_IMAGE_KHR && self->cached_dpy != EGL_NO_DISPLAY && g_hw_oes.destroy_img) {
+                        g_hw_oes.destroy_img(self->cached_dpy, victim.img);
+                    }
+                    if (victim.ahb) AHardwareBuffer_release(victim.ahb);
+                }
                 EGLClientBuffer cbuf = g_hw_oes.get_cbuf(ahb);
                 const EGLint attrs[] = {EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE};
                 img = cbuf ? g_hw_oes.create_img(dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, cbuf, attrs)
                            : EGL_NO_IMAGE_KHR;
                 if (img != EGL_NO_IMAGE_KHR) {
                     AHardwareBuffer_acquire(ahb);
-                    self->img_cache.emplace(ahb, img);
+                    self->img_lru.push_front(HwVideoSource::HwCachedImage{key, ahb, img});
+                    self->img_index[key] = self->img_lru.begin();
                 }
             }
             if (img != EGL_NO_IMAGE_KHR) {

@@ -71,7 +71,7 @@ import kotlin.math.roundToInt
 expect fun ObsVideoPreview(
     modifier: Modifier,
     onSurfaceReady: (Any, Int, Int) -> Unit,
-    onSurfaceDestroyed: () -> Unit,
+    onSurfaceDestroyed: (() -> Unit) -> Unit,
 )
 
 private enum class StudioTab(val label: String, val icon: ImageVector) {
@@ -90,7 +90,9 @@ fun ObsStudioApp(
     bridge: ObsStudioBridge,
     isForeground: Boolean = true,
     onPreviewSurfaceReady: (Any, Int, Int) -> Unit,
-    onPreviewSurfaceDestroyed: () -> Unit,
+    onPreviewSurfaceDestroyed: (() -> Unit) -> Unit,
+    onStudioPreviewSurfaceReady: (Any, Int, Int) -> Unit = { _, _, _ -> },
+    onStudioPreviewSurfaceDestroyed: (() -> Unit) -> Unit = { it() },
 ) {
     ObsStudioTheme {
         val scope = rememberCoroutineScope()
@@ -402,10 +404,69 @@ fun ObsStudioApp(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.systemBars),
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val isLandscape = maxWidth > maxHeight && maxWidth >= 600.dp
+
+                // Movable hardware TextureView slots so rotating or toggling Studio Mode moves the
+                // underlying TextureView without destroying/recreating the EGLSwapChain unnecessarily.
+                val programSurfaceSlot = remember {
+                    movableContentOf<Modifier> { mod ->
+                        ObsVideoPreview(
+                            modifier = mod,
+                            onSurfaceReady = onPreviewSurfaceReady,
+                            onSurfaceDestroyed = onPreviewSurfaceDestroyed,
+                        )
+                    }
+                }
+                val studioSurfaceSlot = remember {
+                    movableContentOf<Modifier> { mod ->
+                        ObsVideoPreview(
+                            modifier = mod,
+                            onSurfaceReady = onStudioPreviewSurfaceReady,
+                            onSurfaceDestroyed = onStudioPreviewSurfaceDestroyed,
+                        )
+                    }
+                }
+
+                @Composable
+                fun PreviewArea(modifier: Modifier) {
+                    if (state.studioMode) {
+                        Row(
+                            modifier = modifier,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            InteractivePreviewCard(
+                                state = state,
+                                selectedSourceId = if (cropTarget == null) selectedSourceId else null,
+                                onSelectSource = { if (cropTarget == null) selectedSourceId = it },
+                                onTransformDelta = ::sendTransformDeltaSync,
+                                onDraggingChanged = { canvasDragging = it },
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                surfaceContent = studioSurfaceSlot,
+                                badgePrefix = "PREV",
+                                badgeScene = state.previewScene.ifEmpty { state.activeScene },
+                                badgeAccent = ObsColors.RecAmber,
+                            )
+                            ProgramMonitorCard(
+                                state = state,
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                surfaceContent = programSurfaceSlot,
+                            )
+                        }
+                    } else {
+                        InteractivePreviewCard(
+                            state = state,
+                            selectedSourceId = if (cropTarget == null) selectedSourceId else null,
+                            onSelectSource = { if (cropTarget == null) selectedSourceId = it },
+                            onTransformDelta = ::sendTransformDeltaSync,
+                            onDraggingChanged = { canvasDragging = it },
+                            modifier = modifier,
+                            surfaceContent = programSurfaceSlot,
+                        )
+                    }
+                }
 
                 Column(modifier = Modifier.fillMaxSize()) {
                     TopTelemetryBar(
@@ -440,15 +501,8 @@ fun ObsStudioApp(
                                 modifier = Modifier.weight(1.38f).fillMaxHeight(),
                                 verticalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                InteractivePreviewCard(
-                                    state = state,
-                                    selectedSourceId = if (cropTarget == null) selectedSourceId else null,
-                                    onSelectSource = { if (cropTarget == null) selectedSourceId = it },
-                                    onTransformDelta = ::sendTransformDeltaSync,
-                                    onDraggingChanged = { canvasDragging = it },
+                                PreviewArea(
                                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                                    onSurfaceReady = onPreviewSurfaceReady,
-                                    onSurfaceDestroyed = onPreviewSurfaceDestroyed,
                                 )
                                 if (selectedSource != null && cropTarget == null) {
                                     SelectedSourceBar(
@@ -570,18 +624,14 @@ fun ObsStudioApp(
                             val aspect = if (state.baseW > 0 && state.baseH > 0) {
                                 (state.baseW.toFloat() / state.baseH.toFloat()).coerceIn(0.65f, 1.9f)
                             } else 16f / 9f
-                            InteractivePreviewCard(
-                                state = state,
-                                selectedSourceId = if (cropTarget == null) selectedSourceId else null,
-                                onSelectSource = { if (cropTarget == null) selectedSourceId = it },
-                                onTransformDelta = ::sendTransformDeltaSync,
-                                onDraggingChanged = { canvasDragging = it },
+                            PreviewArea(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(max = 250.dp)
-                                    .aspectRatio(aspect, matchHeightConstraintsFirst = false),
-                                onSurfaceReady = onPreviewSurfaceReady,
-                                onSurfaceDestroyed = onPreviewSurfaceDestroyed,
+                                    .aspectRatio(
+                                        if (state.studioMode) (aspect * 1.85f).coerceIn(1.2f, 2.6f) else aspect,
+                                        matchHeightConstraintsFirst = false,
+                                    ),
                             )
 
                             if (selectedSource != null && cropTarget == null) {
@@ -851,8 +901,10 @@ private fun InteractivePreviewCard(
     onTransformDelta: suspend (id: Long, dx: Float, dy: Float, scaleFactor: Float, save: Boolean) -> Unit,
     onDraggingChanged: (Boolean) -> Unit,
     modifier: Modifier,
-    onSurfaceReady: (Any, Int, Int) -> Unit,
-    onSurfaceDestroyed: () -> Unit,
+    surfaceContent: @Composable (Modifier) -> Unit,
+    badgePrefix: String = "",
+    badgeScene: String = state.activeScene,
+    badgeAccent: Color = ObsColors.TextPrimary,
 ) {
     val scope = rememberCoroutineScope()
     val latestState by rememberUpdatedState(state)
@@ -963,13 +1015,11 @@ private fun InteractivePreviewCard(
         val selPadPx = with(density) { 12.dp.toPx() }
         val slopPx = with(density) { 5.dp.toPx() }
 
-        // 1. Live hardware OBS SurfaceView sized 1:1 with videoW/videoH for exact sub-pixel touch alignment
-        ObsVideoPreview(
-            modifier = Modifier
+        // 1. Live hardware OBS TextureView sized 1:1 with videoW/videoH for exact sub-pixel touch alignment
+        surfaceContent(
+            Modifier
                 .align(Alignment.Center)
                 .size(videoWDp, videoHDp),
-            onSurfaceReady = onSurfaceReady,
-            onSurfaceDestroyed = onSurfaceDestroyed,
         )
 
         // 2. Single Unified Touch Layer (zero gesture conflicts: tap, grab-and-drag, corner resize, 2-finger pinch)
@@ -1316,14 +1366,15 @@ private fun InteractivePreviewCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (state.activeScene.isNotEmpty()) {
+            if (badgeScene.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(7.dp))
                         .background(Color.Black.copy(alpha = 0.65f))
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                 ) {
-                    Text(state.activeScene, color = ObsColors.TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    val label = if (badgePrefix.isNotEmpty()) "$badgePrefix: $badgeScene" else badgeScene
+                    Text(label, color = badgeAccent, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
             if (sel != null) {
@@ -1350,6 +1401,58 @@ private fun InteractivePreviewCard(
                         maxLines = 1,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProgramMonitorCard(
+    state: ObsStudioState,
+    modifier: Modifier,
+    surfaceContent: @Composable (Modifier) -> Unit,
+) {
+    val density = LocalDensity.current
+    BoxWithConstraints(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black)
+            .border(
+                width = if (state.streaming) 2.dp else 1.dp,
+                color = if (state.streaming) ObsColors.LiveRed else ObsColors.OkGreen.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(14.dp),
+            ),
+    ) {
+        val boxW = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val boxH = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
+        val baseW = state.baseW.coerceAtLeast(1).toFloat()
+        val baseH = state.baseH.coerceAtLeast(1).toFloat()
+        val fitScale = min(boxW / baseW, boxH / baseH)
+        val videoWDp = with(density) { (baseW * fitScale).toDp() }
+        val videoHDp = with(density) { (baseH * fitScale).toDp() }
+
+        surfaceContent(
+            Modifier
+                .align(Alignment.Center)
+                .size(videoWDp, videoHDp),
+        )
+
+        if (state.activeScene.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(7.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    "PGM: ${state.activeScene}",
+                    color = if (state.streaming) ObsColors.LiveRed else ObsColors.OkGreen,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
             }
         }
     }
@@ -2877,7 +2980,7 @@ private fun SafeLiveLockOverlay(
                     }
                 }
             }
-            .windowInsetsPadding(WindowInsets.systemBars)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .padding(horizontal = 24.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center,
     ) {

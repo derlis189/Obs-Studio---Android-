@@ -1,0 +1,166 @@
+diff --git a/cmake/finders/FindFFmpeg.cmake b/cmake/finders/FindFFmpeg.cmake
+--- a/cmake/finders/FindFFmpeg.cmake
++++ b/cmake/finders/FindFFmpeg.cmake
+@@ -360,3 +360,13 @@
+     URL "https://www.ffmpeg.org"
+     DESCRIPTION "A complete, cross-platform solution to record, convert and stream audio and video."
+ )
++
++# Android static FFmpeg includes mbedTLS; propagate its dependencies to every consumer.
++if(ANDROID AND TARGET FFmpeg::avformat AND NOT TARGET FFmpeg::android-tls)
++  add_library(FFmpeg::android-tls INTERFACE IMPORTED GLOBAL)
++  foreach(_tls_library IN ITEMS mbedtls mbedx509 mbedcrypto everest p256m)
++    find_library(FFMPEG_ANDROID_${_tls_library} NAMES ${_tls_library} REQUIRED)
++    set_property(TARGET FFmpeg::android-tls APPEND PROPERTY INTERFACE_LINK_LIBRARIES "${FFMPEG_ANDROID_${_tls_library}}")
++  endforeach()
++  set_property(TARGET FFmpeg::avformat APPEND PROPERTY INTERFACE_LINK_LIBRARIES FFmpeg::android-tls)
++endif()
+diff --git a/frontend/settings/OBSBasicSettings.cpp b/frontend/settings/OBSBasicSettings.cpp
+--- a/frontend/settings/OBSBasicSettings.cpp
++++ b/frontend/settings/OBSBasicSettings.cpp
+@@ -1127,10 +1127,14 @@
+ 	ui->simpleOutRecFormat->addItem(FORMAT_STR("hMP4"), "hybrid_mp4");
+ 	ui->simpleOutRecFormat->addItem(FORMAT_STR("hMOV"), "hybrid_mov");
+ 	ui->simpleOutRecFormat->addItem(FORMAT_STR("FLV"), "flv");
++	ui->simpleOutRecFormat->addItem(FORMAT_STR("MKV"), "mkv");
++	ui->simpleOutRecFormat->addItem(QStringLiteral("MPEG-TS"), "mpegts");
+ 
+ 	ui->advOutRecFormat->addItem(FORMAT_STR("hMP4"), "hybrid_mp4");
+ 	ui->advOutRecFormat->addItem(FORMAT_STR("hMOV"), "hybrid_mov");
+ 	ui->advOutRecFormat->addItem(FORMAT_STR("FLV"), "flv");
++	ui->advOutRecFormat->addItem(FORMAT_STR("MKV"), "mkv");
++	ui->advOutRecFormat->addItem(QStringLiteral("MPEG-TS"), "mpegts");
+ #else
+ 	ui->simpleOutRecFormat->addItem(FORMAT_STR("FLV"), "flv");
+ 	ui->simpleOutRecFormat->addItem(FORMAT_STR("MKV"), "mkv");
+diff --git a/frontend/utility/AdvancedOutput.cpp b/frontend/utility/AdvancedOutput.cpp
+--- a/frontend/utility/AdvancedOutput.cpp
++++ b/frontend/utility/AdvancedOutput.cpp
+@@ -149,7 +149,9 @@
+ 			mux = "flv_output";
+ 		} else if (strcmp(recFormat, "mov") == 0 || strcmp(recFormat, "fragmented_mov") == 0) {
+ 			mux = "mov_output";
+-		} else {
++		} else if (strcmp(recFormat, "mkv") == 0 || strcmp(recFormat, "mpegts") == 0) {
++            mux = "ffmpeg_muxer";
++        } else {
+ 			mux = "mp4_output";
+ 		}
+ #endif
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -1524,7 +1524,14 @@
+ 	try {
+ 		auto req = nlohmann::json::parse(body);
+ 		std::string act = req.value("action", "");
+-		if (act == "switch_scene") {
++		if (act == "set_program_scene" || act == "set_preview_scene") {
++            OBSSourceAutoRelease scene = obs_get_source_by_name(req.value("scene", "").c_str());
++            if (scene && obs_scene_from_source(scene) && (act != "set_preview_scene" || obs_frontend_preview_program_mode_active())) {
++                if (act == "set_preview_scene") obs_frontend_set_current_preview_scene(scene);
++                else obs_frontend_set_current_scene(scene);
++                resp["ok"] = true;
++            }
++        } else if (act == "switch_scene") {
+ 			std::string name = req.value("scene", "");
+ 			if (!name.empty()) {
+ 				obs_source_t *s = obs_get_source_by_name(name.c_str());
+diff --git a/frontend/utility/SimpleOutput.cpp b/frontend/utility/SimpleOutput.cpp
+--- a/frontend/utility/SimpleOutput.cpp
++++ b/frontend/utility/SimpleOutput.cpp
+@@ -264,7 +264,9 @@
+ 			mux = "flv_output";
+ 		} else if (strcmp(recFormat, "mov") == 0 || strcmp(recFormat, "fragmented_mov") == 0) {
+ 			mux = "mov_output";
+-		} else {
++		} else if (strcmp(recFormat, "mkv") == 0 || strcmp(recFormat, "mpegts") == 0) {
++            mux = "ffmpeg_muxer";
++        } else {
+ 			mux = "mp4_output";
+ 		}
+ #endif
+diff --git a/libobs/util/platform-android.c b/libobs/util/platform-android.c
+--- a/libobs/util/platform-android.c
++++ b/libobs/util/platform-android.c
+@@ -78,3 +78,7 @@
+     return false;
+ }
+ void os_inhibit_sleep_destroy(os_inhibit_t *info) { UNUSED_PARAMETER(info); }
++
++static int (*recording_fd_handler)(const char *);
++void obs_android_set_recording_fd_handler(int (*handler)(const char *)) { recording_fd_handler = handler; }
++int obs_android_open_recording_fd(const char *path) { return recording_fd_handler ? recording_fd_handler(path) : -1; }
+diff --git a/libobs/util/platform-android.h b/libobs/util/platform-android.h
+--- a/libobs/util/platform-android.h
++++ b/libobs/util/platform-android.h
+@@ -10,6 +10,8 @@
+ EXPORT const char *obs_android_data_path(void);
+ EXPORT const char *obs_android_libraries_path(void);
+ EXPORT char *obs_android_join_path(const char *base, const char *name);
++EXPORT void obs_android_set_recording_fd_handler(int (*handler)(const char *));
++EXPORT int obs_android_open_recording_fd(const char *path);
+ /* Auxiliary displays only. Does not change the main video/encoder frame rate. */
+ EXPORT void obs_android_set_preview_fps(int fps);
+ EXPORT int obs_android_get_preview_fps(void);
+diff --git a/libobs/util/platform.c b/libobs/util/platform.c
+--- a/libobs/util/platform.c
++++ b/libobs/util/platform.c
+@@ -28,6 +28,10 @@
+ #include "dstr.h"
+ #include "obs.h"
+ #include "threading.h"
++#ifdef __ANDROID__
++#include "platform-android.h"
++#include <unistd.h>
++#endif
+ 
+ FILE *os_wfopen(const wchar_t *path, const char *mode)
+ {
+@@ -66,6 +70,16 @@
+ 
+ 	return file;
+ #else
++#ifdef __ANDROID__
++    if (path && mode && mode[0] == 'w' && strstr(path, "/saf-staging/")) {
++        int fd = obs_android_open_recording_fd(path);
++        if (fd >= 0) {
++            FILE *stream = fdopen(fd, mode);
++            if (!stream) close(fd);
++            return stream;
++        }
++    }
++#endif
+ 	return path ? fopen(path, mode) : NULL;
+ #endif
+ }
+diff --git a/plugins/obs-outputs/librtmp/rtmp.c b/plugins/obs-outputs/librtmp/rtmp.c
+--- a/plugins/obs-outputs/librtmp/rtmp.c
++++ b/plugins/obs-outputs/librtmp/rtmp.c
+@@ -340,7 +340,10 @@
+     CFRelease(anchors);
+ 
+ #elif defined(__ANDROID__)
+-    if (mbedtls_x509_crt_parse_path(chain, "/apex/com.android.conscrypt/cacerts/") < 0 &&
++    const char *android_ca = getenv("OBS_ANDROID_CA_FILE");
++    if (android_ca && *android_ca) {
++        if (mbedtls_x509_crt_parse_file(chain, android_ca) != 0) goto error;
++    } else if (mbedtls_x509_crt_parse_path(chain, "/apex/com.android.conscrypt/cacerts/") < 0 &&
+         mbedtls_x509_crt_parse_path(chain, "/system/etc/security/cacerts/") < 0) {
+         RTMP_Log(RTMP_LOGERROR, "mbedtls_x509_crt_parse_path: Couldn't parse "
+             "Android system cacerts");
+diff --git a/shared/media-playback/media-playback/media.c b/shared/media-playback/media-playback/media.c
+--- a/shared/media-playback/media-playback/media.c
++++ b/shared/media-playback/media-playback/media.c
+@@ -680,6 +680,11 @@
+ 	}
+ 
+ 	AVDictionary *opts = NULL;
++#ifdef __ANDROID__
++    const char *android_ca = getenv("OBS_ANDROID_CA_FILE");
++    if (android_ca && *android_ca) av_dict_set(&opts, "ca_file", android_ca, 0);
++    av_dict_set(&opts, "tls_verify", "1", 0);
++#endif
+ 	bool is_rist = strncmp(m->path, RIST_PROTO, strlen(RIST_PROTO)) == 0;
+ 	if (m->buffering && !m->is_local_file && !is_rist)
+ 		av_dict_set_int(&opts, "buffer_size", m->buffering, 0);

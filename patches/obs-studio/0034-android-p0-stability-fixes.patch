@@ -1,0 +1,393 @@
+diff --git a/frontend/settings/OBSBasicSettings.cpp b/frontend/settings/OBSBasicSettings.cpp
+index 254ef28..2c9a901 100644
+--- a/frontend/settings/OBSBasicSettings.cpp
++++ b/frontend/settings/OBSBasicSettings.cpp
+@@ -1123,6 +1123,15 @@ void OBSBasicSettings::LoadFormats()
+ 
+ 	ui->advOutFFFormat->blockSignals(false);
+ 
++#ifdef __ANDROID__
++	ui->simpleOutRecFormat->addItem(FORMAT_STR("hMP4"), "hybrid_mp4");
++	ui->simpleOutRecFormat->addItem(FORMAT_STR("hMOV"), "hybrid_mov");
++	ui->simpleOutRecFormat->addItem(FORMAT_STR("FLV"), "flv");
++
++	ui->advOutRecFormat->addItem(FORMAT_STR("hMP4"), "hybrid_mp4");
++	ui->advOutRecFormat->addItem(FORMAT_STR("hMOV"), "hybrid_mov");
++	ui->advOutRecFormat->addItem(FORMAT_STR("FLV"), "flv");
++#else
+ 	ui->simpleOutRecFormat->addItem(FORMAT_STR("FLV"), "flv");
+ 	ui->simpleOutRecFormat->addItem(FORMAT_STR("MKV"), "mkv");
+ 	ui->simpleOutRecFormat->addItem(FORMAT_STR("MP4"), "mp4");
+@@ -1143,6 +1152,7 @@ void OBSBasicSettings::LoadFormats()
+ 	ui->advOutRecFormat->addItem(FORMAT_STR("fMOV"), "fragmented_mov");
+ 	ui->advOutRecFormat->addItem(FORMAT_STR("TS"), "mpegts");
+ 	ui->advOutRecFormat->addItem(FORMAT_STR("HLS"), "hls");
++#endif
+ 
+ #undef FORMAT_STR
+ }
+diff --git a/frontend/utility/AdvancedOutput.cpp b/frontend/utility/AdvancedOutput.cpp
+index 8bb4f33..99cc769 100644
+--- a/frontend/utility/AdvancedOutput.cpp
++++ b/frontend/utility/AdvancedOutput.cpp
+@@ -97,6 +97,12 @@ AdvancedOutput::AdvancedOutput(OBSBasic *main_) : BasicOutputHandler(main_)
+ #endif
+ 
+ 	ffmpegOutput = astrcmpi(recType, "FFmpeg") == 0;
++#ifdef __ANDROID__
++	if (ffmpegOutput) {
++		blog(LOG_WARNING, "Android build uses in-process outputs; ignoring custom FFmpeg output mode.");
++		ffmpegOutput = false;
++	}
++#endif
+ 	ffmpegRecording = ffmpegOutput && config_get_bool(main->Config(), "AdvOut", "FFOutputToFile");
+ 	useStreamEncoder = astrcmpi(recordEncoder, "none") == 0;
+ 	useStreamAudioEncoder = astrcmpi(recAudioEncoder, "none") == 0;
+@@ -116,16 +122,20 @@ AdvancedOutput::AdvancedOutput(OBSBasic *main_) : BasicOutputHandler(main_)
+ 			replayBuffer = obs_output_create("replay_buffer", Str("ReplayBuffer"), nullptr, nullptr);
+ 
+ 			if (!replayBuffer) {
++#ifdef __ANDROID__
++				blog(LOG_WARNING, "Standard replay_buffer output is unavailable on Android; use Instant Replay tool.");
++#else
+ 				throw "Failed to create replay buffer output "
+ 				      "(simple output)";
+-			}
+-
+-			signal_handler_t *signal = obs_output_get_signal_handler(replayBuffer);
++#endif
++			} else {
++				signal_handler_t *signal = obs_output_get_signal_handler(replayBuffer);
+ 
+-			startReplayBuffer.Connect(signal, "start", OBSStartReplayBuffer, this);
+-			stopReplayBuffer.Connect(signal, "stop", OBSStopReplayBuffer, this);
+-			replayBufferStopping.Connect(signal, "stopping", OBSReplayBufferStopping, this);
+-			replayBufferSaved.Connect(signal, "saved", OBSReplayBufferSaved, this);
++				startReplayBuffer.Connect(signal, "start", OBSStartReplayBuffer, this);
++				stopReplayBuffer.Connect(signal, "stop", OBSStopReplayBuffer, this);
++				replayBufferStopping.Connect(signal, "stopping", OBSReplayBufferStopping, this);
++				replayBufferSaved.Connect(signal, "saved", OBSReplayBufferSaved, this);
++			}
+ 		}
+ 
+ 		const char *mux = "ffmpeg_muxer";
+@@ -134,6 +144,15 @@ AdvancedOutput::AdvancedOutput(OBSBasic *main_) : BasicOutputHandler(main_)
+ 		} else if (strcmp(recFormat, "hybrid_mov") == 0) {
+ 			mux = "mov_output";
+ 		}
++#ifdef __ANDROID__
++		else if (strcmp(recFormat, "flv") == 0) {
++			mux = "flv_output";
++		} else if (strcmp(recFormat, "mov") == 0 || strcmp(recFormat, "fragmented_mov") == 0) {
++			mux = "mov_output";
++		} else {
++			mux = "mp4_output";
++		}
++#endif
+ 
+ 		fileOutput = obs_output_create(mux, "adv_file_output", nullptr, nullptr);
+ 		if (!fileOutput) {
+@@ -845,6 +864,15 @@ bool AdvancedOutput::StartRecording()
+ 	if (!ffmpegOutput || ffmpegRecording) {
+ 		path = config_get_string(main->Config(), "AdvOut", ffmpegRecording ? "FFFilePath" : "RecFilePath");
+ 		recFormat = config_get_string(main->Config(), "AdvOut", ffmpegRecording ? "FFExtension" : "RecFormat2");
++#ifdef __ANDROID__
++		if (!ffmpegRecording) {
++			if (!recFormat || (strcmp(recFormat, "flv") != 0 && strcmp(recFormat, "hybrid_mp4") != 0 &&
++					   strcmp(recFormat, "hybrid_mov") != 0 && strcmp(recFormat, "mp4") != 0 &&
++					   strcmp(recFormat, "mov") != 0)) {
++				recFormat = "hybrid_mp4";
++			}
++		}
++#endif
+ 		filenameFormat = config_get_string(main->Config(), "Output", "FilenameFormatting");
+ 		overwriteIfExists = config_get_bool(main->Config(), "Output", "OverwriteIfExists");
+ 		noSpace = config_get_bool(main->Config(), "AdvOut",
+@@ -896,6 +924,13 @@ bool AdvancedOutput::StartRecording()
+ 
+ bool AdvancedOutput::StartReplayBuffer()
+ {
++#ifdef __ANDROID__
++	if (!replayBuffer) {
++		QMessageBox::information(main, QTStr("Output.StartReplayFailed"),
++					 QTStr("Basic.Main.ReplayBuffer"));
++		return false;
++	}
++#endif
+ 	const char *path;
+ 	const char *recFormat;
+ 	const char *filenameFormat;
+@@ -923,6 +958,15 @@ bool AdvancedOutput::StartReplayBuffer()
+ 	if (!ffmpegOutput || ffmpegRecording) {
+ 		path = config_get_string(main->Config(), "AdvOut", ffmpegRecording ? "FFFilePath" : "RecFilePath");
+ 		recFormat = config_get_string(main->Config(), "AdvOut", ffmpegRecording ? "FFExtension" : "RecFormat2");
++#ifdef __ANDROID__
++		if (!ffmpegRecording) {
++			if (!recFormat || (strcmp(recFormat, "flv") != 0 && strcmp(recFormat, "hybrid_mp4") != 0 &&
++					   strcmp(recFormat, "hybrid_mov") != 0 && strcmp(recFormat, "mp4") != 0 &&
++					   strcmp(recFormat, "mov") != 0)) {
++				recFormat = "hybrid_mp4";
++			}
++		}
++#endif
+ 		filenameFormat = config_get_string(main->Config(), "Output", "FilenameFormatting");
+ 		overwriteIfExists = config_get_bool(main->Config(), "Output", "OverwriteIfExists");
+ 		noSpace = config_get_bool(main->Config(), "AdvOut",
+diff --git a/frontend/utility/SimpleOutput.cpp b/frontend/utility/SimpleOutput.cpp
+index 8429ec6..dc61257 100644
+--- a/frontend/utility/SimpleOutput.cpp
++++ b/frontend/utility/SimpleOutput.cpp
+@@ -237,16 +237,20 @@ SimpleOutput::SimpleOutput(OBSBasic *main_) : BasicOutputHandler(main_)
+ 			replayBuffer = obs_output_create("replay_buffer", Str("ReplayBuffer"), nullptr, nullptr);
+ 
+ 			if (!replayBuffer) {
++#ifdef __ANDROID__
++				blog(LOG_WARNING, "Standard replay_buffer output is unavailable on Android; use Instant Replay tool.");
++#else
+ 				throw "Failed to create replay buffer output "
+ 				      "(simple output)";
+-			}
+-
+-			signal_handler_t *signal = obs_output_get_signal_handler(replayBuffer);
++#endif
++			} else {
++				signal_handler_t *signal = obs_output_get_signal_handler(replayBuffer);
+ 
+-			startReplayBuffer.Connect(signal, "start", OBSStartReplayBuffer, this);
+-			stopReplayBuffer.Connect(signal, "stop", OBSStopReplayBuffer, this);
+-			replayBufferStopping.Connect(signal, "stopping", OBSReplayBufferStopping, this);
+-			replayBufferSaved.Connect(signal, "saved", OBSReplayBufferSaved, this);
++				startReplayBuffer.Connect(signal, "start", OBSStartReplayBuffer, this);
++				stopReplayBuffer.Connect(signal, "stop", OBSStopReplayBuffer, this);
++				replayBufferStopping.Connect(signal, "stopping", OBSReplayBufferStopping, this);
++				replayBufferSaved.Connect(signal, "saved", OBSReplayBufferSaved, this);
++			}
+ 		}
+ 
+ 		const char *mux = "ffmpeg_muxer";
+@@ -258,6 +262,8 @@ SimpleOutput::SimpleOutput(OBSBasic *main_) : BasicOutputHandler(main_)
+ #ifdef __ANDROID__
+ 		else if (strcmp(recFormat, "flv") == 0) {
+ 			mux = "flv_output";
++		} else if (strcmp(recFormat, "mov") == 0 || strcmp(recFormat, "fragmented_mov") == 0) {
++			mux = "mov_output";
+ 		} else {
+ 			mux = "mp4_output";
+ 		}
+@@ -962,6 +968,13 @@ bool SimpleOutput::StartRecording()
+ 
+ bool SimpleOutput::StartReplayBuffer()
+ {
++#ifdef __ANDROID__
++	if (!replayBuffer) {
++		QMessageBox::information(main, QTStr("Output.StartReplayFailed"),
++					 QTStr("Basic.Main.ReplayBuffer"));
++		return false;
++	}
++#endif
+ 	UpdateRecording();
+ 	if (!ConfigureRecording(true)) {
+ 		return false;
+diff --git a/frontend/utility/android-tools.cpp b/frontend/utility/android-tools.cpp
+index 2334a37..918c0d8 100644
+--- a/frontend/utility/android-tools.cpp
++++ b/frontend/utility/android-tools.cpp
+@@ -6069,8 +6069,7 @@ void OpenAudioProPresetDialog(QWidget *parent)
+ 		}
+ 		if (preset == 2) {
+ 			OBSDataAutoRelease ns = obs_data_create();
+-			obs_data_set_string(ns, "method", "speex");
+-			obs_data_set_int(ns, "suppress_level", -30);
++			obs_data_set_string(ns, "method", "rnnoise");
+ 			UpsertAudioFilter(src, "noise_suppress_filter", "[Pro] Supresor de ruido", ns);
+ 		} else {
+ 			RemoveAudioFilterByName(src, "[Pro] Supresor de ruido");
+diff --git a/frontend/widgets/OBSQTDisplay.cpp b/frontend/widgets/OBSQTDisplay.cpp
+index 3c1d95c..9dc2d49 100644
+--- a/frontend/widgets/OBSQTDisplay.cpp
++++ b/frontend/widgets/OBSQTDisplay.cpp
+@@ -91,7 +91,7 @@ void OBSQTDisplay::AndroidPresentAHBCallback(void *opaque, void *ahbPtr, uint32_
+ 		AHardwareBuffer_release(ahb);
+ 		return;
+ 	}
+-	OBSQTDisplay *targetWidget = nullptr;
++	QPointer<OBSQTDisplay> targetWidget;
+ 	{
+ 		std::lock_guard<std::mutex> lock(br->frameMutex);
+ 		if (br->destroying.load(std::memory_order_acquire)) {
+@@ -103,24 +103,28 @@ void OBSQTDisplay::AndroidPresentAHBCallback(void *opaque, void *ahbPtr, uint32_
+ 		br->pendingAhb = ahb;
+ 		br->pendingAhbW = width;
+ 		br->pendingAhbH = height;
+-		targetWidget = br->widget.data();
++		targetWidget = br->widget;
+ 	}
+ 	// libobs now limits the auxiliary display before rendering it. Queue each
+ 	// resulting frame once instead of applying a second, jitter-sensitive cap here.
+ 	bool expected = false;
+ 	if (targetWidget && br->updateQueued.compare_exchange_strong(expected, true)) {
++		std::weak_ptr<AndroidDisplayBridge> weakBr = br->weak_from_this();
+ 		QMetaObject::invokeMethod(
+-			targetWidget,
+-			[br]() {
+-				br->updateQueued.store(false);
+-				if (br->destroying.load(std::memory_order_acquire) || !br->widget)
++			targetWidget.data(),
++			[weakBr, targetWidget]() {
++				auto sp = weakBr.lock();
++				if (!sp)
+ 					return;
+-				if (!br->appActive.load(std::memory_order_acquire) || !br->widget->isVisible())
++				sp->updateQueued.store(false);
++				if (sp->destroying.load(std::memory_order_acquire) || !targetWidget || !sp->widget)
+ 					return;
+-				QWidget *top = br->widget->window();
++				if (!sp->appActive.load(std::memory_order_acquire) || !sp->widget->isVisible())
++					return;
++				QWidget *top = sp->widget->window();
+ 				if (top && top->windowHandle() && !top->windowHandle()->isExposed())
+ 					return;
+-				br->widget->update();
++				sp->widget->update();
+ 			},
+ 			Qt::QueuedConnection);
+ 	}
+@@ -131,7 +135,7 @@ void OBSQTDisplay::AndroidPresentCallback(void *opaque, const uint8_t *rgba, uin
+ 	auto *br = static_cast<AndroidDisplayBridge *>(opaque);
+ 	if (!br || br->destroying.load(std::memory_order_acquire) || !rgba || !width || !height)
+ 		return;
+-	OBSQTDisplay *targetWidget = nullptr;
++	QPointer<OBSQTDisplay> targetWidget;
+ 	{
+ 		std::lock_guard<std::mutex> lock(br->frameMutex);
+ 		if (br->destroying.load(std::memory_order_acquire))
+@@ -144,26 +148,27 @@ void OBSQTDisplay::AndroidPresentCallback(void *opaque, const uint8_t *rgba, uin
+ 		for (uint32_t y = 0; y < height; ++y) {
+ 			std::memcpy(br->presentedFrame.scanLine((int)y), rgba + (size_t)y * rowBytes, rowBytes);
+ 		}
+-		targetWidget = br->widget.data();
++		targetWidget = br->widget;
+ 	}
+ 	bool expected = false;
+ 	if (targetWidget && br->updateQueued.compare_exchange_strong(expected, true)) {
++		std::weak_ptr<AndroidDisplayBridge> weakBr = br->weak_from_this();
+ 		QMetaObject::invokeMethod(
+-			targetWidget,
+-			[br]() {
+-				br->updateQueued.store(false);
+-				if (!br->destroying.load(std::memory_order_acquire) && br->widget)
+-					br->widget->update();
++			targetWidget.data(),
++			[weakBr, targetWidget]() {
++				auto sp = weakBr.lock();
++				if (!sp)
++					return;
++				sp->updateQueued.store(false);
++				if (!sp->destroying.load(std::memory_order_acquire) && targetWidget && sp->widget)
++					sp->widget->update();
+ 			},
+ 			Qt::QueuedConnection);
+ 	}
+ }
+ 
+-void OBSQTDisplay::CleanupAndroidGL()
++void OBSQTDisplay::ReleaseAndroidImageCache()
+ {
+-	if (glTex) {
+-		glBindTexture(GL_TEXTURE_2D, 0);
+-	}
+ 	if (!eglImageCache.empty()) {
+ 		for (auto &kv : eglImageCache) {
+ 			if (kv.second && eglDisplay && g_destroyImage) {
+@@ -175,6 +180,14 @@ void OBSQTDisplay::CleanupAndroidGL()
+ 		}
+ 		eglImageCache.clear();
+ 	}
++}
++
++void OBSQTDisplay::CleanupAndroidGL()
++{
++	if (glTex) {
++		glBindTexture(GL_TEXTURE_2D, 0);
++	}
++	ReleaseAndroidImageCache();
+ 	if (glTex) {
+ 		glDeleteTextures(1, &glTex);
+ 		glTex = 0;
+@@ -273,6 +286,11 @@ void OBSQTDisplay::DestroyDisplay()
+ 		makeCurrent();
+ 		CleanupAndroidGL();
+ 		doneCurrent();
++	} else {
++		ReleaseAndroidImageCache();
++		glTex = 0;
++		delete glProgram;
++		glProgram = nullptr;
+ 	}
+ 	if (bridge) {
+ 		std::lock_guard<std::mutex> lock(bridge->frameMutex);
+@@ -467,7 +485,7 @@ void OBSQTDisplay::initializeGL()
+ 			CleanupAndroidGL();
+ 			doneCurrent();
+ 		} else {
+-			eglImageCache.clear();
++			ReleaseAndroidImageCache();
+ 			glTex = 0;
+ 			delete glProgram;
+ 			glProgram = nullptr;
+diff --git a/frontend/widgets/OBSQTDisplay.hpp b/frontend/widgets/OBSQTDisplay.hpp
+index 1905e1e..c06cf62 100644
+--- a/frontend/widgets/OBSQTDisplay.hpp
++++ b/frontend/widgets/OBSQTDisplay.hpp
+@@ -29,7 +29,7 @@ class OBSQTDisplay : public QWidget {
+ 
+ 	OBSDisplay display;
+ #ifdef __ANDROID__
+-	struct AndroidDisplayBridge {
++	struct AndroidDisplayBridge : std::enable_shared_from_this<AndroidDisplayBridge> {
+ 		std::atomic<bool> destroying{false};
+ 		std::atomic<bool> updateQueued{false};
+ 		std::atomic<bool> appActive{true};
+@@ -58,6 +58,7 @@ class OBSQTDisplay : public QWidget {
+ 	bool glAhbSupported = false;
+ 	static void AndroidPresentCallback(void *opaque, const uint8_t *rgba, uint32_t width, uint32_t height);
+ 	static void AndroidPresentAHBCallback(void *opaque, void *ahb, uint32_t width, uint32_t height);
++	void ReleaseAndroidImageCache();
+ 	void CleanupAndroidGL();
+ #else
+ 	bool destroying = false;
+diff --git a/libobs-opengl/gl-texture3d.c b/libobs-opengl/gl-texture3d.c
+index 03f6592..b199cdd 100644
+--- a/libobs-opengl/gl-texture3d.c
++++ b/libobs-opengl/gl-texture3d.c
+@@ -34,8 +34,30 @@ static bool gl_init_volume(GLenum type, uint32_t num_levels, GLenum format, GLin
+ 				success = false;
+ 
+ 		} else {
++#ifdef __ANDROID__
++			const uint8_t *pixels = data ? *data : NULL;
++			uint8_t *converted = NULL;
++			GLenum upload_format = format;
++			if (format == GL_BGRA) {
++				upload_format = GL_RGBA;
++				if (pixels) {
++					size_t bytes = (size_t)width * height * depth * 4;
++					converted = bmemdup(pixels, bytes);
++					for (size_t pixel = 0; pixel < bytes; pixel += 4) {
++						uint8_t red = converted[pixel];
++						converted[pixel] = converted[pixel + 2];
++						converted[pixel + 2] = red;
++					}
++					pixels = converted;
++				}
++			}
++			glTexImage3D(GL_TEXTURE_3D, i, internal_format, width, height, depth, 0, upload_format, type,
++				     pixels);
++			bfree(converted);
++#else
+ 			glTexImage3D(GL_TEXTURE_3D, i, internal_format, width, height, depth, 0, format, type,
+ 				     data ? *data : NULL);
++#endif
+ 			if (!gl_success("glTexImage3D"))
+ 				success = false;
+ 		}

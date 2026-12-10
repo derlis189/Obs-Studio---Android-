@@ -39,13 +39,18 @@ fun SceneCollectionsDialog(bridge: ObsStudioBridge, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var current by remember { mutableStateOf("") }
     var collections by remember { mutableStateOf(emptyList<ObsSceneCollection>()) }
+    var templates by remember { mutableStateOf(emptyList<ObsSceneTemplate>()) }
+    var template by remember { mutableStateOf<ObsSceneTemplate?>(null) }
+    var showTemplates by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var renaming by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     suspend fun reload() {
         val data = bridge.getCollections()
-        current = data.first; collections = data.second
+        current = data.current
+        collections = data.collections
+        templates = data.templates
     }
     LaunchedEffect(Unit) {
         try { reload() } catch (_: Throwable) { error = "No se pudieron leer las colecciones." }
@@ -56,7 +61,12 @@ fun SceneCollectionsDialog(bridge: ObsStudioBridge, onDismiss: () -> Unit) {
         scope.launch {
             try {
                 val result = bridge.sceneSourceAction(action, params)
-                if (result.ok) { reload(); name = ""; renaming = null }
+                if (result.ok) {
+                    reload()
+                    name = ""
+                    renaming = null
+                    template = null
+                }
                 else error = result.error.ifEmpty { "No se pudo completar la operación." }
             } catch (_: Throwable) { error = "No se pudo completar la operación." }
             finally { busy = false }
@@ -73,11 +83,45 @@ fun SceneCollectionsDialog(bridge: ObsStudioBridge, onDismiss: () -> Unit) {
                 }
             }
         }
+        if (renaming == null && templates.isNotEmpty()) {
+            Box {
+                OutlinedButton(
+                    onClick = { showTemplates = true },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text(template?.let { "Plantilla: " + it.name } ?: "Elegir plantilla") }
+                DropdownMenu(expanded = showTemplates, onDismissRequest = { showTemplates = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Colección vacía") },
+                        onClick = {
+                            if (name == template?.name) name = ""
+                            template = null
+                            showTemplates = false
+                        },
+                    )
+                    templates.forEach { item ->
+                        DropdownMenuItem(
+                            text = { Column(Modifier.widthIn(max = 250.dp)) {
+                                Text(item.name)
+                                Text(item.description, style = MaterialTheme.typography.bodySmall,
+                                    color = ObsColors.TextSecondary)
+                            } },
+                            onClick = {
+                                if (name.isBlank() || name == template?.name) name = item.name
+                                template = item
+                                showTemplates = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
         OutlinedTextField(value = name, onValueChange = { name = it }, enabled = !busy,
             label = { Text(if (renaming == null) "Nueva colección" else "Nuevo nombre") }, modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(enabled = !busy && name.trim().isNotEmpty(), onClick = {
-                if (renaming == null) run("create_collection", mapOf("name" to name.trim()))
+                if (renaming == null) run("create_collection",
+                    mapOf("name" to name.trim(), "template" to (template?.id ?: "")))
                 else run("rename_collection", mapOf("oldName" to renaming, "name" to name.trim()))
             }) { Text(if (renaming == null) "Crear" else "Guardar nombre") }
             if (renaming != null) TextButton(onClick = { renaming = null; name = "" }, enabled = !busy) { Text("Cancelar edición") }

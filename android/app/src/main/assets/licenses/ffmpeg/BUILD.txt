@@ -1,0 +1,3 @@
+FFmpeg 8.0.1, LGPL version 3 or later (--enable-version3), built with mbedTLS 3.6.8 (Apache-2.0).
+--disable-gpl --disable-nonfree. Sources: https://ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz
+Build script: scripts/build-ffmpeg.sh in the OBS Android port source distribution.

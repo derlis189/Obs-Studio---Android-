@@ -1,0 +1,162 @@
+diff --git a/frontend/data/locale/en-US.ini b/frontend/data/locale/en-US.ini
+--- a/frontend/data/locale/en-US.ini
++++ b/frontend/data/locale/en-US.ini
+@@ -886,6 +886,10 @@
+ Basic.MainMenu.Profile="&Profile"
+ Basic.MainMenu.Profile.Import="Import Profile"
+ Basic.MainMenu.Profile.Export="Export Profile"
++Basic.MainMenu.SceneCollection.FromTemplate="From Template…"
++Basic.MainMenu.SceneCollection.TemplateChoose="Choose a template"
++Basic.MainMenu.SceneCollection.TemplateStopOutputs="Stop active outputs before creating a scene collection from a template."
++Basic.MainMenu.SceneCollection.TemplateError="Could not create the scene collection from the template."
+ Basic.MainMenu.SceneCollection.Import="Import Scene Collection"
+ Basic.MainMenu.SceneCollection.Export="Export Scene Collection"
+ Basic.MainMenu.SceneCollection.Remigrate="Reset Base Resolution"
+diff --git a/frontend/data/locale/es-ES.ini b/frontend/data/locale/es-ES.ini
+--- a/frontend/data/locale/es-ES.ini
++++ b/frontend/data/locale/es-ES.ini
+@@ -702,6 +702,10 @@
+ Basic.MainMenu.Profile="&Perfil"
+ Basic.MainMenu.Profile.Import="Importar perfil"
+ Basic.MainMenu.Profile.Export="Exportar perfil"
++Basic.MainMenu.SceneCollection.FromTemplate="Desde plantilla…"
++Basic.MainMenu.SceneCollection.TemplateChoose="Elige una plantilla"
++Basic.MainMenu.SceneCollection.TemplateStopOutputs="Detén las salidas activas antes de crear una colección desde una plantilla."
++Basic.MainMenu.SceneCollection.TemplateError="No se pudo crear la colección desde la plantilla."
+ Basic.MainMenu.SceneCollection.Import="Importar colección de escenas"
+ Basic.MainMenu.SceneCollection.Export="Exportar colección de escenas"
+ Basic.MainMenu.SceneCollection.Remigrate="Restablecer la resolución base"
+diff --git a/frontend/utility/platform-android.cpp b/frontend/utility/platform-android.cpp
+--- a/frontend/utility/platform-android.cpp
++++ b/frontend/utility/platform-android.cpp
+@@ -590,6 +590,20 @@
+ 	return home ? string(home) : string("/data/local/tmp");
+ }
+ 
++obs_data_array *GetAndroidSceneTemplates()
++{
++	using CatalogFn = obs_data_array *(*)();
++	static auto fn = reinterpret_cast<CatalogFn>(dlsym(FindAndroidJniHandle(), "obs_android_get_scene_templates"));
++	return fn ? fn() : nullptr;
++}
++
++obs_data *BuildAndroidSceneTemplate(const char *id, const char *name)
++{
++	using BuildFn = obs_data *(*)(const char *, const char *);
++	static auto fn = reinterpret_cast<BuildFn>(dlsym(FindAndroidJniHandle(), "obs_android_build_scene_template"));
++	return fn ? fn(id, name) : nullptr;
++}
++
+ vector<string> GetPreferredLocales()
+ {
+ 	return {"es-ES", "en-US"};
+diff --git a/frontend/utility/platform.hpp b/frontend/utility/platform.hpp
+--- a/frontend/utility/platform.hpp
++++ b/frontend/utility/platform.hpp
+@@ -23,6 +23,13 @@
+ #include <vector>
+ 
+ class QWidget;
++
++#ifdef __ANDROID__
++struct obs_data;
++struct obs_data_array;
++obs_data_array *GetAndroidSceneTemplates();
++obs_data *BuildAndroidSceneTemplate(const char *id, const char *name);
++#endif
+ 
+ /* Gets the path of obs-studio specific data files (such as locale) */
+ bool GetDataFilePath(const char *data, std::string &path);
+diff --git a/frontend/widgets/OBSBasic_SceneCollections.cpp b/frontend/widgets/OBSBasic_SceneCollections.cpp
+--- a/frontend/widgets/OBSBasic_SceneCollections.cpp
++++ b/frontend/widgets/OBSBasic_SceneCollections.cpp
+@@ -25,6 +25,11 @@
+ #include <qt-wrappers.hpp>
+ 
+ #include <QDir>
++
++#ifdef __ANDROID__
++#include <utility/platform.hpp>
++#include <QInputDialog>
++#endif
+ 
+ #include <filesystem>
+ #include <string>
+@@ -376,6 +381,77 @@
+ void OBSBasic::RefreshSceneCollections(bool refreshCache)
+ {
+ 	std::string_view currentCollectionName{config_get_string(App()->GetUserConfig(), "Basic", "SceneCollection")};
++
++#ifdef __ANDROID__
++	if (!ui->sceneCollectionMenu->findChild<QAction *>("actionAndroidSceneTemplate")) {
++		auto *action = new QAction(QTStr("Basic.MainMenu.SceneCollection.FromTemplate"), ui->sceneCollectionMenu);
++		action->setObjectName("actionAndroidSceneTemplate");
++		ui->sceneCollectionMenu->insertAction(ui->actionDupSceneCollection, action);
++		connect(ui->sceneCollectionMenu, &QMenu::aboutToShow, action,
++			[action] { action->setEnabled(!obs_video_active()); });
++		connect(action, &QAction::triggered, this, [this] {
++			const auto title = QTStr("Basic.MainMenu.SceneCollection.FromTemplate");
++			auto warn = [this, &title](const char *key) { OBSMessageBox::warning(this, title, QTStr(key)); };
++			if (obs_video_active()) {
++				warn("Basic.MainMenu.SceneCollection.TemplateStopOutputs");
++				return;
++			}
++
++			OBSDataArrayAutoRelease templates = GetAndroidSceneTemplates();
++			QStringList choices;
++			std::vector<std::string> ids;
++			for (size_t i = 0; i < obs_data_array_count(templates); ++i) {
++				OBSDataAutoRelease entry = obs_data_array_item(templates, i);
++				choices.append(QString::fromUtf8(obs_data_get_string(entry, "name")));
++				ids.emplace_back(obs_data_get_string(entry, "id"));
++			}
++			if (choices.isEmpty()) {
++				warn("Basic.MainMenu.SceneCollection.TemplateError");
++				return;
++			}
++			bool accepted = false;
++			const QString choice = QInputDialog::getItem(this, title,
++				QTStr("Basic.MainMenu.SceneCollection.TemplateChoose"), choices, 0, false, &accepted);
++			const qsizetype selected = choices.indexOf(choice);
++			if (!accepted || selected < 0)
++				return;
++
++			const OBSPromptRequest request{Str("Basic.Main.AddSceneCollection.Title"),
++						       Str("Basic.Main.AddSceneCollection.Text"), choice.toStdString()};
++			const auto result = PromptForName(request, [this](const OBSPromptResult &candidate) {
++				return !GetSceneCollectionByName(candidate.promptValue);
++			});
++			if (!result.success)
++				return;
++			if (obs_video_active()) {
++				warn("Basic.MainMenu.SceneCollection.TemplateStopOutputs");
++				return;
++			}
++
++			try {
++				OBSDataAutoRelease data = BuildAndroidSceneTemplate(ids[size_t(selected)].c_str(),
++										  result.promptValue.c_str());
++				if (!data) {
++					warn("Basic.MainMenu.SceneCollection.TemplateError");
++					return;
++				}
++				SceneCollection &collection = CreateSceneCollection(result.promptValue);
++				if (!obs_data_save_json_safe(data, collection.getFilePathString().c_str(), "tmp", nullptr)) {
++					collections.erase(result.promptValue);
++					warn("Basic.MainMenu.SceneCollection.TemplateError");
++					return;
++				}
++				OnEvent(OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING);
++				ActivateSceneCollection(collection);
++				blog(LOG_INFO, "Created scene collection '%s' from Android template '%s'",
++				     result.promptValue.c_str(), ids[size_t(selected)].c_str());
++			} catch (const std::exception &error) {
++				blog(LOG_ERROR, "Android scene template: %s", error.what());
++				warn("Basic.MainMenu.SceneCollection.TemplateError");
++			}
++		});
++	}
++#endif
+ 
+ 	QList<QAction *> menuActions = ui->sceneCollectionMenu->actions();
+ 

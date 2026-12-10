@@ -34,7 +34,7 @@ public final class EgmRegressionActivity extends Activity {
     public static void onRecordingFinished(String path) {
         if (path != null && !path.isEmpty()) {
             recordingFinishedCallbacks.incrementAndGet();
-            if (new File(path).getName().startsWith("OBS_")) {
+            if (new File(path).getName().startsWith("OBS_") && path.endsWith(".mp4")) {
                 android.media.MediaExtractor extractor = new android.media.MediaExtractor();
                 try {
                     extractor.setDataSource(path);

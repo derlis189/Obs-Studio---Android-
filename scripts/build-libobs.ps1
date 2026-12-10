@@ -60,7 +60,7 @@ $result = Invoke-Recorded $cmake $common (Join-Path $logs 'libobs-configure.log'
 if ($result.exitCode) { throw "OBS configure failed: $($result.log)" }
 $targets = @('libobs', 'obs-android-core-test')
 if (-not $CoreOnly) { $targets += @('libobs-opengl', 'image-source', 'obs-transitions', 'obs-android-graphics-test') }
-if ($Streaming) { $targets += @('obs-outputs', 'obs-android-media-probe') }
+if ($Streaming) { $targets += @('obs-outputs', 'obs-x264', 'obs-android-media-probe') }
 if ($Editor) { $targets += @('obs-filters', 'obs-ffmpeg', 'vlc-video') }
 if ($Editor) { $targets += 'obs-advanced-masks' }
 if ($Editor) { $targets += 'obs-stroke-glow-shadow' }

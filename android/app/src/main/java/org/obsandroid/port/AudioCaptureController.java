@@ -33,6 +33,7 @@ final class AudioCaptureController {
     private volatile boolean running;
     private AudioRecord recorder;
     private Thread thread;
+    private BluetoothMicRoute bluetoothRoute;
     private final Object lifecycle = new Object();
 
     AudioCaptureController(MediaProjection projection, Runnable failure) {
@@ -329,6 +330,11 @@ final class AudioCaptureController {
         return (ext && !webcam) ? new int[]{2, 1} : new int[]{1, 2};
     }
 
+    static boolean needsBluetoothPermission(Context context, String spec) {
+        return Build.VERSION.SDK_INT >= 31 && BluetoothMicRoute.isBluetooth(
+            new AudioCaptureController(context, null, spec, () -> {}).findPreferredDevice());
+    }
+
     @SuppressWarnings("MissingPermission") void start() {
         running = true;
         EngineRuntime.EXECUTOR.execute(() -> {
@@ -340,11 +346,12 @@ final class AudioCaptureController {
                     int sampleRate = 48000;
                     if (projection == null) {
                         AudioDeviceInfo preferred = findPreferredDevice();
+                        bluetoothRoute = BluetoothMicRoute.acquire(context.getSystemService(AudioManager.class), preferred);
                         boolean ext = preferred != null && isUsbOrExternalAudio(preferred.getType());
                         boolean webcam = preferred != null && isWebcamAudioDevice(context, preferred);
                         List<Integer> rates = candidateSampleRates(preferred);
                         int[] chOrder = candidateChannels(preferred, ext, webcam);
-                        int[] srcOrder = ext
+                        int[] srcOrder = bluetoothRoute != null ? new int[]{MediaRecorder.AudioSource.VOICE_COMMUNICATION} : ext
                             ? new int[]{MediaRecorder.AudioSource.UNPROCESSED, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT, MediaRecorder.AudioSource.CAMCORDER}
                             : new int[]{MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT, MediaRecorder.AudioSource.CAMCORDER};
                         // For USB/external audio devices (interfaces AND webcams), try channelIndexMask first!
@@ -433,6 +440,7 @@ final class AudioCaptureController {
                                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                                .excludeUid(android.os.Process.myUid())
                                 .build())
                             .build();
                         sampleRate = recorder.getSampleRate();
@@ -452,6 +460,7 @@ final class AudioCaptureController {
                         + " routed=" + (routed != null ? (routed.getProductName() + " id=" + routed.getId() + " type=" + routed.getType()) : "null")
                         + " sampleRate=" + finalSr + " channels=" + finalChannels);
                 } catch (Exception error) {
+                    if (bluetoothRoute != null) { bluetoothRoute.close(); bluetoothRoute = null; }
                     Log.e("ObsAudio", "Audio capture start failed", error);
                     failure.run();
                 }
@@ -521,6 +530,9 @@ final class AudioCaptureController {
             }
         }
         if (!workerStopped) Log.e("ObsAudio", "Audio producer did not stop within 1500 ms (kind=" + kind + ")");
+        synchronized (lifecycle) {
+            if (bluetoothRoute != null) { bluetoothRoute.close(); bluetoothRoute = null; }
+        }
         if (notifyDisable) {
             EngineRuntime.EXECUTOR.execute(() -> NativeBridge.enableCapture(kind, false));
         }

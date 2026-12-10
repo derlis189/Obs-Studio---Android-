@@ -13,5 +13,5 @@ void obs_flutter_stop_main_stream_if_active();
 bool obs_flutter_is_main_stream_active();
 std::string obs_flutter_list_collections_json();
 bool obs_flutter_switch_collection(const std::string &name, std::string &errOut);
-bool obs_flutter_create_collection(const std::string &name, std::string &errOut);
+bool obs_flutter_create_collection(const std::string &name, std::string &errOut, const std::string &templateId = {});
 bool obs_flutter_rename_collection(const std::string &oldName, const std::string &newName, std::string &errOut);

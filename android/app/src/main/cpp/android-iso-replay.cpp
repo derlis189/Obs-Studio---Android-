@@ -695,8 +695,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_iso_start(con
                             if (g_iso_shared_aenc) tr.a_enc = obs_encoder_get_ref(g_iso_shared_aenc);
                             obs_data_t *os = obs_data_create();
                             obs_data_set_string(os, "path", tr.file_path.c_str());
-                            obs_data_set_string(os, "muxer_settings", "movflags=frag_keyframe+empty_moov+faststart");
-                            tr.output = obs_output_create("ffmpeg_muxer", "iso_mosaic_mux", os, nullptr);
+                            tr.output = obs_output_create("mp4_output", "iso_mosaic_mux", os, nullptr);
                             obs_data_release(os);
                             if (tr.output) {
                                 obs_output_set_video_encoder(tr.output, tr.v_enc);
@@ -757,9 +756,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_iso_start(con
 
             obs_data_t *os = obs_data_create();
             obs_data_set_string(os, "path", tr.file_path.c_str());
-            obs_data_set_string(os, "muxer_settings", "movflags=frag_keyframe+empty_moov+faststart");
             std::string oname = "iso_mux_" + std::to_string(idx);
-            tr.output = obs_output_create("ffmpeg_muxer", oname.c_str(), os, nullptr);
+            tr.output = obs_output_create("mp4_output", oname.c_str(), os, nullptr);
             obs_data_release(os);
             if (!tr.output) {
                 release_iso_track(tr);

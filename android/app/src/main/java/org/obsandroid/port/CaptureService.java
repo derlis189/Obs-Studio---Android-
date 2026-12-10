@@ -138,9 +138,28 @@ public final class CaptureService extends Service {
     static boolean hasHardwareOrBroadcastForeground() {
         return cameraActive || microphoneActive || screenActive || uvcActive || qtBroadcastActive;
     }
+    static void startAction(android.content.Context ctx, Intent intent, boolean requireForeground) {
+        if (ctx == null || intent == null) return;
+        if (requireForeground && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            try {
+                ctx.startForegroundService(intent);
+                return;
+            } catch (Throwable ignored) {}
+        }
+        try {
+            ctx.startService(intent);
+        } catch (Throwable t) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent);
+            } else {
+                throw t;
+            }
+        }
+    }
     static boolean needsCameraRecovery() {
         CaptureService svc = instance;
-        return cameraDesired && (!cameraActive || svc == null || (!svc.routedCameraMode && svc.camera == null));
+        return cameraDesired && (!cameraActive || svc == null
+            || (svc.routedCameraMode ? !svc.cameraGroup.isHealthy() : svc.camera == null));
     }
     @Override public void onCreate() {
         super.onCreate();
@@ -148,8 +167,11 @@ public final class CaptureService extends Service {
         cameraGroup = new CameraGroup(this, main, STOP_EXECUTOR, () -> !nativeShutdownRequested && routedCameraMode,
             active -> {
                 if (!routedCameraMode || nativeShutdownRequested) return;
-                cameraActive = active;
-                if (!active) VtuberSourceManager.onMainCameraStateChanged(this, false);
+                // Retain cameraActive (and FOREGROUND_SERVICE_TYPE_CAMERA) while cameraDesired is true
+                // so Android 14-17 allows background camera recovery if HAL disconnects under heavy load.
+                boolean nextActive = active || cameraDesired;
+                cameraActive = nextActive;
+                if (!nextActive) VtuberSourceManager.onMainCameraStateChanged(this, false);
                 foreground();
             });
         wakeLock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "obsandroid:capture");
@@ -262,7 +284,12 @@ public final class CaptureService extends Service {
         int specialFlag = android.os.Build.VERSION.SDK_INT >= 34 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE : 0;
         // Include SPECIAL_USE upfront alongside hardware/broadcast FGS types on API 34+ so transitioning
         // to background or toggling broadcast/recording never triggers a background FGS type mutation.
-        int types = (cameraActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0) |
+        // Also retain already-acquired CAMERA capability while projection/broadcast is running so
+        // scene switches or transient HAL reconnects in the background keep Camera2 access.
+        boolean keepCameraType = cameraActive || (foregroundStarted
+            && (activeForegroundTypes & ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) != 0
+            && (screenActive || qtBroadcastActive || microphoneActive));
+        int types = (keepCameraType ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0) |
             (microphoneActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0) |
             (screenActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0) |
             specialFlag;
@@ -339,10 +366,11 @@ public final class CaptureService extends Service {
                 CameraController c = camera;
                 camera = null;
                 stopCameraAsync(c);
-                if (cameraDesired && !nativeShutdownRequested && cameraRetryAttempt < 4) {
-                    long delayMs = 1000L << cameraRetryAttempt; // 1s, 2s, 4s, 8s
+                if (cameraDesired && !nativeShutdownRequested) {
+                    int shift = Math.min(cameraRetryAttempt, 4);
+                    long delayMs = 1000L << shift; // 1s, 2s, 4s, 8s, 16s capped backoff
                     cameraRetryAttempt++;
-                    Log.w("ObsCaptureService", "Camera interrupted unexpectedly; scheduling auto-reconnect in " + delayMs + "ms (attempt " + cameraRetryAttempt + "/4)");
+                    Log.w("ObsCaptureService", "Camera interrupted unexpectedly; scheduling auto-reconnect in " + delayMs + "ms (attempt " + cameraRetryAttempt + ")");
                     main.removeCallbacks(cameraRetryRunnable);
                     main.postDelayed(cameraRetryRunnable, delayMs);
                     // Keep cameraActive=true during retry window so FOREGROUND_SERVICE_TYPE_CAMERA stays alive
@@ -402,6 +430,10 @@ public final class CaptureService extends Service {
             }
             if (CAMERA_RECOVER.equals(action)) {
                 if (routedCameraMode) {
+                    if (cameraDesired && !cameraActive) {
+                        cameraActive = true;
+                        foreground();
+                    }
                     cameraGroup.recover();
                     return START_NOT_STICKY;
                 }
@@ -638,7 +670,7 @@ public final class CaptureService extends Service {
         Log.w("ObsCaptureService", "Foreground service type timeout (fgsType=" + fgsType + ", startId=" + startId + ")");
         if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) != 0 && cameraActive) {
             cameraActive = false;
-            if (routedCameraMode) cameraGroup.stop();
+            if (routedCameraMode) cameraGroup.suspend();
             CameraController oldCam = camera; camera = null;
             stopCameraAsync(oldCam);
         }

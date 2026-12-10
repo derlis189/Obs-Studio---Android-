@@ -5,6 +5,7 @@
 #include <android/hardware_buffer_jni.h>
 #include <obs.h>
 #include <util/platform-android.h>
+#include <util/platform.h>
 #include <nlohmann/json.hpp>
 #include <array>
 #include <atomic>
@@ -18,6 +19,11 @@
 #include "obs-flutter-engine.h"
 #include "android-iso-replay.h"
 #include "android-multistream.h"
+#include "android-frontend-api-shim.h"
+#include "android-uvc-clock.h"
+extern "C" {
+#include <libavformat/avformat.h>
+}
 
 extern "C" {
 jboolean Java_org_obsandroid_port_NativeBridge_flutterStartEngine(JNIEnv *, jclass, jstring, jstring, jstring);
@@ -29,6 +35,8 @@ jint Java_org_obsandroid_port_NativeBridge_cameraHardwareBuffer(
 jstring Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *, jclass, jstring);
 jstring Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *, jclass, jstring);
 jstring Java_org_obsandroid_port_NativeBridge_flutterGetState(JNIEnv *, jclass);
+jstring Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *, jclass, jstring);
+jstring Java_org_obsandroid_port_NativeBridge_flutterGetCollections(JNIEnv *, jclass);
 jboolean Java_org_obsandroid_port_NativeBridge_attachFlutterStudioPreview(JNIEnv *, jclass, jobject, jint, jint);
 void Java_org_obsandroid_port_NativeBridge_detachFlutterStudioPreview(JNIEnv *, jclass);
 jboolean Java_org_obsandroid_port_NativeBridge_beginUiSwitch(JNIEnv *, jclass);
@@ -321,7 +329,7 @@ Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jst
             "[Video]\nBaseCX=320\nBaseCY=240\nOutputCX=320\nOutputCY=240\nFPSCommon=30\n"
             "[Output]\nMode=Advanced\n"
             "[SimpleOutput]\nStreamEncoder=qt-simple-sentinel\nRecEncoder=qt-rec-sentinel\nVBitrate=1234\nRecTracks=1\nRecFormat2=flv\nFilePath=/qt-simple-path\n"
-            "[AdvOut]\nEncoder=android_mediacodec_h264\nRecEncoder=qt-advanced-rec-sentinel\nRecFormat2=mkv\nFFVBitrate=9876\nRecTracks=3\nRecFilePath=" + str(env, files) + "/direct-recordings\n";
+            "[AdvOut]\nEncoder=android_mediacodec_h264\nRecEncoder=qt-advanced-rec-sentinel\nRecFormat2=hybrid_mp4\nFFVBitrate=9876\nRecTracks=3\nRecFilePath=" + str(env, files) + "/direct-recordings\n";
         write(root + "/basic/profiles/Audit/basic.ini", basicConfig);
         write(root + "/basic/profiles/Audit/streamEncoder.json", R"({"bitrate":2700,"sentinel":"keep"})");
         std::string service = R"({"type":"rtmp_custom","settings":{"server":"rtmp://example.invalid/test","key":"synthetic","use_auth":true,"username":"synthetic-user","password":"synthetic-password","extra":"keep"},"custom":"keep"})";
@@ -384,6 +392,54 @@ Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jst
             report["shader_filter_pixelation_and_mirror_pixels"] = true;
             require(test_camera_orientation(env), "Camera source rotation or live toggle did not match");
             report["camera_rotation_source_pixels_dimensions_and_toggle"] = true;
+            const auto collectionsJson = [&] {
+                auto raw = Java_org_obsandroid_port_NativeBridge_flutterGetCollections(env, nullptr);
+                auto data = json::parse(str(env, raw));
+                env->DeleteLocalRef(raw);
+                return data;
+            };
+            const std::array<const char *, 6> expectedSources{
+                "Pantalla del juego", "Cámara del escenario", "Texto bíblico",
+                "Marcador", "Cámara del invitado", "Vista del recorrido"};
+            const auto templates = collectionsJson().at("templates");
+            require(templates.size() == expectedSources.size(), "Template catalog is incomplete");
+            auto createdTemplates = json::array();
+            for (size_t i = 0; i < templates.size(); ++i) {
+                const std::string id = templates[i].at("id");
+                const std::string name = "Plantilla QA " + id;
+                call(env, Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction,
+                    {{"action", "create_collection"}, {"name", name}, {"template", id}});
+                auto current = collectionsJson().at("current").get<std::string>();
+                auto saved = json::parse(read(root + "/basic/scenes/" + current));
+                require(saved.value("name", "") == name && saved.value("current_program_scene", "") == "Inicio",
+                        "Template did not open on its intro scene");
+                auto *special = obs_get_source_by_name(expectedSources[i]);
+                auto *intro = obs_get_source_by_name("Inicio");
+                auto *mic = obs_get_source_by_name("Micrófono");
+                require(special && intro && mic, "Template source registrations did not load");
+                auto *micSettings = obs_source_get_settings(mic);
+                require(!obs_data_get_bool(micSettings, "enabled"), "Template unexpectedly activated the microphone");
+                obs_data_release(micSettings);
+                obs_source_release(mic);
+                auto *introScene = obs_scene_from_source(intro);
+                auto *titleItem = introScene ? obs_scene_find_source(introScene, "Título · Inicio") : nullptr;
+                require(titleItem != nullptr, "Template intro title could not be loaded");
+                vec2 bounds{};
+                obs_sceneitem_get_bounds(titleItem, &bounds);
+                require(bounds.x > 0.0f && bounds.y > 0.0f, "Template did not scale to the canvas");
+                obs_source_release(intro);
+                obs_source_release(special);
+                createdTemplates.push_back(id);
+            }
+            require(!obs_flutter_create_collection("Plantilla QA gaming", error, "gaming"),
+                    "Creating a template replaced an existing collection");
+            require(!obs_flutter_create_collection("Plantilla QA inválida", error, "no-such-template"),
+                    "Unknown template created a collection");
+            require(obs_flutter_switch_collection("B", error), "Existing collection did not reopen after creating templates");
+            auto *originalSource = obs_get_source_by_name("Color");
+            require(originalSource != nullptr, "Template creation changed the existing collection");
+            obs_source_release(originalSource);
+            report["collection_templates_created_and_restored"] = std::move(createdTemplates);
 
             Java_org_obsandroid_port_NativeBridge_flutterStopEngine(env, nullptr);
             report["pass"] = true;
@@ -471,6 +527,102 @@ Java_org_obsandroid_port_EgmRegressionActivity_runProbe(JNIEnv *env, jclass, jst
         require(report["recording_files"].size() == 2, "recording restart reused or lost a file");
         report["keepalive_preserved_while_recording"] = true;
         report["recording_tracks"] = 3; // One video and two independently assigned audio tracks.
+        report["p2_muxer_files"] = json::array();
+        for (const char *format : {"mkv", "ts"}) {
+            call(env, Java_org_obsandroid_port_NativeBridge_flutterSaveSettings, {{"recFormat", format}});
+            call(env, Java_org_obsandroid_port_NativeBridge_flutterExecuteAction, {{"action", "toggle_record"}});
+            std::this_thread::sleep_for(1600ms);
+            call(env, Java_org_obsandroid_port_NativeBridge_flutterExecuteAction, {{"action", "stop_record"}});
+            bool found = false;
+            for (const auto &entry : std::filesystem::directory_iterator(str(env, files) + "/direct-recordings")) {
+                if (entry.path().extension() != std::string(".") + format) continue;
+                AVFormatContext *media = nullptr;
+                require(avformat_open_input(&media, entry.path().string().c_str(), nullptr, nullptr) >= 0, "P2 muxer output cannot be opened");
+                require(avformat_find_stream_info(media, nullptr) >= 0, "P2 muxer stream info unavailable");
+                require(media->nb_streams == 3, "P2 muxer lost an audio track");
+                AVPacket *packet = av_packet_alloc(); unsigned count = 0;
+                while (av_read_frame(media, packet) >= 0) { ++count; av_packet_unref(packet); }
+                av_packet_free(&packet); avformat_close_input(&media);
+                require(count > 30, "P2 muxer did not preserve encoded packets");
+                report["p2_muxer_files"].push_back(entry.path().string()); found = true;
+            }
+            require(found, "P2 muxer did not create its requested format");
+        }
+        call(env, Java_org_obsandroid_port_NativeBridge_flutterSaveSettings, {{"recFormat", "mp4"}});
+        // Share the actual running recording encoders with standard replay and HLS outputs.
+        call(env, Java_org_obsandroid_port_NativeBridge_flutterExecuteAction, {{"action", "toggle_record"}});
+        obs_output_t *mainRecording = obs_frontend_get_recording_output();
+        require(mainRecording != nullptr, "Frontend recording-output reference missing");
+        for (bool replay : {true, false}) {
+            std::string directory = str(env, files) + "/p2-" + (replay ? "replay" : "hls");
+            std::filesystem::create_directories(directory);
+            obs_data_t *settings = obs_data_create();
+            obs_data_set_string(settings, "path", (directory + "/playlist.m3u8").c_str());
+            obs_data_set_string(settings, "directory", directory.c_str());
+            obs_data_set_string(settings, "extension", "mkv");
+            obs_data_set_int(settings, "max_time_sec", 3); obs_data_set_int(settings, "max_size_mb", 16);
+            obs_output_t *output = obs_output_create(replay ? "replay_buffer" : "ffmpeg_muxer", "P2 muxer test", settings, nullptr);
+            obs_data_release(settings); require(output != nullptr, "P2 muxer output is not registered");
+            obs_output_set_video_encoder(output, obs_output_get_video_encoder(mainRecording));
+            for (size_t i = 0; i < 6; ++i) if (auto *encoder = obs_output_get_audio_encoder(mainRecording, i)) obs_output_set_audio_encoder(output, encoder, i);
+            std::atomic<int> stopped{-999};
+            auto stopCallback = [](void *data, calldata_t *cd) { static_cast<std::atomic<int> *>(data)->store(int(calldata_int(cd, "code"))); };
+            signal_handler_connect(obs_output_get_signal_handler(output), "stop", stopCallback, &stopped);
+            require(obs_output_start(output), "P2 shared-encoder output did not start");
+            std::this_thread::sleep_for(3200ms);
+            std::string resultPath = directory + "/playlist.m3u8";
+            if (replay) {
+                calldata_t request; calldata_init(&request);
+                proc_handler_call(obs_output_get_proc_handler(output), "save", &request);
+                for (int poll = 0; poll < 500; ++poll) {
+                    proc_handler_call(obs_output_get_proc_handler(output), "get_last_replay", &request);
+                    resultPath = calldata_string(&request, "path");
+                    if (!resultPath.empty()) break;
+                    std::this_thread::sleep_for(10ms);
+                }
+                calldata_free(&request); require(!resultPath.empty(), "Standard replay did not save a clip");
+            }
+            obs_output_stop(output);
+            for (int poll = 0; poll < 500 && (obs_output_active(output) || stopped.load() == -999); ++poll) std::this_thread::sleep_for(10ms);
+            require(stopped.load() == OBS_OUTPUT_SUCCESS, "P2 replay/HLS stop did not finalize successfully");
+            signal_handler_disconnect(obs_output_get_signal_handler(output), "stop", stopCallback, &stopped);
+            obs_output_release(output);
+            AVFormatContext *media = nullptr;
+            require(avformat_open_input(&media, resultPath.c_str(), nullptr, nullptr) >= 0, "Replay/HLS cannot be reopened");
+            require(avformat_find_stream_info(media, nullptr) >= 0 && media->nb_streams == 3, "Replay/HLS lost selected tracks");
+            avformat_close_input(&media);
+            report[replay ? "p2_standard_replay" : "p2_hls_playlist"] = resultPath;
+            require(obs_output_active(mainRecording), "Stopping replay/HLS interrupted the shared recording");
+        }
+        obs_output_release(mainRecording);
+        call(env, Java_org_obsandroid_port_NativeBridge_flutterExecuteAction, {{"action", "stop_record"}});
+        obs_frontend_source_list frontendScenes{};
+        obs_frontend_get_scenes(&frontendScenes);
+        require(frontendScenes.sources.num > 0, "Mobile frontend API has no scenes");
+        obs_source_t *program = obs_frontend_get_current_scene();
+        require(program != nullptr, "Mobile frontend API has no current scene");
+        obs_source_release(program); obs_frontend_source_list_free(&frontendScenes);
+        std::atomic<unsigned> frontendEvents{0};
+        auto eventCallback = [](obs_frontend_event event, void *data) {
+            if (event == OBS_FRONTEND_EVENT_TRANSITION_DURATION_CHANGED) {
+                obs_source_t *current = obs_frontend_get_current_scene(); // Reentrant query from plugin callback.
+                if (current) { ++*static_cast<std::atomic<unsigned> *>(data); obs_source_release(current); }
+            }
+        };
+        obs_frontend_add_event_callback(eventCallback, &frontendEvents);
+        obs_frontend_add_event_callback(eventCallback, &frontendEvents);
+        obs_frontend_set_transition_duration(350);
+        for (int poll = 0; poll < 500 && frontendEvents.load() == 0; ++poll) std::this_thread::sleep_for(10ms);
+        require(frontendEvents.load() > 0, "Mobile frontend event callback not delivered");
+        obs_frontend_remove_event_callback(eventCallback, &frontendEvents);
+        require(frontendEvents.load() == 1, "Mobile frontend callback was duplicated");
+        report["p2_frontend_scenes_and_reentrant_events"] = true;
+        require(read("/proc/self/maps").find("/libQt6") == std::string::npos, "Mobile frontend loaded native Qt libraries");
+        report["p2_headless_without_qt_libraries"] = true;
+        AndroidUvcClock uvcClock;
+        uint64_t timestamp = uvcClock.timestamp(0xfffffff0, 90000, 1000000000);
+        require(uvcClock.timestamp(0x00000ba8, 90000, 1033333333) > timestamp, "UVC clock failed 32-bit wrap");
+        report["p2_uvc_wrapping_clock"] = true;
 
         Java_org_obsandroid_port_NativeBridge_flutterStopEngine(env, nullptr);
         std::string simpleConfig = basicConfig;
@@ -800,4 +952,23 @@ extern "C" JNIEXPORT void JNICALL
 Java_org_obsandroid_port_CameraPairRegression_releaseSources(JNIEnv *, jclass)
 {
     release_camera_pair();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_PipProbeActivity_writeSafFile(JNIEnv *env, jclass, jstring path) {
+    std::string filename = str(env, path); FILE *file = os_fopen(filename.c_str(), "wb");
+    if (!file) return JNI_FALSE;
+    const unsigned char bytes[] = {1, 2, 3, 4}; unsigned char replacement = 9;
+    bool ok = fwrite(bytes, 1, 4, file) == 4 && os_fseeki64(file, 2, SEEK_SET) == 0 && fwrite(&replacement, 1, 1, file) == 1;
+    return fclose(file) == 0 && ok ? JNI_TRUE : JNI_FALSE;
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_PipProbeActivity_colorScene(JNIEnv *, jclass) {
+    auto *settings = obs_data_create(); obs_data_set_int(settings, "color", 0xff804020);
+    obs_data_set_int(settings, "width", 1280); obs_data_set_int(settings, "height", 720);
+    auto *color = obs_source_create("color_source_v3", "PiP color", settings, nullptr); obs_data_release(settings);
+    auto *scene = obs_scene_create("PiP probe");
+    if (!color || !scene) { obs_source_release(color); obs_scene_release(scene); return JNI_FALSE; }
+    obs_scene_add(scene, color); obs_source_release(color);
+    obs_flutter_switch_scene_by_name("PiP probe"); obs_scene_release(scene); return JNI_TRUE;
 }

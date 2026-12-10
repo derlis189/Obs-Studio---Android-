@@ -21,7 +21,7 @@ Todas las versiones y revisiones exactas de las bibliotecas de terceros compilad
 
 | Dependencia | Versión fijada | Rol en el port Android ARM64 |
 | --- | --- | --- |
-| FFmpeg | `8.0.1` (LGPL base sin `--enable-nonfree`) | Decodificación, muxer MP4/RTMP, resampler de audio |
+| FFmpeg | `8.0.1` (LGPLv3+ con mbedTLS, `--enable-version3`, sin `--enable-nonfree`) | Decodificación, muxer MP4/RTMP, resampler de audio |
 | jansson | `2.14` | Persistencia JSON del núcleo `libobs` |
 | SIMDe | `0.8.2` | Traducción NEON ARM64 de intrínsecos SIMD |
 | Uthash | `2.3.0` | Tablas hash y listas internas de `libobs` |

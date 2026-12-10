@@ -6,9 +6,12 @@
 #include <aaudio/AAudio.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <thread>
 #include <vector>
 #include <cstdio>
 
@@ -22,21 +25,51 @@ constexpr uint32_t kRingMask = kRingFrames - 1;
 
 struct AudioMonitorFilter {
     obs_source_t *context{nullptr};
-    std::mutex stream_mutex;
     AAudioStream *stream{nullptr};
     int32_t stream_rate{48000};
     std::atomic<bool> enabled{true};
     std::atomic<float> gain{1.0f};
     std::atomic<bool> stream_open{false};
+    std::atomic<int32_t> open_rate{0};
+    std::atomic<int32_t> desired_rate{48000};
     std::atomic<bool> disconnected{false};
+    std::atomic<bool> stop_worker{false};
+    std::atomic<bool> worker_kick_pending{false};
+    std::mutex ctrl_mutex;
+    std::condition_variable ctrl_cv;
+    std::thread worker;
     AudioBufferPolicy buffer_policy;
     uint64_t last_health_ns{};
     int applied_buffer_frames{};
 
     // SPSC lock-free ring buffer (interleaved stereo float32)
+    // Invariant: write_pos is strictly owned by OBS audio thread (monitor_filter_audio);
+    // read_pos is owned by AAudio callback while stream is running, and synced to write_pos
+    // by worker_loop only while stream is stopped.
     float ring[kRingFrames * 2]{};
     std::atomic<uint32_t> write_pos{0};
     std::atomic<uint32_t> read_pos{0};
+
+    void start_worker() {
+        stop_worker.store(false, std::memory_order_release);
+        worker = std::thread([this]() { worker_loop(); });
+    }
+
+    void stop_and_join_worker() {
+        stop_worker.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(ctrl_mutex);
+            worker_kick_pending.store(true, std::memory_order_release);
+        }
+        ctrl_cv.notify_all();
+        if (worker.joinable()) worker.join();
+    }
+
+    void kick_worker() {
+        if (!worker_kick_pending.exchange(true, std::memory_order_acq_rel)) {
+            ctrl_cv.notify_one();
+        }
+    }
 
     static aaudio_data_callback_result_t on_audio_data(
         AAudioStream *, void *user_data, void *audio_data, int32_t num_frames) {
@@ -72,10 +105,14 @@ struct AudioMonitorFilter {
     }
 
     static void on_error(AAudioStream *, void *data, aaudio_result_t) {
-        static_cast<AudioMonitorFilter *>(data)->disconnected.store(true, std::memory_order_release);
+        auto *self = static_cast<AudioMonitorFilter *>(data);
+        if (!self) return;
+        self->disconnected.store(true, std::memory_order_release);
+        self->kick_worker();
     }
 
-    void update_health() {
+    void update_health_on_worker() {
+        if (!stream) return;
         const uint64_t now = os_gettime_ns();
         if (now - last_health_ns < 1000000000ULL) return;
         last_health_ns = now;
@@ -89,30 +126,20 @@ struct AudioMonitorFilter {
         }
     }
 
-    void close_stream() {
-        std::lock_guard<std::mutex> lock(stream_mutex);
+    void close_stream_on_worker() {
+        stream_open.store(false, std::memory_order_release);
+        open_rate.store(0, std::memory_order_relaxed);
         if (stream) {
             AAudioStream_requestStop(stream);
             AAudioStream_close(stream);
             stream = nullptr;
         }
-        stream_open.store(false, std::memory_order_release);
-        write_pos.store(0, std::memory_order_relaxed);
-        read_pos.store(0, std::memory_order_relaxed);
+        // Catch up read_pos while AAudio callback is stopped so reopen starts fresh without touching write_pos.
+        read_pos.store(write_pos.load(std::memory_order_acquire), std::memory_order_release);
     }
 
-    bool ensure_stream(int32_t sample_rate) {
-        // Producer and lifecycle operations hold stream_mutex; callback is lock-free.
-        if (stream_open.load(std::memory_order_acquire) && stream_rate == sample_rate && !disconnected.load()) {
-            update_health();
-            return true;
-        }
-        if (stream) {
-            AAudioStream_requestStop(stream);
-            AAudioStream_close(stream);
-            stream = nullptr;
-            stream_open.store(false, std::memory_order_release);
-        }
+    bool open_stream_on_worker(int32_t sample_rate) {
+        close_stream_on_worker();
         AAudioStreamBuilder *builder = nullptr;
         if (AAudio_createStreamBuilder(&builder) != AAUDIO_OK || !builder) return false;
         AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
@@ -121,6 +148,7 @@ struct AudioMonitorFilter {
         AAudioStreamBuilder_setSampleRate(builder, sample_rate);
         AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
         AAudioStreamBuilder_setUsage(builder, AAUDIO_USAGE_MEDIA);
+        AAudioStreamBuilder_setAllowedCapturePolicy(builder, AAUDIO_ALLOW_CAPTURE_BY_NONE);
         AAudioStreamBuilder_setDataCallback(builder, on_audio_data, this);
         AAudioStreamBuilder_setErrorCallback(builder, on_error, this);
 
@@ -135,9 +163,8 @@ struct AudioMonitorFilter {
             AAudioStream_close(s);
             return false;
         }
-        write_pos.store(0, std::memory_order_relaxed);
-        read_pos.store(0, std::memory_order_relaxed);
-        disconnected.store(false);
+        read_pos.store(write_pos.load(std::memory_order_acquire), std::memory_order_release);
+        disconnected.store(false, std::memory_order_release);
         buffer_policy.reset(AAudioStream_getFramesPerBurst(s), AAudioStream_getBufferCapacityInFrames(s),
                             AAudioStream_getXRunCount(s), os_gettime_ns());
         applied_buffer_frames = AAudioStream_setBufferSizeInFrames(s, buffer_policy.target);
@@ -150,12 +177,53 @@ struct AudioMonitorFilter {
         }
         stream = s;
         stream_rate = sample_rate;
+        open_rate.store(sample_rate, std::memory_order_relaxed);
         stream_open.store(true, std::memory_order_release);
         monitor_reopens.fetch_add(1, std::memory_order_relaxed);
         blog(LOG_INFO, "[android-audio-monitor] AAudio %d Hz, performance=%d, burst=%d, buffer=%d, capacity=%d",
              sample_rate, int(AAudioStream_getPerformanceMode(s)), buffer_policy.burst,
              applied_buffer_frames, buffer_policy.capacity);
         return true;
+    }
+
+    void worker_loop() {
+        while (!stop_worker.load(std::memory_order_acquire)) {
+            worker_kick_pending.store(false, std::memory_order_release);
+            const bool want_open = enabled.load(std::memory_order_acquire);
+            const int32_t rate = desired_rate.load(std::memory_order_relaxed);
+            const bool is_disc = disconnected.load(std::memory_order_acquire);
+
+            int wait_ms = 500;
+            if (!want_open) {
+                if (stream) close_stream_on_worker();
+                wait_ms = 2000;
+            } else if (!stream || stream_rate != rate || is_disc) {
+                if (is_disc) {
+                    close_stream_on_worker();
+                    std::unique_lock<std::mutex> lock(ctrl_mutex);
+                    ctrl_cv.wait_for(lock, std::chrono::milliseconds(60), [&]() {
+                        return stop_worker.load(std::memory_order_acquire) || !enabled.load(std::memory_order_acquire);
+                    });
+                    if (stop_worker.load(std::memory_order_acquire) || !enabled.load(std::memory_order_acquire))
+                        continue;
+                }
+                if (!open_stream_on_worker(rate)) {
+                    wait_ms = 500;
+                } else {
+                    wait_ms = 1000;
+                }
+            } else {
+                update_health_on_worker();
+                wait_ms = 1000;
+            }
+
+            std::unique_lock<std::mutex> lock(ctrl_mutex);
+            ctrl_cv.wait_for(lock, std::chrono::milliseconds(wait_ms), [&]() {
+                return stop_worker.load(std::memory_order_acquire) ||
+                       worker_kick_pending.load(std::memory_order_acquire);
+            });
+        }
+        close_stream_on_worker();
     }
 };
 
@@ -173,10 +241,12 @@ void monitor_update(void *data, obs_data_t *settings) {
     const bool en = obs_data_get_bool(settings, "monitor_enabled");
     const float vol_pct = std::clamp(float(obs_data_get_double(settings, "monitor_volume")), 0.0f, 200.0f);
     f->gain.store(vol_pct / 100.0f, std::memory_order_relaxed);
-    f->enabled.store(en, std::memory_order_release);
-    if (!en) {
-        f->close_stream();
+    {
+        std::lock_guard<std::mutex> lock(f->ctrl_mutex);
+        f->enabled.store(en, std::memory_order_release);
+        f->worker_kick_pending.store(true, std::memory_order_release);
     }
+    f->ctrl_cv.notify_one();
 }
 
 obs_properties_t *monitor_properties(void *) {
@@ -191,6 +261,7 @@ obs_properties_t *monitor_properties(void *) {
 void *monitor_create(obs_data_t *settings, obs_source_t *source) {
     auto *f = new AudioMonitorFilter();
     f->context = source;
+    f->start_worker();
     monitor_update(f, settings);
     return f;
 }
@@ -198,7 +269,7 @@ void *monitor_create(obs_data_t *settings, obs_source_t *source) {
 void monitor_destroy(void *data) {
     auto *f = static_cast<AudioMonitorFilter *>(data);
     if (!f) return;
-    f->close_stream();
+    f->stop_and_join_worker();
     delete f;
 }
 
@@ -216,8 +287,13 @@ struct obs_audio_data *monitor_filter_audio(void *data, struct obs_audio_data *a
         const uint32_t sr = audio_output_get_sample_rate(ao);
         if (sr >= 8000 && sr <= 96000) rate = int32_t(sr);
     }
-    std::lock_guard<std::mutex> producer(f->stream_mutex);
-    if (!f->enabled.load(std::memory_order_acquire) || !f->ensure_stream(rate)) return audio;
+    f->desired_rate.store(rate, std::memory_order_relaxed);
+    if (!f->stream_open.load(std::memory_order_acquire) ||
+        f->open_rate.load(std::memory_order_relaxed) != rate ||
+        f->disconnected.load(std::memory_order_acquire)) {
+        f->kick_worker();
+        return audio;
+    }
 
     uint32_t w = f->write_pos.load(std::memory_order_relaxed);
     const uint32_t r = f->read_pos.load(std::memory_order_acquire);

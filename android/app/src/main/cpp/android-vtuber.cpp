@@ -80,6 +80,7 @@ struct VtuberInstance {
     int height{720};
     int fps{30};
     bool veado_auto_emotion{};
+    std::atomic<bool> destroyed{false};
     std::string config_json;
 };
 
@@ -423,6 +424,7 @@ void vtuber_destroy(void *data)
     delete holder;
     if (!inst) return;
     int64_t id = inst->id;
+    inst->destroyed.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_vt_mutex);
         g_vt_instances.erase(id);
@@ -779,10 +781,14 @@ Java_org_obsandroid_port_NativeBridge_pushVtuberHardwareBuffer(
         auto it = g_vt_instances.find(int64_t(id));
         if (it != g_vt_instances.end()) inst = it->second;
     }
-    if (!inst) return -2;
+    if (!inst || inst->destroyed.load(std::memory_order_acquire)) return -2;
     AHardwareBuffer *ahb = AHardwareBuffer_fromHardwareBuffer(env, hwBuf);
     if (!ahb) return -2;
     obs_enter_graphics();
+    if (inst->destroyed.load(std::memory_order_acquire)) {
+        obs_leave_graphics();
+        return -2;
+    }
     blit_vtuber_ahb(inst->hw, ahb, int(width), int(height), sideBySideAlpha == JNI_TRUE, inst->id);
     int release_fd = android_gpu_release_fence(allowAsync == JNI_TRUE);
     obs_leave_graphics();

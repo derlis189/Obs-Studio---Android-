@@ -24,8 +24,8 @@ def main():
     if not ffmpeg:
         raise SystemExit("ffmpeg is required to validate the encoded frame colors")
     results = []
-    for source in paths:
-        if not source.endswith(".mp4") or "/org.obsandroid.port.egmtest/" not in source:
+    for source in paths + report.get("p2_muxer_files", []):
+        if Path(source).suffix not in (".mp4", ".mkv", ".ts") or "/org.obsandroid.port.egmtest/" not in source:
             raise SystemExit("Refusing to read a file outside the regression package")
         local = args.report.parent / Path(source).name
         payload = subprocess.check_output([
@@ -56,7 +56,7 @@ def main():
         results.append({"file": str(local), "bytes": len(payload), "center_rgb": rgb, "probe": probe})
     (args.report.parent / "ffprobe-recordings.json").write_text(
         json.dumps({"pass": True, "recordings": results}, indent=2) + "\n", encoding="utf-8")
-    print("MP4_STOP_RESTART_PASS: two finalized MP4 files, video and all selected audio tracks")
+    print("RECORDING_DECODE_PASS: finalized MP4/MKV/TS, decoded video colors and all selected audio tracks")
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Pure Kotlin + Compose Multiplatform (KMP) Studio Activity running DIRECTLY on libobs.
@@ -74,12 +75,107 @@ class ComposeStudioActivity : ComponentActivity() {
     @Volatile private var switchingMode = false
     @Volatile private var safeLockActive = false
     @Volatile private var previewPausedByLock = false
-    @Volatile private var pendingSurface: Surface? = null
-    @Volatile private var pendingSurfaceW = 0
-    @Volatile private var pendingSurfaceH = 0
     @Volatile private var pendingBugPick: CompletableDeferred<PickedBugMedia?>? = null
     @Volatile private var pendingFilePick: CompletableDeferred<String?>? = null
     @Volatile private var pendingFileExtensions: List<String> = emptyList()
+
+    /**
+     * Generational retired-queue controller for TextureView-backed OBS displays.
+     * Guarantees Surface/SurfaceTexture.release() runs ONLY after libobs synchronously completes
+     * obs_display_destroy() + eglDestroySurface() on engineExec, preventing EGL_BAD_SURFACE / SIGSEGV.
+     */
+    private inner class PreviewChannel(
+        private val attachFn: (Surface, Int, Int) -> Boolean,
+        private val detachFn: () -> Unit,
+    ) {
+        private val generation = AtomicLong(0L)
+        private val retiredLock = Any()
+        private val retired = ArrayDeque<Pair<Long, () -> Unit>>()
+        @Volatile private var pendingSurface: Surface? = null
+        @Volatile private var pendingW = 0
+        @Volatile private var pendingH = 0
+        @Volatile private var pendingGen = 0L
+
+        fun onReady(surfaceObj: Any, w: Int, h: Int) {
+            val surface = surfaceObj as? Surface ?: return
+            val g = generation.incrementAndGet()
+            pendingSurface = surface
+            pendingW = w
+            pendingH = h
+            pendingGen = g
+            try {
+                engineExec.execute {
+                    if (generation.get() == g && engineReady && !switchingMode && !previewPausedByLock &&
+                        surface.isValid && w > 0 && h > 0
+                    ) {
+                        try { attachFn(surface, w, h) } catch (_: Throwable) {}
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        fun onDestroyed(releaseRetired: () -> Unit) {
+            val g = generation.incrementAndGet()
+            pendingSurface = null
+            pendingW = 0
+            pendingH = 0
+            pendingGen = g
+            synchronized(retiredLock) { retired.addLast(g to releaseRetired) }
+            try {
+                engineExec.execute {
+                    try { detachFn() } catch (_: Throwable) {}
+                    drainRetiredUpTo(g)
+                }
+            } catch (_: Throwable) {
+                drainRetiredUpTo(Long.MAX_VALUE)
+            }
+        }
+
+        fun attachPendingLocked() {
+            val surf = pendingSurface
+            val w = pendingW
+            val h = pendingH
+            val g = pendingGen
+            if (engineReady && !switchingMode && !previewPausedByLock &&
+                surf != null && surf.isValid && w > 0 && h > 0 && generation.get() == g
+            ) {
+                try { attachFn(surf, w, h) } catch (_: Throwable) {}
+            }
+        }
+
+        fun detachLocked() {
+            try { detachFn() } catch (_: Throwable) {}
+        }
+
+        fun detachAndDrainAllLocked() {
+            pendingSurface = null
+            pendingW = 0
+            pendingH = 0
+            try { detachFn() } catch (_: Throwable) {}
+            drainRetiredUpTo(Long.MAX_VALUE)
+        }
+
+        private fun drainRetiredUpTo(maxGen: Long) {
+            val toRelease = ArrayList<() -> Unit>()
+            synchronized(retiredLock) {
+                while (retired.isNotEmpty() && retired.first().first <= maxGen) {
+                    toRelease.add(retired.removeFirst().second)
+                }
+            }
+            for (release in toRelease) {
+                try { release() } catch (_: Throwable) {}
+            }
+        }
+    }
+
+    private val programPreview = PreviewChannel(
+        attachFn = { s, w, h -> NativeBridge.attachFlutterPreview(s, w, h) },
+        detachFn = { NativeBridge.detachFlutterPreview() },
+    )
+    private val studioPreview = PreviewChannel(
+        attachFn = { s, w, h -> NativeBridge.attachFlutterStudioPreview(s, w, h) },
+        detachFn = { NativeBridge.detachFlutterStudioPreview() },
+    )
 
     private val bridge = object : ObsStudioBridge {
         override suspend fun getState(): ObsStudioState = withContext(engineDispatcher) {
@@ -88,15 +184,23 @@ class ComposeStudioActivity : ComponentActivity() {
             parseState(raw)
         }
 
-        override suspend fun getCollections(): Pair<String, List<ObsSceneCollection>> = withContext(engineDispatcher) {
-            if (!engineReady || switchingMode) return@withContext "" to emptyList()
+        override suspend fun getCollections(): ObsSceneCollections = withContext(engineDispatcher) {
+            if (!engineReady || switchingMode) return@withContext ObsSceneCollections()
             val data = JSONObject(NativeBridge.flutterGetCollections())
             val entries = data.optJSONArray("collections")
             val collections = (0 until (entries?.length() ?: 0)).mapNotNull { index ->
                 val entry = entries?.optJSONObject(index) ?: return@mapNotNull null
                 ObsSceneCollection(entry.optString("id"), entry.optString("name"))
             }
-            data.optString("current") to collections
+            val templates = data.optJSONArray("templates")
+            val catalog = (0 until (templates?.length() ?: 0)).mapNotNull { index ->
+                val entry = templates?.optJSONObject(index) ?: return@mapNotNull null
+                val id = entry.optString("id")
+                val name = entry.optString("name")
+                if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                ObsSceneTemplate(id, name, entry.optString("description"))
+            }
+            ObsSceneCollections(data.optString("current"), collections, catalog)
         }
 
         override suspend fun getAudioLevels(): Map<String, ObsAudioLevel> = withContext(meterDispatcher) {
@@ -448,17 +552,14 @@ class ComposeStudioActivity : ComponentActivity() {
                 if (wantPause) {
                     if (!previewPausedByLock) {
                         previewPausedByLock = true
-                        try { NativeBridge.detachFlutterPreview() } catch (_: Throwable) {}
+                        programPreview.detachLocked()
+                        studioPreview.detachLocked()
                     }
                 } else {
                     if (previewPausedByLock) {
                         previewPausedByLock = false
-                        val surf = pendingSurface
-                        val w = pendingSurfaceW
-                        val h = pendingSurfaceH
-                        if (engineReady && !switchingMode && surf != null && surf.isValid && w > 0 && h > 0) {
-                            try { NativeBridge.attachFlutterPreview(surf, w, h) } catch (_: Throwable) {}
-                        }
+                        programPreview.attachPendingLocked()
+                        studioPreview.attachPendingLocked()
                     }
                 }
             }
@@ -509,21 +610,16 @@ class ComposeStudioActivity : ComponentActivity() {
                 bridge = bridge,
                 isForeground = foregroundState.value,
                 onPreviewSurfaceReady = { surfaceObj, w, h ->
-                    val surface = surfaceObj as? Surface ?: return@ObsStudioApp
-                    pendingSurface = surface
-                    pendingSurfaceW = w
-                    pendingSurfaceH = h
-                    engineExec.execute {
-                        if (engineReady && !switchingMode && !previewPausedByLock && surface.isValid) {
-                            try { NativeBridge.attachFlutterPreview(surface, w, h) } catch (_: Throwable) {}
-                        }
-                    }
+                    programPreview.onReady(surfaceObj, w, h)
                 },
-                onPreviewSurfaceDestroyed = {
-                    pendingSurface = null
-                    engineExec.execute {
-                        try { NativeBridge.detachFlutterPreview() } catch (_: Throwable) {}
-                    }
+                onPreviewSurfaceDestroyed = { releaseRetired ->
+                    programPreview.onDestroyed(releaseRetired)
+                },
+                onStudioPreviewSurfaceReady = { surfaceObj, w, h ->
+                    studioPreview.onReady(surfaceObj, w, h)
+                },
+                onStudioPreviewSurfaceDestroyed = { releaseRetired ->
+                    studioPreview.onDestroyed(releaseRetired)
                 },
             )
         }
@@ -546,6 +642,12 @@ class ComposeStudioActivity : ComponentActivity() {
                     Os.setenv("OBS_ANDROID_FILES_PATH", files.absolutePath, true)
                     Os.setenv("OBS_ANDROID_DATA_PATH", data.absolutePath, true)
                     Os.setenv("OBS_ANDROID_LIBRARIES_PATH", libs, true)
+                    val omtStorage = File(files, "omt")
+                    if (File(libs, "libomtplugin.so").isFile &&
+                        (omtStorage.isDirectory || omtStorage.mkdirs())
+                    ) {
+                        Os.setenv("OMT_STORAGE_PATH", omtStorage.absolutePath, true)
+                    }
                 } catch (t: Throwable) {
                     Log.w(TAG, "setenv warning: ${t.message}")
                 }
@@ -573,9 +675,9 @@ class ComposeStudioActivity : ComponentActivity() {
                 val ok = NativeBridge.flutterStartEngine(files.absolutePath, data.absolutePath, libs)
                 engineReady = ok
                 Log.i(TAG, "Direct libobs boot in KMP Compose (zero Flutter, zero Qt6) ok=$ok")
-                val surf = pendingSurface
-                if (ok && !previewPausedByLock && surf != null && surf.isValid && pendingSurfaceW > 0 && pendingSurfaceH > 0) {
-                    try { NativeBridge.attachFlutterPreview(surf, pendingSurfaceW, pendingSurfaceH) } catch (_: Throwable) {}
+                if (ok) {
+                    programPreview.attachPendingLocked()
+                    studioPreview.attachPendingLocked()
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "Direct libobs boot failed", t)
@@ -662,7 +764,8 @@ class ComposeStudioActivity : ComponentActivity() {
 
     private fun shutdownDirectRuntimeLocked() {
         engineReady = false
-        try { NativeBridge.detachFlutterPreview() } catch (_: Throwable) {}
+        programPreview.detachAndDrainAllLocked()
+        studioPreview.detachAndDrainAllLocked()
         try { NativeBridge.quiesceCallbacks() } catch (_: Throwable) {}
         try { CaptureService.prepareForNativeShutdown() } catch (_: Throwable) {}
         try { FloatingSceneOverlay.hide() } catch (_: Throwable) {}
@@ -824,8 +927,8 @@ class ComposeStudioActivity : ComponentActivity() {
         }
         if (CaptureService.needsCameraRecovery()) {
             try {
-                startService(Intent(this, CaptureService::class.java)
-                    .setAction(CaptureService.CAMERA_RECOVER))
+                CaptureService.startAction(this, Intent(this, CaptureService::class.java)
+                    .setAction(CaptureService.CAMERA_RECOVER), true)
             } catch (_: Throwable) {}
         }
     }
@@ -836,6 +939,20 @@ class ComposeStudioActivity : ComponentActivity() {
         NativeBridge.setAppForeground(true)
     }
 
+    override fun onPause() {
+        // Promote SPECIAL_USE session keepalive while Activity still holds TOP/foreground state on Android 14-17.
+        if (!switchingMode && !isFinishing && !CaptureService.hasHardwareOrBroadcastForeground()) {
+            try {
+                val keepalive = Intent(this, CaptureService::class.java)
+                    .setAction(CaptureService.SESSION_KEEPALIVE)
+                    .putExtra("active", true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(keepalive)
+                else startService(keepalive)
+            } catch (_: Throwable) {}
+        }
+        super.onPause()
+    }
+
     override fun onStop() {
         sForeground = false
         foregroundState.value = false
@@ -843,17 +960,6 @@ class ComposeStudioActivity : ComponentActivity() {
         CustomBrowserDockManager.onActivityPaused(true)
         if (!switchingMode && !isFinishing) {
             FloatingSceneOverlay.onAppBackgrounded(this)
-            // Only start a pure SPECIAL_USE session keepalive if CaptureService is NOT already holding
-            // a foreground service for camera/mic/screen/broadcast — avoids background FGS type changes on Android 14-16.
-            if (!CaptureService.hasHardwareOrBroadcastForeground()) {
-                try {
-                    val keepalive = Intent(this, CaptureService::class.java)
-                        .setAction(CaptureService.SESSION_KEEPALIVE)
-                        .putExtra("active", true)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(keepalive)
-                    else startService(keepalive)
-                } catch (_: Throwable) {}
-            }
         }
         super.onStop()
     }
@@ -872,6 +978,11 @@ class ComposeStudioActivity : ComponentActivity() {
         ObsHost.clearIfMatches(this)
         if (isFinishing && !switchingMode) {
             engineExec.execute { shutdownDirectRuntimeLocked() }
+        } else if (!switchingMode) {
+            engineExec.execute {
+                programPreview.detachAndDrainAllLocked()
+                studioPreview.detachAndDrainAllLocked()
+            }
         }
         engineExec.shutdown()
         meterExec.shutdown()

@@ -240,12 +240,17 @@ public final class ObsHost {
                         if (act != null) act.requestPermissions(new String[]{Manifest.permission.CAMERA}, 200);
                         return;
                     }
-                    ctx.startService(new Intent(ctx, CaptureService.class)
+                    Intent camIntent = new Intent(ctx, CaptureService.class)
                         .setAction(CaptureService.CAMERA_CONFIG)
                         .putExtra("enabled", enabled)
                         .putExtra("deviceId", sPendingCamDevice)
                         .putExtra("zoom", zoom)
-                        .putExtra("exposure", exposure));
+                        .putExtra("exposure", exposure);
+                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        try { ctx.startForegroundService(camIntent); } catch (Throwable ignored) { ctx.startService(camIntent); }
+                    } else {
+                        ctx.startService(camIntent);
+                    }
                 } else if (kind == 1) {
                     sPendingMicDevice = (deviceId != null && !deviceId.isEmpty()) ? deviceId : "default";
                     if (!enabled && !CaptureService.isCapturing()) return;
@@ -253,10 +258,20 @@ public final class ObsHost {
                         if (act != null) act.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 201);
                         return;
                     }
-                    ctx.startService(new Intent(ctx, CaptureService.class)
+                    if (enabled && Build.VERSION.SDK_INT >= 31 && ctx.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                            && AudioCaptureController.needsBluetoothPermission(ctx, sPendingMicDevice)) {
+                        if (act != null) act.requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 202);
+                        return;
+                    }
+                    Intent micIntent = new Intent(ctx, CaptureService.class)
                         .setAction(CaptureService.MIC_CONFIG)
                         .putExtra("enabled", enabled)
-                        .putExtra("deviceId", sPendingMicDevice));
+                        .putExtra("deviceId", sPendingMicDevice);
+                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        try { ctx.startForegroundService(micIntent); } catch (Throwable ignored) { ctx.startService(micIntent); }
+                    } else {
+                        ctx.startService(micIntent);
+                    }
                 } else if (kind == 2 || kind == 3) {
                     boolean wantAudio = (kind == 3) || (exposure != 0);
                     if (kind == 2 && deviceId != null && !deviceId.isEmpty()) {
@@ -284,17 +299,17 @@ public final class ObsHost {
     static void handlePermissionResult(Activity act, int requestCode, int[] grantResults) {
         if (grantResults == null || grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED) return;
         if (requestCode == 200) {
-            act.startService(new Intent(act, CaptureService.class)
+            CaptureService.startAction(act, new Intent(act, CaptureService.class)
                 .setAction(CaptureService.CAMERA_CONFIG)
                 .putExtra("enabled", true)
                 .putExtra("deviceId", sPendingCamDevice)
                 .putExtra("zoom", sPendingCamZoom)
-                .putExtra("exposure", sPendingCamExp));
-        } else if (requestCode == 201) {
-            act.startService(new Intent(act, CaptureService.class)
+                .putExtra("exposure", sPendingCamExp), true);
+        } else if (requestCode == 201 || requestCode == 202) {
+            CaptureService.startAction(act, new Intent(act, CaptureService.class)
                 .setAction(CaptureService.MIC_CONFIG)
                 .putExtra("enabled", true)
-                .putExtra("deviceId", sPendingMicDevice));
+                .putExtra("deviceId", sPendingMicDevice), true);
         }
     }
 
@@ -325,12 +340,12 @@ public final class ObsHost {
             if (callback != null) callback.accept(path);
         }
         if ((requestCode == 202 || requestCode == 203) && resultCode == Activity.RESULT_OK && data != null) {
-            act.startService(new Intent(act, CaptureService.class)
+            CaptureService.startAction(act, new Intent(act, CaptureService.class)
                 .setAction(CaptureService.SCREEN)
                 .putExtra("resultCode", resultCode)
                 .putExtra("consent", data)
                 .putExtra("audio", requestCode == 203)
-                .putExtra("maxDim", sPendingScreenMaxDim));
+                .putExtra("maxDim", sPendingScreenMaxDim), true);
         }
     }
 
@@ -345,6 +360,21 @@ public final class ObsHost {
             Log.w(TAG, "enumerateDevices(" + kind + ") failed: " + t.getMessage());
         }
         return "";
+    }
+
+    public static long getFreeDiskSpaceBytes(String path) {
+        try {
+            File target = (path != null && !path.isEmpty()) ? new File(path) : null;
+            if (target == null || !target.exists()) {
+                Context ctx = getAppContext();
+                target = (ctx != null) ? ctx.getFilesDir() : null;
+            }
+            if (target == null) return -1L;
+            android.os.StatFs stat = new android.os.StatFs(target.getAbsolutePath());
+            return stat.getAvailableBytes();
+        } catch (Throwable ignored) {
+            return -1L;
+        }
     }
 
     public static String getDeviceHealthJson() {
@@ -418,8 +448,18 @@ public final class ObsHost {
             result.put("process_pss_mb", processPssMb);
             result.put("system_ram_total_mb", systemRamTotalMb);
             result.put("system_ram_available_mb", systemRamAvailableMb);
+            long storageFreeMb = -1, storageTotalMb = -1;
+            if (ctx != null) {
+                try {
+                    android.os.StatFs statFs = new android.os.StatFs(ctx.getFilesDir().getAbsolutePath());
+                    storageFreeMb = statFs.getAvailableBytes() / 1048576L;
+                    storageTotalMb = statFs.getTotalBytes() / 1048576L;
+                } catch (Throwable ignored) {}
+            }
             result.put("system_ram_used_mb", Math.max(0, systemRamTotalMb - systemRamAvailableMb));
             result.put("low_memory", lowMemory);
+            if (storageFreeMb >= 0) result.put("storage_free_mb", storageFreeMb);
+            if (storageTotalMb >= 0) result.put("storage_total_mb", storageTotalMb);
         } catch (org.json.JSONException ignored) {}
         return result.toString();
     }
@@ -450,9 +490,17 @@ public final class ObsHost {
         }
     }
 
+    public static int openRecordingFd(String path) {
+        Context context = getAppContext();
+        if (context == null) return -1;
+        String tree = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(KEY_SAF_TREE_URI, "");
+        return DirectSafRecording.open(context, path, tree);
+    }
+
     public static void onRecordingFinished(String path) {
         Context ctx = getAppContext();
         if (ctx == null || path == null || path.isEmpty()) return;
+        if (DirectSafRecording.finished(ctx, path)) return;
         final Context appCtx = ctx.getApplicationContext();
         recordingExportStarted();
         RECORDING_EXPORT_EXECUTOR.execute(() -> {

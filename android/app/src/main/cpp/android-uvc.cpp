@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-uvc.h"
+#include "android-uvc-clock.h"
 #include <android/log.h>
 #include <jni.h>
 #include <linux/usbdevice_fs.h>
@@ -70,6 +71,7 @@ struct UvcAltSetting {
 struct UvcConfig {
     int vs_interface{-1};
     uint16_t bcd_uvc{0x0100};
+    uint32_t clock_frequency{};
     UvcFrameDesc frame{};
     std::vector<UvcAltSetting> alts;
     bool valid{};
@@ -119,6 +121,7 @@ UvcConfig parse_uvc_descriptors(const uint8_t *desc, size_t len, int target_heig
             }
         } else if (in_vc && bType == USB_DT_CS_INTERFACE && bLen >= 5 && desc[pos + 2] == VC_HEADER) {
             cfg.bcd_uvc = rd16(desc + pos + 3);
+            if (bLen >= 12) cfg.clock_frequency = rd32(desc + pos + 7);
         } else if (in_vs && bType == USB_DT_CS_INTERFACE && bLen >= 4) {
             uint8_t subtype = desc[pos + 2];
             if (subtype == VS_FORMAT_MJPEG && bLen >= 6) {
@@ -153,6 +156,10 @@ UvcConfig parse_uvc_descriptors(const uint8_t *desc, size_t len, int target_heig
             if ((ep & 0x80) && (attr == 1 || attr == 2) && mps > 0) {
                 cfg.alts.push_back(UvcAltSetting{uint8_t(cur_alt), ep, attr == 1, mps});
             }
+        } else if (in_vs && bType == 0x30 && bLen >= 6 && !cfg.alts.empty()) {
+            // SuperSpeed endpoint companion: bytes per service interval, not just wMaxPacketSize.
+            auto &endpoint = cfg.alts.back();
+            if (endpoint.is_iso && rd16(desc + pos + 4) > 0) endpoint.max_packet_size = rd16(desc + pos + 4);
         }
         pos += bLen;
     }
@@ -167,7 +174,11 @@ UvcConfig parse_uvc_descriptors(const uint8_t *desc, size_t len, int target_heig
     auto score_frame = [&](const UvcFrameDesc &f) -> long long {
         long long diff = std::llabs(long(f.width) * f.height - tgt_w * tgt_h);
         long long aspect = std::llabs(long(f.width) * 9LL - long(f.height) * 16LL) * 400LL;
-        long long fmt_bonus = (f.pix_fmt == UvcPixFmt::MJPEG) ? 0LL : 60000LL;
+        long long fmt_bonus = f.pix_fmt == UvcPixFmt::NV12 ? 0 : f.pix_fmt == UvcPixFmt::YUY2 ? 30000 : 60000;
+        uint64_t capacity = 0;
+        for (auto &alt : cfg.alts) capacity = std::max(capacity, uint64_t(alt.max_packet_size) * (alt.is_iso ? (alt.max_packet_size >= 1024 ? 8000 : 1000) : (alt.max_packet_size >= 1024 ? 1000000 : 60000)));
+        uint64_t required = uint64_t(f.width) * f.height * (f.pix_fmt == UvcPixFmt::NV12 ? 3 : 4) * 5000000ULL / f.frame_interval;
+        if (f.pix_fmt != UvcPixFmt::MJPEG && required > capacity * 9 / 10) fmt_bonus += 1000000000000LL;
         return diff + aspect + fmt_bonus;
     };
     cfg.frame = *std::min_element(frames.begin(), frames.end(),
@@ -210,6 +221,8 @@ struct UvcSession {
     std::vector<uint8_t> jpeg_fix;
     int sws_w{}, sws_h{}, sws_fmt{-1};
     uint64_t decoded_frames{0};
+    uint64_t frame_timestamp{};
+    AndroidUvcClock clock;
 
     void deliver_nv12(const uint8_t *nv12, int w, int h, uint64_t ts) {
         // Direct NV12 passthrough into libobs GPU shader (eliminates CPU sws_scale NV12->I420)
@@ -221,7 +234,7 @@ struct UvcSession {
 
     void decode_and_deliver(const std::vector<uint8_t> &frame_data) {
         if (frame_data.size() < 16) return;
-        uint64_t ts = now_ns();
+        uint64_t ts = frame_timestamp ? frame_timestamp : now_ns();
         if (cfg.frame.pix_fmt == UvcPixFmt::YUY2) {
             size_t expected = size_t(cfg.frame.width) * cfg.frame.height * 2;
             if (frame_data.size() >= expected) {
@@ -331,6 +344,7 @@ struct UvcSession {
             accum.clear();
         }
         last_fid = fid;
+        if ((bm & 0x04) && hdr_len >= 6) frame_timestamp = clock.timestamp(rd32(pkt + 2), cfg.clock_frequency, now_ns());
         if (len > hdr_len) {
             constexpr size_t kMaxFrameBytes = 6 * 1024 * 1024;
             if (accum.size() + (len - hdr_len) <= kMaxFrameBytes) {
@@ -357,9 +371,9 @@ struct UvcSession {
     }
 
     void run_loop() {
-        // Probe/Commit: try 34 bytes for UVC 1.1+, fallback to 26 bytes
-        uint8_t probe[34]{};
-        uint16_t probe_len = (cfg.bcd_uvc >= 0x0110) ? 34 : 26;
+        // UVC 1.5 extends PROBE/COMMIT to 48 bytes. Retry older layouts only on failure.
+        uint8_t probe[48]{};
+        uint16_t probe_len = cfg.bcd_uvc >= 0x0150 ? 48 : cfg.bcd_uvc >= 0x0110 ? 34 : 26;
         auto fill_probe = [&]() {
             std::memset(probe, 0, sizeof(probe));
             wr16(probe + 0, 0x0001); // bmHint: dwFrameInterval
@@ -367,13 +381,16 @@ struct UvcSession {
             probe[3] = cfg.frame.frame_index;
             wr32(probe + 4, cfg.frame.frame_interval);
         };
-        fill_probe();
-        if (!uvc_ctrl(fd, 0x21, UVC_SET_CUR, VS_PROBE_CONTROL, uint16_t(cfg.vs_interface), probe, probe_len)) {
-            probe_len = (probe_len == 34) ? 26 : 34;
-            fill_probe();
-            uvc_ctrl(fd, 0x21, UVC_SET_CUR, VS_PROBE_CONTROL, uint16_t(cfg.vs_interface), probe, probe_len);
+        bool negotiated = false;
+        for (uint16_t length : {probe_len, uint16_t(34), uint16_t(26)}) {
+            probe_len = length; fill_probe();
+            if (uvc_ctrl(fd, 0x21, UVC_SET_CUR, VS_PROBE_CONTROL, uint16_t(cfg.vs_interface), probe, probe_len)
+                && uvc_ctrl(fd, 0xA1, UVC_GET_CUR, VS_PROBE_CONTROL, uint16_t(cfg.vs_interface), probe, probe_len)) {
+                negotiated = true; break;
+            }
         }
-        uvc_ctrl(fd, 0xA1, UVC_GET_CUR, VS_PROBE_CONTROL, uint16_t(cfg.vs_interface), probe, probe_len);
+        if (!negotiated) { UVC_LOGE("UVC PROBE failed"); return; }
+        if (probe_len >= 34 && rd32(probe + 26) > 0) cfg.clock_frequency = rd32(probe + 26);
         uint32_t max_payload = rd32(probe + 22);
         if (!uvc_ctrl(fd, 0x21, UVC_SET_CUR, VS_COMMIT_CONTROL, uint16_t(cfg.vs_interface), probe, probe_len)) {
             UVC_LOGE("UVC VS_COMMIT_CONTROL failed (len=%u): errno=%d", probe_len, errno);

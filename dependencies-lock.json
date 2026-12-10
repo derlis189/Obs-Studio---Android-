@@ -112,6 +112,12 @@
       "tag": "1.37.2",
       "commit": "6b8e666d5826d3c0784d2bd16c1d309b296f1b7b",
       "license": "GPL-2.0-or-later"
+    },
+    {
+      "name": "x264",
+      "url": "https://code.videolan.org/videolan/x264.git",
+      "commit": "0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee",
+      "license": "GPL-2.0-or-later"
     }
   ],
   "geckoview": {

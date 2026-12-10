@@ -134,6 +134,7 @@ public final class BrowserSourceManager {
         boolean transparent = true;
         volatile boolean captureAudio;
         PageAudioBridge audioBridge;
+        androidx.webkit.ScriptHandler audioStartScript;
         volatile boolean visible = true;
         volatile boolean interacting = false;
         boolean pausePageWhenHidden;
@@ -177,6 +178,7 @@ public final class BrowserSourceManager {
                 if (active || !pausePageWhenHidden) webView.onResume();
                 else webView.onPause();
             }
+            if (webView != null) webView.evaluateJavascript("if(window.__obsSourceState)window.__obsSourceState(" + active + ");", null);
             if (webView != null && captureAudio) {
                 webView.evaluateJavascript("if(window.__obsAudioCapture)window.__obsAudioCapture.context."
                     + (active ? "resume" : "suspend") + "().catch(function(){});", null);
@@ -490,8 +492,19 @@ public final class BrowserSourceManager {
     }
 
     @SuppressLint({"SetJavaScriptEnabled", "deprecation"})
+    private static String obsApiScript;
+
     private static WebView createConfiguredWebView(Activity activity, BrowserInstance inst) {
         WebView wv = new WebView(activity);
+        if (inst.id > 0) {
+            if (obsApiScript == null) try (java.io.InputStream input = activity.getAssets().open("browser-obs-api.js")) {
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                byte[] chunk = new byte[8192]; int count;
+                while ((count = input.read(chunk)) != -1) bytes.write(chunk, 0, count);
+                obsApiScript = bytes.toString("UTF-8");
+            } catch (java.io.IOException error) { Log.w(TAG, "OBS browser API unavailable", error); }
+            BrowserObsApi.install(wv, () -> !inst.destroyed, obsApiScript);
+        }
         WebSettings settings = wv.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -560,6 +573,7 @@ public final class BrowserSourceManager {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (inst.id > 0 && obsApiScript != null) view.evaluateJavascript(obsApiScript, null);
                 inst.injectCustomCss();
                 if (inst.customCss != null && !inst.customCss.isEmpty()) {
                     // Re-inject once after SPA chat frameworks (YouTube/Twitch/Kick) finish mounting late styles
@@ -685,6 +699,8 @@ public final class BrowserSourceManager {
                 final PageAudioBridge audioBridge = new PageAudioBridge(inst);
                 inst.audioBridge = audioBridge;
                 inst.webView.addJavascriptInterface(audioBridge, "ObsPageAudio");
+                if (inst.captureAudio && audioScript != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
+                    inst.audioStartScript = WebViewCompat.addDocumentStartJavaScript(inst.webView, audioScript, java.util.Collections.singleton("*"));
                 if (inst.id > 0 && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
                         && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
                     WebViewCompat.addWebMessageListener(inst.webView, "ObsPageAudioBin",
@@ -697,6 +713,13 @@ public final class BrowserSourceManager {
             } else {
                 inst.webView.setBackgroundColor(inst.transparent ? Color.TRANSPARENT : Color.BLACK);
                 inst.webView.getSettings().setUseWideViewPort(inst.id > 0 && inst.width >= 980);
+                if (audioChanged) {
+                    if (inst.audioStartScript != null) { inst.audioStartScript.remove(); inst.audioStartScript = null; }
+                    if (inst.captureAudio && audioScript != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT))
+                        inst.audioStartScript = WebViewCompat.addDocumentStartJavaScript(inst.webView, audioScript, java.util.Collections.singleton("*"));
+                    inst.audioBridge.reset();
+                    if (!urlChanged) inst.webView.reload();
+                }
             }
 
             inst.ensurePresentation(activity);

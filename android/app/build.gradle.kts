@@ -5,6 +5,7 @@ plugins {
 }
 val withOmt = providers.gradleProperty("withOmt").map(String::toBoolean).orElse(false)
 val withSceneSwitcher = providers.gradleProperty("withSceneSwitcher").map(String::toBoolean).orElse(false)
+val withNdi = providers.gradleProperty("withNdi").map(String::toBoolean).orElse(false)
 val obsPgoMode = providers.gradleProperty("obsPgoMode").orElse("OFF").get()
 require(obsPgoMode in listOf("OFF", "GENERATE", "USE")) { "Invalid obsPgoMode" }
 val obsPgoProfile = providers.gradleProperty("obsPgoProfile").orElse("").get()
@@ -32,10 +33,11 @@ android {
     defaultConfig {
         applicationId = if (providers.gradleProperty("egmRegressionApp").orNull == "true")
             "org.obsandroid.port.egmtest" else "org.obsandroid.port"
+        resValue("bool", "obs_regression_probes", if (providers.gradleProperty("egmRegressionApp").orNull == "true") "true" else "false")
         minSdk = 29
         targetSdk = 36
-        versionCode = 2026120401
-        versionName = "0.1.0-dev.20261204+" + providers.gradleProperty("obsBuildRevision").orElse("local").get().also {
+        versionCode = 2026121001
+        versionName = "0.6.0+" + providers.gradleProperty("obsBuildRevision").orElse("local").get().also {
             require(it.matches(Regex("[a-zA-Z0-9.-]{1,48}"))) { "Invalid build revision" }
         }
         buildConfigField("String", "OBS_PGO_MODE", "\"$obsPgoMode\"")
@@ -60,7 +62,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            excludes += "**/libndi.so"
+            if (!withNdi.get()) {
+                excludes += "**/libndi.so"
+            }
             pickFirsts += "**/libc++_shared.so"
         }
     }

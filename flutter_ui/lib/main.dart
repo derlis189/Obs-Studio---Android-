@@ -3906,9 +3906,11 @@ class _ObsSettingsScreenState extends State<ObsSettingsScreen>
             ButtonSegment(value: 'mp4', label: Text('MP4 Híbrido')),
             ButtonSegment(value: 'mov', label: Text('MOV')),
             ButtonSegment(value: 'flv', label: Text('FLV')),
+            ButtonSegment(value: 'mkv', label: Text('MKV')),
+            ButtonSegment(value: 'ts', label: Text('TS')),
           ],
           selected: {
-            (_cfg.recFormat == 'mov' || _cfg.recFormat == 'flv')
+            ({'mov', 'flv', 'mkv', 'ts'}.contains(_cfg.recFormat))
                 ? _cfg.recFormat
                 : 'mp4',
           },

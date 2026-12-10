@@ -14,9 +14,16 @@ src="$root/upstream/deps/x264"
 build="$root/out/build/x264-arm64"
 prefix="$root/out/deps/arm64-v8a"
 
+x264_commit="0480cb05fa188d37ae87e8f4fd8f1aea3711f7ee"
 if [[ ! -d "$src/.git" ]]; then
   mkdir -p "$(dirname "$src")"
-  git clone --depth 1 https://code.videolan.org/videolan/x264.git "$src"
+  git clone --no-checkout https://code.videolan.org/videolan/x264.git "$src"
+  git -C "$src" checkout "$x264_commit"
+fi
+actual_commit=$(git -C "$src" rev-parse HEAD)
+if [[ "$actual_commit" != "$x264_commit" ]]; then
+  echo "Unexpected x264 commit: $actual_commit (expected $x264_commit)" >&2
+  exit 1
 fi
 
 mkdir -p "$build" "$prefix" "$build/shim"

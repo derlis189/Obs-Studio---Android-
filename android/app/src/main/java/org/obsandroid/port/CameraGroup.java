@@ -67,6 +67,17 @@ final class CameraGroup {
     private int retryCount;
     private boolean forceSingle;
     private boolean running;
+    private boolean waitingRetry;
+    private volatile boolean healthy;
+    private boolean availabilityRegistered;
+    private final CameraManager.AvailabilityCallback availability = new CameraManager.AvailabilityCallback() {
+        @Override public void onCameraAvailable(String id) {
+            if ((!running || waitingRetry) && !"[]".equals(desired) && canOpen.getAsBoolean()) {
+                main.removeCallbacks(reconcileTask);
+                main.post(reconcileTask);
+            }
+        }
+    };
 
     CameraGroup(Context context, Handler main, Executor stopWorker,
                 BooleanSupplier canOpen, Consumer<Boolean> onActive) {
@@ -81,6 +92,10 @@ final class CameraGroup {
         if (requests.equals(desired)) return;
         boolean changedSelection = !selectorsOf(desired).equals(selectorsOf(requests));
         desired = requests;
+        if (!availabilityRegistered && !"[]".equals(desired)) {
+            CameraManager manager = context.getSystemService(CameraManager.class);
+            if (manager != null) { manager.registerAvailabilityCallback(availability, main); availabilityRegistered = true; }
+        }
         if (changedSelection) {
             forceSingle = false;
             retryCount = 0;
@@ -99,21 +114,32 @@ final class CameraGroup {
         return selectors;
     }
 
+    boolean isHealthy() {
+        return healthy;
+    }
+
     void recover() {
-        if (!running && !"[]".equals(desired)) reopen();
+        if (!"[]".equals(desired) && (!running || waitingRetry || !healthy)) reopen();
     }
 
     void reopen() {
         main.removeCallbacks(reconcileTask);
+        waitingRetry = false;
         forceSingle = false;
         retryCount = 0;
         reconcile(true);
     }
 
-    void stop() {
-        desired = "[]";
+    void suspend() {
         main.removeCallbacks(reconcileTask);
-        replace(new Plan(), false);
+        waitingRetry = false;
+        replace(new Plan(), false, true);
+    }
+
+    void stop() {
+        if (availabilityRegistered) { context.getSystemService(CameraManager.class).unregisterAvailabilityCallback(availability); availabilityRegistered = false; }
+        desired = "[]";
+        suspend();
     }
 
     private static boolean supports(Set<Set<String>> combinations, Set<String> already, String next) {
@@ -136,6 +162,11 @@ final class CameraGroup {
                 Request request = new Request(requests.getJSONObject(i));
                 String selector = CameraController.selector(request.spec);
                 String id = CameraController.resolveSelection(manager, selector);
+                if (id != null && plan.devices.containsKey(id)
+                        && (selector.contains("~") || CameraController.selector(plan.devices.get(id).spec).contains("~"))
+                        && !CameraController.selector(plan.devices.get(id).spec).equals(selector)) {
+                    unavailable.add(selector); continue; // A logical session cannot select two different physical streams here.
+                }
                 if (id == null || (!plan.devices.isEmpty() && !plan.devices.containsKey(id)
                         && !supports(combinations, plan.devices.keySet(), id))) {
                     unavailable.add(selector);
@@ -159,7 +190,12 @@ final class CameraGroup {
     private void reconcile(boolean restart) {
         if (!canOpen.getAsBoolean()) return;
         Plan plan = readPlan();
-        if (!restart && running && live.hasSameSessions(plan)) {
+        if (plan.devices.isEmpty()) {
+            waitingRetry = false;
+            replace(plan, true, true);
+            return;
+        }
+        if (!restart && running && !waitingRetry && !controllers.isEmpty() && live.hasSameSessions(plan)) {
             if (!live.selectors.equals(plan.selectors)) publish(plan);
             live = plan;
             for (Map.Entry<String, CameraController> e : controllers.entrySet()) {
@@ -168,19 +204,21 @@ final class CameraGroup {
             }
             return;
         }
-        replace(plan, true);
+        waitingRetry = false;
+        replace(plan, true, false);
     }
 
-    private void replace(Plan plan, boolean notifyActive) {
+    private void replace(Plan plan, boolean notifyActive, boolean clearRoutes) {
         int batch = ++epoch;
         main.removeCallbacks(timeoutTask);
+        healthy = false;
         List<CameraController> previous = new ArrayList<>(controllers.values());
         controllers.clear();
         opened.clear();
         configured.clear();
         live = plan;
         running = !plan.devices.isEmpty();
-        NativeBridge.setCameraRoutes("{}");
+        if (clearRoutes || !running) NativeBridge.setCameraRoutes("{}");
         if (notifyActive) onActive.accept(running);
         if (previous.isEmpty() && !running) return;
         stopWorker.execute(() -> {
@@ -193,11 +231,28 @@ final class CameraGroup {
         });
     }
 
+    private void pauseForRetry() {
+        ++epoch;
+        main.removeCallbacks(timeoutTask);
+        healthy = false;
+        waitingRetry = true;
+        List<CameraController> previous = new ArrayList<>(controllers.values());
+        controllers.clear();
+        opened.clear();
+        configured.clear();
+        if (previous.isEmpty()) return;
+        stopWorker.execute(() -> {
+            for (CameraController camera : previous) camera.stop();
+        });
+    }
+
     private void publish(Plan plan) {
         NativeBridge.setCameraRoutes(new JSONObject(plan.selectors).toString());
     }
 
     private void startBatch(int batch) {
+        healthy = false;
+        waitingRetry = false;
         publish(live);
         boolean concurrent = live.devices.size() > 1;
         for (Map.Entry<String, Request> e : live.devices.entrySet()) {
@@ -213,25 +268,31 @@ final class CameraGroup {
                 if (batch != epoch || !configured.add(id) || configured.size() != controllers.size()) return;
                 main.removeCallbacks(timeoutTask);
                 retryCount = 0;
+                healthy = true;
                 Log.i(TAG, "Active camera sessions " + configured);
             }));
             controllers.put(id, camera);
         }
-        main.postDelayed(timeoutTask, 8000);
+        main.postDelayed(timeoutTask, 12000);
         for (CameraController camera : controllers.values()) camera.start();
     }
 
     private void failed(int batch, String reason) {
         if (batch != epoch || !running || !canOpen.getAsBoolean()) return;
-        Log.w(TAG, "Camera session failed: " + reason);
+        Log.w(TAG, "Camera session failed: " + reason + " (retry=" + (retryCount + 1) + ")");
         if (live.devices.size() > 1) {
             forceSingle = true;
+            waitingRetry = false;
             reconcile(true);
-        } else if (++retryCount <= 4) {
-            replace(new Plan(), false);
-            main.postDelayed(reconcileTask, 1000L << (retryCount - 1));
+        } else if ("[]".equals(desired)) {
+            waitingRetry = false;
+            replace(new Plan(), true, true);
         } else {
-            replace(new Plan(), true);
+            ++retryCount;
+            long delayMs = 1000L << Math.min(retryCount - 1, 4);
+            pauseForRetry();
+            main.removeCallbacks(reconcileTask);
+            main.postDelayed(reconcileTask, delayMs);
         }
     }
 }

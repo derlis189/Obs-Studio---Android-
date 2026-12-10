@@ -45,6 +45,8 @@ static jmethodID g_resolve_uri_method = nullptr;
 static jmethodID g_default_rec_path_method = nullptr;
 static jmethodID g_pick_dir_method = nullptr;
 static jmethodID g_rec_finished_method = nullptr;
+static jmethodID g_record_fd_method = nullptr;
+static int open_recording_fd(const char *path);
 static jmethodID g_install_plugin_method = nullptr;
 static jmethodID g_open_web_remote_method = nullptr;
 static jmethodID g_open_graphics_panel_method = nullptr;
@@ -70,6 +72,9 @@ static obs_display_t *g_ext_display = nullptr;
 static ANativeWindow *g_ext_window = nullptr;
 static obs_display_t *g_flutter_display = nullptr;
 static ANativeWindow *g_flutter_window = nullptr;
+static obs_display_t *g_pip_display = nullptr;
+static ANativeWindow *g_pip_window = nullptr;
+static void detach_pip_preview_locked();
 static std::atomic<bool> g_shutdown_prepared{false};
 static std::atomic<int> g_thermal_tier{0};
 
@@ -150,6 +155,7 @@ extern "C" __attribute__((visibility("default"))) void obs_android_prepare_shutd
         std::lock_guard<std::mutex> lock(g_ext_display_mutex);
         detach_external_display_locked();
         detach_flutter_preview_locked();
+        detach_pip_preview_locked();
     }
     blog(LOG_INFO, "[android-session] Producer callbacks drained before OBS shutdown");
     using ProbeStopFn = void (*)();
@@ -509,6 +515,9 @@ Java_org_obsandroid_port_NativeBridge_registerActivityHost(JNIEnv *env, jclass, 
         env->ExceptionClear();
         g_pick_dir_method = nullptr;
     }
+    g_record_fd_method = env->GetStaticMethodID(g_activity_class, "openRecordingFd", "(Ljava/lang/String;)I");
+    if (env->ExceptionCheck()) { env->ExceptionClear(); g_record_fd_method = nullptr; }
+    obs_android_set_recording_fd_handler(open_recording_fd);
     g_rec_finished_method = env->GetStaticMethodID(
         g_activity_class, "onRecordingFinished", "(Ljava/lang/String;)V");
     if (env->ExceptionCheck()) {
@@ -1361,4 +1370,45 @@ Java_org_obsandroid_port_NativeBridge_configurePaths(JNIEnv *env, jclass, jstrin
     if (f) env->ReleaseStringUTFChars(files, f);
     if (d) env->ReleaseStringUTFChars(data, d);
     if (l) env->ReleaseStringUTFChars(libraries, l);
+}
+
+static int open_recording_fd(const char *path) {
+    JavaVM *jvm; jclass cls; jmethodID method;
+    { std::lock_guard<std::mutex> lock(g_text_host_mutex); jvm = g_activity_jvm; cls = g_activity_class; method = g_record_fd_method; }
+    if (!jvm || !cls || !method || !path) return -1;
+    JNIEnv *env = nullptr; bool detach = false;
+    int status = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) { if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return -1; detach = true; }
+    else if (status != JNI_OK) return -1;
+    jstring argument = env->NewStringUTF(path);
+    int fd = env->CallStaticIntMethod(cls, method, argument);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); fd = -1; }
+    env->DeleteLocalRef(argument);
+    if (detach) jvm->DetachCurrentThread();
+    return fd;
+}
+
+static void detach_pip_preview_locked() {
+    if (g_pip_display) {
+        obs_display_remove_draw_callback(g_pip_display, draw_external_program, nullptr);
+        obs_display_destroy(g_pip_display); g_pip_display = nullptr;
+    }
+    if (g_pip_window) { ANativeWindow_release(g_pip_window); g_pip_window = nullptr; }
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_attachPipPreview(JNIEnv *env, jclass, jobject surface, jint width, jint height) {
+    AndroidCallbackScope callback; if (!callback) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(g_ext_display_mutex);
+    if (!obs_initialized() || !surface || width <= 0 || height <= 0) return JNI_FALSE;
+    detach_pip_preview_locked();
+    auto *window = ANativeWindow_fromSurface(env, surface); if (!window) return JNI_FALSE;
+    gs_init_data info{}; info.window.android_window = window; info.cx = uint32_t(width); info.cy = uint32_t(height);
+    info.format = GS_BGRA; info.zsformat = GS_ZS_NONE;
+    g_pip_display = obs_display_create(&info, 0x000000);
+    if (!g_pip_display) { ANativeWindow_release(window); return JNI_FALSE; }
+    g_pip_window = window; obs_display_add_draw_callback(g_pip_display, draw_external_program, nullptr); return JNI_TRUE;
+}
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_detachPipPreview(JNIEnv *, jclass) {
+    std::lock_guard<std::mutex> lock(g_ext_display_mutex); detach_pip_preview_locked();
 }

@@ -581,7 +581,8 @@ obs_properties_t *ndi_get_properties(void *)
         std::lock_guard<std::mutex> lock(g_ndi_mutex);
         load_ndi_runtime_locked();
         if (g_rt.initialized) {
-            status_msg = "Runtime NDI activo (" + g_rt.version + ") — listo para recibir video y audio NDI en red.";
+            status_msg = "Runtime NDI activo (" + g_rt.version + ") — listo para recibir " +
+                         std::string(g_rt.send_create ? "y emitir " : "") + "video y audio NDI en red.";
         } else {
             status_msg = "Runtime libndi.so (ARM64) no instalado. El descubrimiento mDNS (_ndi._tcp) ya funciona; "
                          "para recibir video/audio NDI descarga 'NDI SDK for Android' desde ndi.video y pulsa 'Instalar libndi.so (ARM64)...' "

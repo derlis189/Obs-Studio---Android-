@@ -64,16 +64,21 @@ public final class PluginInstaller {
             }
             return res;
         }
+        if ((bb.getShort(16) & 0xffff) != 3) { res.error = "El ELF no es una biblioteca compartida (ET_DYN)."; return res; }
         res.ok = true;
         res.page16kAligned = true;
         long phoff = bb.getLong(32);
         int phentsize = bb.getShort(54) & 0xFFFF;
         int phnum = bb.getShort(56) & 0xFFFF;
-        if (phoff > 0 && phentsize >= 56 && phnum > 0 && phoff + (long) phentsize * phnum <= data.length) {
+        if (phoff < 64 || phentsize != 56 || phnum < 1 || phoff > data.length || phnum > (data.length - phoff) / phentsize) {
+            res.ok = false; res.error = "Tabla de segmentos ELF inválida o incompleta."; return res;
+        }
+        if (phnum > 0) {
             for (int i = 0; i < phnum; ++i) {
                 int off = (int) (phoff + (long) i * phentsize);
                 int pType = bb.getInt(off);
                 if (pType == 1) { // PT_LOAD
+                    if ((bb.getInt(off + 4) & 3) == 3) { res.ok = false; res.error = "El plugin contiene segmentos ejecutables y escribibles (W+X)."; return res; }
                     long pAlign = bb.getLong(off + 48);
                     if (pAlign < 16384L) {
                         res.page16kAligned = false;
@@ -113,8 +118,8 @@ public final class PluginInstaller {
     private static void markReadOnlyBinary(File f) {
         try {
             f.setReadable(true, true);
-            f.setExecutable(true, true);
             f.setWritable(false, false);
+            f.setExecutable(true, true);
         } catch (Throwable ignored) {}
     }
 
@@ -128,10 +133,12 @@ public final class PluginInstaller {
         try (InputStream in = new FileInputStream(src);
              FileOutputStream out = new FileOutputStream(dst)) {
             byte[] buf = new byte[65536];
-            int n;
+            int n; long total = 0;
             while ((n = in.read(buf)) != -1) {
+                total += n; if (total > 256L * 1024 * 1024) throw new java.io.IOException("Plugin exceeds 256 MB");
                 out.write(buf, 0, n);
             }
+            out.getFD().sync();
         }
     }
 
@@ -161,7 +168,7 @@ public final class PluginInstaller {
                 if (!f.isFile()) continue;
                 String lower = f.getName().toLowerCase(Locale.US);
                 if (!lower.endsWith(".so") && !lower.endsWith(".zip")) continue;
-                String markerName = ".staged_" + f.getName() + "_" + f.length() + "_" + f.lastModified();
+                String markerName = ".staged_" + f.getName() + "_" + PluginTransaction.sha256(f);
                 File marker = new File(getPluginsRoot(ctx), markerName);
                 if (marker.exists()) continue;
                 String res = installFromPath(ctx, f.getAbsolutePath());
@@ -175,7 +182,12 @@ public final class PluginInstaller {
         }
     }
 
-    public static String installFromPath(Context ctx, String sourcePath) {
+    public static synchronized String installFromPath(Context ctx, String sourcePath) {
+        return installFromPath(ctx, sourcePath, null);
+    }
+
+    /** expectedSha256 comes from a trusted publisher; a self-generated digest is integrity, not authenticity. */
+    public static synchronized String installFromPath(Context ctx, String sourcePath, String expectedSha256) {
         if (ctx == null || sourcePath == null || sourcePath.isEmpty()) {
             return "ERR\tRuta de archivo de plugin vacía.";
         }
@@ -184,19 +196,27 @@ public final class PluginInstaller {
             return "ERR\tNo se puede leer el archivo seleccionado: " + sourcePath;
         }
         String lower = src.getName().toLowerCase(Locale.US);
+        File importDirectory = null, imported = null;
         try {
+            importDirectory = new File(ctx.getCacheDir(), "plugin-import-" + java.util.UUID.randomUUID());
+            if (!importDirectory.mkdirs()) throw new java.io.IOException("Cannot create private plugin import directory");
+            imported = new File(importDirectory, src.getName());
+            copyFile(src, imported); src = imported;
+            String hash = PluginTransaction.sha256(src);
+            if (expectedSha256 != null && (!expectedSha256.matches("[a-fA-F0-9]{64}")
+                    || !hash.equalsIgnoreCase(expectedSha256))) return "ERR\tEl SHA-256 del plugin no coincide.";
             if (lower.endsWith(".so")) {
-                return installSingleSo(ctx, src);
+                return installSingleSo(ctx, src, hash);
             } else if (lower.endsWith(".zip")) {
-                return installZipBundle(ctx, src);
+                return installZipBundle(ctx, src, hash);
             } else {
                 // Inspect header to give helpful message
                 byte[] head = readHead(src, 4096);
                 if (head.length >= 4 && head[0] == 0x7F && head[1] == 'E' && head[2] == 'L' && head[3] == 'F') {
-                    return installSingleSo(ctx, src);
+                    return installSingleSo(ctx, src, hash);
                 }
                 if (head.length >= 2 && head[0] == 'P' && head[1] == 'K') {
-                    return installZipBundle(ctx, src);
+                    return installZipBundle(ctx, src, hash);
                 }
                 ElfCheck chk = inspectElf(head);
                 return "ERR\t" + (chk.error != null ? chk.error : "Formato no soportado. Selecciona un archivo .zip o .so compilado para Android ARM64.");
@@ -204,39 +224,56 @@ public final class PluginInstaller {
         } catch (Exception e) {
             Log.e(TAG, "installFromPath failed", e);
             return "ERR\tError instalando plugin: " + e.getMessage();
+        } finally {
+            if (imported != null) imported.delete();
+            if (importDirectory != null) importDirectory.delete();
         }
     }
 
-    private static String installSingleSo(Context ctx, File src) throws Exception {
+    private static String installSingleSo(Context ctx, File src, String sourceHash) throws Exception {
         byte[] head = readHead(src, 8192);
         ElfCheck chk = inspectElf(head);
         if (!chk.ok) {
             return "ERR\t" + chk.error;
         }
         String pluginName = sanitizeName(src.getName());
-        File pluginDir = new File(getPluginsRoot(ctx), pluginName);
+        try (PluginTransaction transaction = new PluginTransaction(getPluginsRoot(ctx), pluginName)) {
+        File pluginDir = transaction.stage;
         File dataDir = new File(pluginDir, "data");
         if (!dataDir.isDirectory()) dataDir.mkdirs();
 
         File dstBin = new File(pluginDir, "lib" + pluginName + ".so");
         copyFile(src, dstBin);
+        if (!sourceHash.equals(PluginTransaction.sha256(dstBin))) throw new java.io.IOException("Plugin changed during copy");
         markReadOnlyBinary(dstBin);
+
+        File installed = transaction.commit(sourceHash);
+        dstBin = new File(installed, dstBin.getName());
+        dataDir = new File(installed, "data");
 
         String warn = chk.page16kAligned ? "" : " (aviso: binario no alineado a 16 KB)";
         Log.i(TAG, "Installed .so plugin " + pluginName + " -> " + dstBin.getAbsolutePath() + warn);
         return "OK\t" + pluginName + "\t" + dstBin.getAbsolutePath() + "\t" + dataDir.getAbsolutePath() + "\t" + warn;
+        }
     }
 
-    private static String installZipBundle(Context ctx, File zipFile) throws Exception {
+    private static String installZipBundle(Context ctx, File zipFile, String sourceHash) throws Exception {
         // First pass: find all .so entries and pick the best ARM64 one
         String bestSoEntry = null;
         String anySoError = null;
         boolean bestAligned16k = true;
         List<String> allEntries = new ArrayList<>();
 
-        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
-            ZipEntry entry;
-            while ((entry = zis.getNextEntry()) != null) {
+        try (java.util.zip.ZipFile archive = new java.util.zip.ZipFile(zipFile)) {
+            java.util.Enumeration<? extends ZipEntry> index = archive.entries();
+            int entries = 0; long declaredBytes = 0;
+            java.util.Set<String> entryNames = new java.util.HashSet<>();
+            while (index.hasMoreElements()) {
+                ZipEntry entry = index.nextElement();
+                if (!entryNames.add(entry.getName().replace('\\', '/'))) return "ERR\tEl archivo .zip contiene rutas duplicadas.";
+                if (++entries > 1000 || entry.getSize() < 0 || entry.getSize() > 256L * 1024 * 1024 - declaredBytes)
+                    return "ERR\tEl archivo .zip excede los límites de tamaño o elementos.";
+                declaredBytes += entry.getSize();
                 String name = entry.getName().replace('\\', '/');
                 if (entry.isDirectory() || name.contains("..")) continue;
                 allEntries.add(name);
@@ -246,9 +283,10 @@ public final class PluginInstaller {
                     byte[] buf = new byte[4096];
                     int total = 0;
                     int n;
-                    while (total < 8192 && (n = zis.read(buf, 0, Math.min(buf.length, 8192 - total))) > 0) {
-                        headOut.write(buf, 0, n);
-                        total += n;
+                    try (InputStream input = archive.getInputStream(entry)) {
+                        while (total < 8192 && (n = input.read(buf, 0, Math.min(buf.length, 8192 - total))) > 0) {
+                            headOut.write(buf, 0, n); total += n;
+                        }
                     }
                     ElfCheck chk = inspectElf(headOut.toByteArray());
                     if (chk.ok) {
@@ -273,7 +311,8 @@ public final class PluginInstaller {
 
         String soBaseName = bestSoEntry.substring(bestSoEntry.lastIndexOf('/') + 1);
         String pluginName = sanitizeName(soBaseName);
-        File pluginDir = new File(getPluginsRoot(ctx), pluginName);
+        try (PluginTransaction transaction = new PluginTransaction(getPluginsRoot(ctx), pluginName)) {
+        File pluginDir = transaction.stage;
         File dataDir = new File(pluginDir, "data");
         if (!dataDir.isDirectory()) dataDir.mkdirs();
 
@@ -283,12 +322,11 @@ public final class PluginInstaller {
         final long MAX_TOTAL_BYTES = 256L * 1024L * 1024L;
 
         // Second pass: extract primary .so and data/ assets safely
-        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
-            ZipEntry entry;
-            byte[] buf = new byte[65536];
-            int entries = 0;
-            long totalBytes = 0;
-            while ((entry = zis.getNextEntry()) != null) {
+        try (java.util.zip.ZipFile archive = new java.util.zip.ZipFile(zipFile)) {
+            java.util.Enumeration<? extends ZipEntry> index = archive.entries();
+            byte[] buf = new byte[65536]; int entries = 0; long totalBytes = 0;
+            while (index.hasMoreElements()) {
+                ZipEntry entry = index.nextElement();
                 if (++entries > MAX_ENTRIES) {
                     return "ERR\tEl archivo .zip contiene demasiados elementos.";
                 }
@@ -318,15 +356,16 @@ public final class PluginInstaller {
                     target.setWritable(true, false);
                     target.delete();
                 }
-                try (FileOutputStream out = new FileOutputStream(target)) {
+                try (InputStream input = archive.getInputStream(entry); FileOutputStream out = new FileOutputStream(target)) {
                     int n;
-                    while ((n = zis.read(buf)) != -1) {
+                    while ((n = input.read(buf)) != -1) {
                         totalBytes += n;
                         if (totalBytes > MAX_TOTAL_BYTES) {
                             return "ERR\tEl archivo .zip excede el tamaño máximo permitido (256 MB).";
                         }
                         out.write(buf, 0, n);
                     }
+                    out.getFD().sync();
                 }
                 if (isPrimaryBin) {
                     markReadOnlyBinary(target);
@@ -334,9 +373,16 @@ public final class PluginInstaller {
             }
         }
 
+        if (!sourceHash.equals(PluginTransaction.sha256(zipFile))) throw new java.io.IOException("Plugin archive changed during extraction");
+        ElfCheck staged = inspectElf(readHead(dstBin, 8192));
+        if (!staged.ok) throw new java.io.IOException(staged.error);
+        File installed = transaction.commit(sourceHash);
+        dstBin = new File(installed, dstBin.getName());
+        dataDir = new File(installed, "data");
         String warn = bestAligned16k ? "" : " (aviso: binario no alineado a 16 KB)";
         Log.i(TAG, "Installed .zip plugin " + pluginName + " -> " + dstBin.getAbsolutePath() + warn);
         return "OK\t" + pluginName + "\t" + dstBin.getAbsolutePath() + "\t" + dataDir.getAbsolutePath() + "\t" + warn;
+        }
     }
 
     private PluginInstaller() {}

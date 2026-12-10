@@ -122,6 +122,7 @@ class ObsAudioLevel {
 }
 
 typedef ObsSceneCollection = ({String id, String name});
+typedef ObsSceneTemplate = ({String id, String name, String description});
 
 class ObsDirectSettings {
   String platform;
@@ -1257,7 +1258,7 @@ class ObsBridge {
     return const {};
   }
 
-  Future<({String current, List<ObsSceneCollection> collections})>
+  Future<({String current, List<ObsSceneCollection> collections, List<ObsSceneTemplate> templates})>
   getCollections() async {
     try {
       final raw = await _channel.invokeMethod<String>('getCollections');
@@ -1282,10 +1283,27 @@ class ObsBridge {
               }
             }
           }
-          return (current: cur, collections: list);
+          final templates = <ObsSceneTemplate>[];
+          final catalog = d['templates'];
+          if (catalog is List) {
+            for (final entry in catalog) {
+              if (entry is! Map) continue;
+              final id = entry['id'];
+              final name = entry['name'];
+              final description = entry['description'];
+              if (id is String && id.isNotEmpty && name is String && name.isNotEmpty) {
+                templates.add((
+                  id: id,
+                  name: name,
+                  description: description is String ? description : '',
+                ));
+              }
+            }
+          }
+          return (current: cur, collections: list, templates: templates);
         }
       }
     } catch (_) {}
-    return (current: '', collections: <ObsSceneCollection>[]);
+    return (current: '', collections: <ObsSceneCollection>[], templates: <ObsSceneTemplate>[]);
   }
 }

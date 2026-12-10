@@ -99,6 +99,7 @@ struct BrowserSourceInstance {
     std::atomic<bool> capture_audio{false};
     bool shutdown_when_hidden{false};
     std::atomic<bool> showing{true};
+    std::atomic<bool> destroyed{false};
     std::atomic<bool> adaptive_capture{true};
     std::atomic<float> capture_scale{1.0f};
     // Graphics-thread-only accumulation: preserve the largest use of a shared
@@ -429,6 +430,7 @@ void browser_destroy(void *data)
         return;
     }
     int64_t id = (*holder)->id;
+    (*holder)->destroyed.store(true, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(g_browser_mutex);
         g_instances.erase(id);
@@ -1090,10 +1092,14 @@ Java_org_obsandroid_port_NativeBridge_pushBrowserHardwareBuffer(
         auto it = g_instances.find(int64_t(id));
         if (it != g_instances.end()) inst = it->second;
     }
-    if (!inst) return -2;
+    if (!inst || inst->destroyed.load(std::memory_order_acquire)) return -2;
     AHardwareBuffer *ahb = AHardwareBuffer_fromHardwareBuffer(env, hwBuf);
     if (!ahb) return -2;
     obs_enter_graphics();
+    if (inst->destroyed.load(std::memory_order_acquire)) {
+        obs_leave_graphics();
+        return -2;
+    }
     blit_browser_ahb(inst->hw, ahb, int(width), int(height), inst->id);
     int release_fd = android_gpu_release_fence(allowAsync == JNI_TRUE);
     obs_leave_graphics();

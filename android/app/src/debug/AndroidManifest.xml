@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <provider android:name=".StorageTestProvider" android:authorities="${applicationId}.testdocuments" android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS" android:enabled="@bool/obs_regression_probes" />
+        <activity android:name=".PipProbeActivity" android:exported="true" android:enabled="@bool/obs_regression_probes" android:label="OBS storage and PiP test" />
         <receiver android:name=".PgoProfileReceiver" android:exported="true">
             <intent-filter><action android:name="org.obsandroid.port.DUMP_PGO" /></intent-filter>
         </receiver>

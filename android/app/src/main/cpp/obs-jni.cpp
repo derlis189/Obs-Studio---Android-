@@ -4,8 +4,17 @@
 #include <obs.h>
 #include <util/platform-android.h>
 #include <android/log.h>
+#include <signal.h>
 #include <mutex>
 #include <string>
+
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *, void *)
+{
+    // Protect standalone Flutter/Compose processes (which never execute frontend/obs-main.cpp)
+    // against process termination on broken sockets/pipes.
+    signal(SIGPIPE, SIG_IGN);
+    return JNI_VERSION_1_6;
+}
 
 static std::mutex engine_mutex;
 static std::string from_java(JNIEnv *env, jstring text)

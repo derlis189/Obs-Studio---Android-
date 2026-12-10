@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-ahb-sink.h"
 #include <GLES2/gl2ext.h>
+#include <dlfcn.h>
 #include <util/base.h>
 #ifndef GL_FRAMEBUFFER_SRGB
 #define GL_FRAMEBUFFER_SRGB 0x8DB9
@@ -182,15 +183,31 @@ void android_oes_shutdown() {
     g_rt.supported = false;
 }
 
+uint64_t android_ahb_cache_key(AHardwareBuffer *ahb) {
+    if (!ahb) return 0;
+    using PFN_AHardwareBuffer_getId = int (*)(const AHardwareBuffer *, uint64_t *);
+    static const PFN_AHardwareBuffer_getId get_id_fn = []() {
+        return reinterpret_cast<PFN_AHardwareBuffer_getId>(dlsym(RTLD_DEFAULT, "AHardwareBuffer_getId"));
+    }();
+    if (get_id_fn) {
+        uint64_t id = 0;
+        if (get_id_fn(ahb, &id) == 0 && id != 0) {
+            return id;
+        }
+    }
+    return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(ahb));
+}
+
 void AndroidAhbSink::clear_img_cache() {
     if (oes_tex) glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
-    for (auto &kv : img_cache) {
-        if (kv.second != EGL_NO_IMAGE_KHR && cached_dpy != EGL_NO_DISPLAY && g_rt.destroy_image) {
-            g_rt.destroy_image(cached_dpy, kv.second);
+    for (auto &entry : img_lru) {
+        if (entry.img != EGL_NO_IMAGE_KHR && cached_dpy != EGL_NO_DISPLAY && g_rt.destroy_image) {
+            g_rt.destroy_image(cached_dpy, entry.img);
         }
-        if (kv.first) AHardwareBuffer_release(kv.first);
+        if (entry.ahb) AHardwareBuffer_release(entry.ahb);
     }
-    img_cache.clear();
+    img_index.clear();
+    img_lru.clear();
     cached_dpy = EGL_NO_DISPLAY;
 }
 
@@ -227,13 +244,20 @@ bool AndroidAhbSink::blit(AHardwareBuffer *ahb, uint32_t dst_w, uint32_t dst_h,
         img = g_rt.create_image(dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, cb, attrs);
         if (img == EGL_NO_IMAGE_KHR) return false;
     } else {
-        auto it = img_cache.find(ahb);
-        if (it != img_cache.end()) {
-            img = it->second;
+        const uint64_t key = android_ahb_cache_key(ahb);
+        auto it = img_index.find(key);
+        if (it != img_index.end()) {
+            img_lru.splice(img_lru.begin(), img_lru, it->second);
+            img = it->second->img;
         } else {
-            if (img_cache.size() >= kMaxCachedImages) {
-                clear_img_cache();
-                cached_dpy = dpy;
+            if (img_lru.size() >= kMaxCachedImages) {
+                auto victim = img_lru.back();
+                img_index.erase(victim.key);
+                img_lru.pop_back();
+                if (victim.img != EGL_NO_IMAGE_KHR && cached_dpy != EGL_NO_DISPLAY && g_rt.destroy_image) {
+                    g_rt.destroy_image(cached_dpy, victim.img);
+                }
+                if (victim.ahb) AHardwareBuffer_release(victim.ahb);
             }
             EGLClientBuffer cb = g_rt.get_native_client_buffer(ahb);
             if (!cb) return false;
@@ -241,7 +265,8 @@ bool AndroidAhbSink::blit(AHardwareBuffer *ahb, uint32_t dst_w, uint32_t dst_h,
             img = g_rt.create_image(dpy, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, cb, attrs);
             if (img == EGL_NO_IMAGE_KHR) return false;
             AHardwareBuffer_acquire(ahb);
-            img_cache.emplace(ahb, img);
+            img_lru.push_front(CachedImage{key, ahb, img});
+            img_index[key] = img_lru.begin();
         }
     }
 

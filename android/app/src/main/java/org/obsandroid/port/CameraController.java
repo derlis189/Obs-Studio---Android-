@@ -11,6 +11,8 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.Face;
+import android.hardware.camera2.params.OutputConfiguration;
+import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.hardware.SensorManager;
 import android.media.Image;
@@ -52,6 +54,7 @@ final class CameraController {
     private CaptureRequest.Builder request;
     private final OrientationEventListener orientationListener;
     private String requestedDeviceId;
+    private String physicalCameraId;
     private int requestedHeight = 720;
     private int requestedFps = 30;
     private int activeFps = 30;
@@ -203,12 +206,30 @@ final class CameraController {
                 String focalInfo = (focals != null && focals.length > 0)
                     ? String.format(Locale.US, " · %.1fmm", focals[0])
                     : "";
-                sb.append(id).append('\t').append(facing).append(" (ID ").append(id).append(focalInfo).append(")\n");
+                sb.append(id).append('\t').append(facing).append(" (ID ").append(id).append(focalInfo).append(")").append(lensLabel(c)).append('\n');
+                for (String physical : new java.util.TreeSet<>(c.getPhysicalCameraIds())) {
+                    try {
+                        CameraCharacteristics lensInfo = manager.getCameraCharacteristics(physical);
+                        sb.append(id).append('~').append(physical).append('\t').append(facing)
+                            .append(" · lente ").append(physical).append(lensLabel(lensInfo)).append('\n');
+                    } catch (android.hardware.camera2.CameraAccessException ignored) { }
+                }
             }
         } catch (Exception e) {
             Log.w("ObsCamera", "listCameras failed", e);
         }
         return sb.toString();
+    }
+
+    private static String lensLabel(CameraCharacteristics info) {
+        float[] focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        android.util.SizeF sensor = info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        if (focal == null || focal.length == 0 || sensor == null || sensor.getWidth() <= 0 || sensor.getHeight() <= 0) return "";
+        double equivalent = focal[0] * Math.hypot(36, 24) / Math.hypot(sensor.getWidth(), sensor.getHeight());
+        String type = equivalent < 24 ? "Ultra gran angular" : equivalent <= 35 ? "Gran angular" : "Tele";
+        Range<Float> zoom = Build.VERSION.SDK_INT >= 30 ? info.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) : null;
+        return String.format(Locale.US, " · %s · %.0f mm equiv.%s", type, equivalent,
+            zoom != null ? String.format(Locale.US, " · %.1f–%.1fx", zoom.getLower(), zoom.getUpper()) : "");
     }
 
     void start() {
@@ -416,6 +437,11 @@ final class CameraController {
 
     static String resolveSelection(CameraManager manager, String selection)
             throws android.hardware.camera2.CameraAccessException {
+        int physicalSplit = selection.indexOf('~');
+        if (physicalSplit > 0) {
+            String logical = selection.substring(0, physicalSplit), physical = selection.substring(physicalSplit + 1);
+            return manager.getCameraCharacteristics(logical).getPhysicalCameraIds().contains(physical) ? logical : null;
+        }
         String[] ids = manager.getCameraIdList();
         for (String id : ids) if (id.equals(selection)) return id;
         final boolean automatic = selection.isEmpty() || "default".equals(selection);
@@ -435,7 +461,9 @@ final class CameraController {
             CameraManager manager = context.getSystemService(CameraManager.class);
             String selected = routedId != null ? routedId : resolveSelection(manager, requestedDeviceId);
             if (selected == null) throw new IllegalStateException("Requested camera is not available");
-            characteristics = manager.getCameraCharacteristics(selected);
+            int physicalSplit = requestedDeviceId.indexOf('~');
+            physicalCameraId = physicalSplit > 0 ? requestedDeviceId.substring(physicalSplit + 1) : null;
+            characteristics = manager.getCameraCharacteristics(physicalCameraId != null ? physicalCameraId : selected);
             Integer lensFacing = characteristics.get(CameraCharacteristics.LENS_FACING);
             front = lensFacing != null && lensFacing == CameraCharacteristics.LENS_FACING_FRONT;
             StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
@@ -481,7 +509,7 @@ final class CameraController {
                 long usage = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
                     | (cpuReadEnabled ? android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN : 0L);
                 try {
-                    readerMaxImages = 8;
+                    readerMaxImages = 10;
                     reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, readerMaxImages, usage);
                 } catch (Exception ignored) {
                     reader = null;
@@ -508,8 +536,14 @@ final class CameraController {
                         onDeviceOpened.run();
                     }
                 }
-                @Override public void onDisconnected(CameraDevice device) { device.close(); failed(new IllegalStateException("Camera disconnected")); }
-                @Override public void onError(CameraDevice device, int code) { device.close(); failed(new IllegalStateException("Camera error " + code)); }
+                @Override public void onDisconnected(CameraDevice device) {
+                    try { device.close(); } catch (Throwable ignored) {}
+                    failed(new IllegalStateException("Camera disconnected"));
+                }
+                @Override public void onError(CameraDevice device, int code) {
+                    try { device.close(); } catch (Throwable ignored) {}
+                    failed(new IllegalStateException("Camera error " + code));
+                }
                 @Override public void onClosed(CameraDevice device) { deviceClosed.countDown(); }
             }, handler);
         } catch (Exception error) {
@@ -542,7 +576,7 @@ final class CameraController {
             templateAe = request.get(CaptureRequest.CONTROL_AE_MODE);
             templateAwb = request.get(CaptureRequest.CONTROL_AWB_MODE);
             applyFaceDetectLocked(VtuberSourceManager.isFaceTrackingNeeded());
-            camera.createCaptureSession(Arrays.asList(reader.getSurface()), new CameraCaptureSession.StateCallback() {
+            CameraCaptureSession.StateCallback sessionCallback = new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession configured) {
                     if (stopped) { configured.close(); return; }
                     session = configured;
@@ -554,7 +588,11 @@ final class CameraController {
                     } catch (Exception error) { failed(error); }
                 }
                 @Override public void onConfigureFailed(CameraCaptureSession configured) { configured.close(); failed(new IllegalStateException("Camera session failed")); }
-            }, handler);
+            };
+            OutputConfiguration output = new OutputConfiguration(reader.getSurface());
+            if (physicalCameraId != null) output.setPhysicalCameraId(physicalCameraId);
+            camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                Arrays.asList(output), command -> handler.post(command), sessionCallback));
         } catch (Exception error) { failed(error); }
     }
 
@@ -562,8 +600,9 @@ final class CameraController {
         if (stopped || source != reader) return;
         final int maxAsync = Math.max(1, readerMaxImages - 3);
         try (GpuImageLease lease = GpuImageLease.tryAcquire(source, inFlightImages, maxAsync)) {
-            if (lease == null || lease.image == null || stopped) {
-                if (!stopped && lease == null && inFlightImages.get() > 0) {
+            if (lease == null || lease.image == null || stopped
+                    || (!lease.allowAsync() && inFlightImages.get() >= maxAsync)) {
+                if (!stopped && inFlightImages.get() > 0) {
                     long nowMs = SystemClock.uptimeMillis();
                     if (nowMs - lastBusyDropLogMs >= 5000) {
                         lastBusyDropLogMs = nowMs;
@@ -676,10 +715,22 @@ final class CameraController {
         if (handler != null) {
             CountDownLatch closed = new CountDownLatch(1);
             handler.post(() -> {
-                if (session != null) session.close(); session = null;
-                if (camera != null) camera.close(); camera = null;
-                if (reader != null) reader.close(); reader = null;
-                closed.countDown();
+                try {
+                    if (session != null) {
+                        try { session.close(); } catch (Throwable ignored) {}
+                        session = null;
+                    }
+                    if (camera != null) {
+                        try { camera.close(); } catch (Throwable ignored) {}
+                        camera = null;
+                    }
+                    if (reader != null) {
+                        try { reader.close(); } catch (Throwable ignored) {}
+                        reader = null;
+                    }
+                } finally {
+                    closed.countDown();
+                }
             });
             try {
                 closed.await(2, TimeUnit.SECONDS);

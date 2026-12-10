@@ -7,6 +7,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -23,8 +26,11 @@ final class ObsWebSocketV5 {
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final int MAX_FRAME_BYTES = 131072;
 
+    private static final AtomicInteger sessions = new AtomicInteger();
+
     static void handleSession(Socket sock, InputStream in, OutputStream out,
-                              String wsKey, String sessionPassword) {
+                              String wsKey, String sessionPassword, boolean jsonSubprotocol) {
+        if (sessions.incrementAndGet() > 8) { sessions.decrementAndGet(); return; }
         try {
             if (wsKey == null || wsKey.trim().isEmpty()) return;
             MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
@@ -36,11 +42,12 @@ final class ObsWebSocketV5 {
             resp.append("Upgrade: websocket\r\n");
             resp.append("Connection: Upgrade\r\n");
             resp.append("Sec-WebSocket-Accept: ").append(accept).append("\r\n");
-            resp.append("Sec-WebSocket-Protocol: obswebsocket.json\r\n\r\n");
+            if (jsonSubprotocol) resp.append("Sec-WebSocket-Protocol: obswebsocket.json\r\n");
+            resp.append("\r\n");
             out.write(resp.toString().getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
-            sock.setSoTimeout(30000);
+            sock.setSoTimeout(500);
 
             String salt = randomBase64(32);
             String challenge = randomBase64(32);
@@ -56,9 +63,31 @@ final class ObsWebSocketV5 {
             sendText(out, envelope(0, helloD).toString());
 
             boolean identified = false;
+            int subscriptions = 2047;
+            long started = System.nanoTime(), lastPing = started, lastPong = started, nextState = 0;
+            byte[] pingPayload = new byte[8];
+            JSONObject previousState = null;
+            java.io.ByteArrayOutputStream fragments = null;
             while (!sock.isClosed()) {
-                WsFrame frame = readFrame(in);
+                long now = System.nanoTime();
+                if (!identified && now - started > 10_000_000_000L) break;
+                if (identified && now - lastPong > 45_000_000_000L) break;
+                if (identified && now - lastPing > 15_000_000_000L) {
+                    new SecureRandom().nextBytes(pingPayload);
+                    sendFrame(out, 0x9, pingPayload); lastPing = now;
+                }
+                if (identified && now >= nextState) {
+                    JSONObject current = getObsState();
+                    if (previousState != null) sendChanges(out, previousState, current, subscriptions);
+                    previousState = current; nextState = now + 500_000_000L;
+                }
+                WsFrame frame = readFrame(sock, in);
                 if (frame == null) break;
+                if (frame.opcode == -1) continue;
+                if (frame.opcode == 0xA) {
+                    if (Arrays.equals(pingPayload, frame.payload)) lastPong = System.nanoTime();
+                    continue;
+                }
                 if (frame.opcode == 0x8) { // Close
                     sendFrame(out, 0x8, new byte[0]);
                     break;
@@ -67,7 +96,16 @@ final class ObsWebSocketV5 {
                     sendFrame(out, 0xA, frame.payload);
                     continue;
                 }
-                if (frame.opcode != 0x1) continue; // Text only
+                if (frame.opcode == 0x0) {
+                    if (fragments == null || fragments.size() + frame.payload.length > MAX_FRAME_BYTES) { sendClose(out, 1002, "Invalid continuation"); break; }
+                    fragments.write(frame.payload);
+                    if (!frame.fin) continue;
+                    frame = new WsFrame(0x1, fragments.toByteArray(), true); fragments = null;
+                } else if (frame.opcode == 0x1 && !frame.fin) {
+                    if (fragments != null) { sendClose(out, 1002, "Interleaved messages"); break; }
+                    fragments = new java.io.ByteArrayOutputStream(); fragments.write(frame.payload); continue;
+                } else if (fragments != null && frame.opcode == 0x1) { sendClose(out, 1002, "Interleaved messages"); break; }
+                if (frame.opcode != 0x1) { sendClose(out, 4002, "JSON text required"); break; }
 
                 String text = new String(frame.payload, StandardCharsets.UTF_8);
                 JSONObject msg = new JSONObject(text);
@@ -76,6 +114,9 @@ final class ObsWebSocketV5 {
                 if (d == null) d = new JSONObject();
 
                 if (op == 1) { // Identify
+                    if (identified) { sendClose(out, 4004, "Already identified"); break; }
+                    if (d.optInt("rpcVersion", 1) != 1) { sendClose(out, 4010, "Unsupported RPC version"); break; }
+                    subscriptions = d.optInt("eventSubscriptions", 2047);
                     if (sessionPassword != null && !sessionPassword.isEmpty()) {
                         String supplied = d.optString("authentication", "");
                         String expected = computeAuthResponse(sessionPassword, salt, challenge);
@@ -87,6 +128,8 @@ final class ObsWebSocketV5 {
                         }
                     }
                     identified = true;
+                    lastPong = System.nanoTime();
+                    previousState = getObsState();
                     JSONObject idResp = new JSONObject();
                     idResp.put("negotiatedRpcVersion", 1);
                     sendText(out, envelope(2, idResp).toString());
@@ -98,7 +141,10 @@ final class ObsWebSocketV5 {
                     break;
                 }
 
-                if (op == 6) { // Request
+                if (op == 3) { // Reidentify
+                    subscriptions = d.optInt("eventSubscriptions", subscriptions);
+                    sendText(out, envelope(2, new JSONObject().put("negotiatedRpcVersion", 1)).toString());
+                } else if (op == 6) { // Request
                     String reqType = d.optString("requestType", "");
                     String reqId = d.optString("requestId", "");
                     JSONObject reqData = d.optJSONObject("requestData");
@@ -110,13 +156,14 @@ final class ObsWebSocketV5 {
                     JSONArray reqs = d.optJSONArray("requests");
                     JSONArray results = new JSONArray();
                     if (reqs != null) {
-                        for (int i = 0; i < reqs.length(); ++i) {
+                        for (int i = 0; i < Math.min(reqs.length(), 128); ++i) {
                             JSONObject sub = reqs.optJSONObject(i);
                             if (sub == null) continue;
                             results.put(handleRequest(
                                 sub.optString("requestType", ""),
                                 sub.optString("requestId", ""),
                                 sub.optJSONObject("requestData") != null ? sub.optJSONObject("requestData") : new JSONObject()));
+                            if (d.optBoolean("haltOnFailure") && !results.getJSONObject(results.length() - 1).getJSONObject("requestStatus").optBoolean("result")) break;
                         }
                     }
                     JSONObject batchResp = new JSONObject();
@@ -127,7 +174,7 @@ final class ObsWebSocketV5 {
             }
         } catch (Throwable t) {
             Log.d(TAG, "WebSocket v5 session ended: " + t.getMessage());
-        }
+        } finally { sessions.decrementAndGet(); }
     }
 
     private static JSONObject handleRequest(String type, String reqId, JSONObject data) throws Exception {
@@ -139,7 +186,7 @@ final class ObsWebSocketV5 {
 
         switch (type) {
             case "GetVersion": {
-                respData.put("obsVersion", "31.0.0-android");
+                respData.put("obsVersion", "33.0.1-android");
                 respData.put("obsWebSocketVersion", "5.5.0");
                 respData.put("rpcVersion", 1);
                 respData.put("platform", "android");
@@ -148,8 +195,8 @@ final class ObsWebSocketV5 {
             }
             case "GetStats": {
                 respData.put("activeFps", state.optDouble("fps", 0.0));
-                respData.put("cpuUsage", state.optDouble("cpu", 0.0));
-                respData.put("memoryUsage", 0.0);
+                respData.put("cpuUsage", state.optDouble("cpuUsage", state.optDouble("cpu", 0.0)));
+                respData.put("memoryUsage", state.optDouble("memoryMb", 0.0));
                 break;
             }
             case "GetSceneList": {
@@ -177,7 +224,17 @@ final class ObsWebSocketV5 {
             case "SetCurrentProgramScene": {
                 String scene = data.optString("sceneName", "");
                 if (scene.isEmpty()) { ok = false; code = 300; comment = "Missing sceneName"; }
-                else ok = execAction(new JSONObject().put("action", "switch_scene").put("scene", scene));
+                else ok = execAction(new JSONObject().put("action", "set_program_scene").put("scene", scene));
+                break;
+            }
+            case "GetCurrentPreviewScene": {
+                if (!state.optBoolean("studioMode", false)) { ok = false; code = 506; comment = "Studio mode disabled"; }
+                else respData.put("currentPreviewSceneName", state.optString("previewScene", ""));
+                break;
+            }
+            case "SetCurrentPreviewScene": {
+                if (!state.optBoolean("studioMode", false)) { ok = false; code = 506; comment = "Studio mode disabled"; }
+                else ok = execAction(new JSONObject().put("action", "set_preview_scene").put("scene", data.optString("sceneName", "")));
                 break;
             }
             case "GetStudioModeEnabled": {
@@ -305,6 +362,41 @@ final class ObsWebSocketV5 {
         return out;
     }
 
+    private static void event(OutputStream out, int subscriptions, int intent, String type, JSONObject data) throws Exception {
+        if ((subscriptions & intent) == 0) return;
+        sendText(out, envelope(5, new JSONObject().put("eventType", type).put("eventIntent", intent).put("eventData", data)).toString());
+    }
+
+    private static void sendChanges(OutputStream out, JSONObject previous, JSONObject current, int subscriptions) throws Exception {
+        for (String key : new String[]{"programScene", "previewScene"}) {
+            String name = current.optString(key, "");
+            if (!name.equals(previous.optString(key, ""))) event(out, subscriptions, 4,
+                key.equals("programScene") ? "CurrentProgramSceneChanged" : "CurrentPreviewSceneChanged",
+                new JSONObject().put("sceneName", name));
+        }
+        if (!String.valueOf(previous.optJSONArray("scenes")).equals(String.valueOf(current.optJSONArray("scenes")))) {
+            JSONArray scenes = new JSONArray(), raw = current.optJSONArray("scenes");
+            if (raw != null) for (int i = 0; i < raw.length(); ++i) scenes.put(new JSONObject().put("sceneName", raw.optString(i)).put("sceneIndex", i));
+            event(out, subscriptions, 4, "SceneListChanged", new JSONObject().put("scenes", scenes));
+        }
+        if (previous.optBoolean("studioMode") != current.optBoolean("studioMode"))
+            event(out, subscriptions, 1024, "StudioModeStateChanged", new JSONObject().put("studioModeEnabled", current.optBoolean("studioMode")));
+        for (String key : new String[]{"streaming", "recording"}) {
+            boolean active = current.optBoolean(key);
+            if (previous.optBoolean(key) != active) event(out, subscriptions, 64,
+                key.equals("streaming") ? "StreamStateChanged" : "RecordStateChanged",
+                new JSONObject().put("outputActive", active).put("outputState", active ? "OBS_WEBSOCKET_OUTPUT_STARTED" : "OBS_WEBSOCKET_OUTPUT_STOPPED"));
+        }
+        JSONArray audio = current.optJSONArray("audio");
+        if (audio != null) for (int i = 0; i < audio.length(); ++i) {
+            JSONObject input = audio.optJSONObject(i);
+            if (input == null) continue;
+            String name = input.optString("name", ""); Boolean before = findAudioMute(previous, name);
+            if (before != null && before != input.optBoolean("muted")) event(out, subscriptions, 8, "InputMuteStateChanged",
+                new JSONObject().put("inputName", name).put("inputMuted", input.optBoolean("muted")));
+        }
+    }
+
     private static Boolean findAudioMute(JSONObject state, String name) {
         if (name == null || name.isEmpty()) return null;
         JSONArray audio = state.optJSONArray("audio");
@@ -361,14 +453,17 @@ final class ObsWebSocketV5 {
     private static final class WsFrame {
         final int opcode;
         final byte[] payload;
-        WsFrame(int opcode, byte[] payload) {
-            this.opcode = opcode;
-            this.payload = payload;
+        final boolean fin;
+        WsFrame(int opcode, byte[] payload) { this(opcode, payload, true); }
+        WsFrame(int opcode, byte[] payload, boolean fin) {
+            this.opcode = opcode; this.payload = payload; this.fin = fin;
         }
     }
 
-    private static WsFrame readFrame(InputStream in) throws IOException {
-        int b0 = in.read();
+    private static WsFrame readFrame(Socket socket, InputStream in) throws IOException {
+        int b0;
+        try { b0 = in.read(); } catch (SocketTimeoutException idle) { return new WsFrame(-1, new byte[0]); }
+        socket.setSoTimeout(5000); // A partial frame must finish; only idle boundaries are resumable.
         if (b0 < 0) return null;
         int b1 = in.read();
         if (b1 < 0) return null;
@@ -387,7 +482,8 @@ final class ObsWebSocketV5 {
                 len = (len << 8) | (x & 0xFF);
             }
         }
-        if (len < 0 || len > MAX_FRAME_BYTES) return null;
+        if ((b0 & 0x70) != 0 || !masked || len < 0 || len > MAX_FRAME_BYTES
+                || (opcode >= 8 && (len > 125 || (b0 & 0x80) == 0))) throw new IOException("Invalid or unsupported WebSocket frame");
         byte[] mask = new byte[4];
         if (masked && !readFully(in, mask, 4)) return null;
         byte[] payload = new byte[(int) len];
@@ -397,7 +493,8 @@ final class ObsWebSocketV5 {
                 payload[i] ^= mask[i & 3];
             }
         }
-        return new WsFrame(opcode, payload);
+        socket.setSoTimeout(500);
+        return new WsFrame(opcode, payload, (b0 & 0x80) != 0);
     }
 
     private static boolean readFully(InputStream in, byte[] buf, int count) throws IOException {
@@ -435,7 +532,7 @@ final class ObsWebSocketV5 {
         } else {
             out.write(127);
             for (int i = 7; i >= 0; --i) {
-                out.write((int) ((len >>> (i * 8)) & 0xFF));
+                out.write((int) (((long) len >>> (i * 8)) & 0xFF));
             }
         }
         if (len > 0) out.write(payload);

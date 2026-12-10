@@ -208,6 +208,7 @@ json run(JNIEnv *env, const std::string &codec_name, const json &request) {
     if (r.display == EGL_NO_DISPLAY || !eglInitialize(r.display, nullptr, nullptr)) return fail("eglInitialize");
     const char *extensions = eglQueryString(r.display, EGL_EXTENSIONS);
     report["eglVendor"] = eglQueryString(r.display, EGL_VENDOR);
+    report["windowSrgbColorspace"] = extension(extensions, "EGL_KHR_gl_colorspace");
     report["imageColorspace"] = extension(extensions, "EGL_EXT_image_gl_colorspace");
     report["nativeFence"] = extension(extensions, "EGL_ANDROID_native_fence_sync");
     EGLConfig config{}; EGLint count = 0;
@@ -225,6 +226,20 @@ json run(JNIEnv *env, const std::string &codec_name, const json &request) {
     report["renderer"] = gl_string(GL_RENDERER); report["glVersion"] = gl_string(GL_VERSION);
     report["glVendor"] = gl_string(GL_VENDOR);
     if (major < 3 || (major == 3 && minor < 2)) return fail("GLES32");
+    auto gl_has_ext = [](const char *target) {
+        GLint n = 0;
+        glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+        for (GLint i = 0; i < n; ++i) {
+            const char *ext = reinterpret_cast<const char *>(glGetStringi(GL_EXTENSIONS, GLuint(i)));
+            if (ext && std::strcmp(ext, target) == 0) return true;
+        }
+        return false;
+    };
+    const bool has_srgb_decode = gl_has_ext("GL_EXT_texture_sRGB_decode");
+    const bool has_srgb_write = gl_has_ext("GL_EXT_sRGB_write_control");
+    report["textureSrgbDecode"] = has_srgb_decode;
+    report["srgbWriteControl"] = has_srgb_write;
+    if (!has_srgb_decode || !has_srgb_write) return fail("sRgbExtensions");
     const char *vs = "#version 300 es\nout vec2 uv;void main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);gl_Position=vec4(p,0,1);uv=p*.5+.5;}";
     const char *fs = "#version 300 es\nprecision highp float;in vec2 uv;uniform sampler2D image;uniform vec4 multiplier;out vec4 color;void main(){color=texture(image,uv)*multiplier;}";
     GLuint vertex = shader(GL_VERTEX_SHADER, vs), fragment = shader(GL_FRAGMENT_SHADER, fs);

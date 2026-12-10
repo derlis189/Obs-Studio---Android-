@@ -20,15 +20,21 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+/**
+ * Dual-window floating scene/broadcast overlay (persistent compact pill + separate fixed-size panel).
+ * Toggling visibility avoids WindowManager size mutations (SurfaceFlinger flicker), and in-place
+ * state diffing avoids destroying the ScrollView during touch gestures.
+ */
 public final class FloatingSceneOverlay {
     private static final String TAG = "ObsFloating";
     private static final String PREFS = "obs_android_prefs";
@@ -46,8 +52,24 @@ public final class FloatingSceneOverlay {
     private static volatile boolean sPendingStreamPicker = false;
 
     private static WindowManager sWm;
-    private static View sRootView;
-    private static WindowManager.LayoutParams sParams;
+    private static View sPillView;
+    private static WindowManager.LayoutParams sPillParams;
+    private static LinearLayout sPanelView;
+    private static WindowManager.LayoutParams sPanelParams;
+
+    // Persistent subviews inside sPanelView updated in-place on 1.5s polls
+    private static TextView sStatusDot;
+    private static TextView sStatusText;
+    private static ScrollView sSceneScroll;
+    private static LinearLayout sSceneList;
+    private static TextView sStreamButton;
+    private static TextView sRecordButton;
+    private static TextView sChatButton;
+    private static final List<String> sRenderedScenes = new ArrayList<>();
+    private static final List<TextView> sSceneButtons = new ArrayList<>();
+    private static boolean sLastStreaming = false;
+    private static int sPanelWidthPx = 0;
+
     private static boolean sExpanded = false;
     private static volatile boolean sShowing = false;
     private static Context sAppCtx;
@@ -147,111 +169,97 @@ public final class FloatingSceneOverlay {
     }
 
     private static void showCollapsed(Context ctx) {
-        if (sShowing && sRootView != null) return;
+        if (sShowing && sPillView != null) return;
         try {
             sWm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
             if (sWm == null) return;
             float d = ctx.getResources().getDisplayMetrics().density;
+            int screenWidthDp = Math.round(ctx.getResources().getDisplayMetrics().widthPixels / d);
+            sPanelWidthPx = Math.round(Math.min(320, Math.max(220, screenWidthDp - 28)) * d);
 
             int type = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
+            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
 
-            sParams = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
-            sParams.gravity = Gravity.TOP | Gravity.START;
             SharedPreferences position = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            sParams.x = position.getInt(KEY_X, Math.round(16 * d));
-            sParams.y = position.getInt(KEY_Y, Math.round(120 * d));
+            int savedX = position.getInt(KEY_X, Math.round(16 * d));
+            int savedY = position.getInt(KEY_Y, Math.round(120 * d));
 
-            LinearLayout container = new LinearLayout(ctx);
-            container.setOrientation(LinearLayout.VERTICAL);
-            sRootView = container;
+            // Window 1: Fixed-size compact pill
+            sPillParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                type, flags, PixelFormat.TRANSLUCENT);
+            sPillParams.gravity = Gravity.TOP | Gravity.START;
+            sPillParams.x = savedX;
+            sPillParams.y = savedY;
+            sPillView = buildPillView(ctx);
+
+            // Window 2: Fixed-width expanded control panel (starts GONE to avoid resize flicker)
+            sPanelParams = new WindowManager.LayoutParams(
+                sPanelWidthPx + Math.round(20 * d),
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                type, flags, PixelFormat.TRANSLUCENT);
+            sPanelParams.gravity = Gravity.TOP | Gravity.START;
+            sPanelParams.x = savedX;
+            sPanelParams.y = savedY;
+            sPanelView = buildPanelView(ctx);
+            sPanelView.setVisibility(View.GONE);
+
             sExpanded = false;
-            rebuildView(ctx, container);
-
-            sWm.addView(sRootView, sParams);
+            sWm.addView(sPillView, sPillParams);
+            sWm.addView(sPanelView, sPanelParams);
             sShowing = true;
-            sMain.post(sPollRunnable);
+            sPillView.post(() -> clampWindowPosition(ctx, sPillView, sPillParams, false));
         } catch (Throwable t) {
             Log.e(TAG, "showCollapsed failed", t);
+            hide();
         }
     }
 
-    private static void rebuildView(Context ctx, LinearLayout container) {
-        container.removeAllViews();
+    private static View buildPillView(Context ctx) {
         float d = ctx.getResources().getDisplayMetrics().density;
-        if (!sExpanded) {
-            LinearLayout pill = new LinearLayout(ctx);
-            pill.setOrientation(LinearLayout.HORIZONTAL);
-            pill.setGravity(Gravity.CENTER_VERTICAL);
-            int px = Math.round(10 * d), py = Math.round(7 * d);
-            pill.setPadding(px, py, Math.round(12 * d), py);
-            pill.setMinimumHeight(Math.round(48 * d));
-            pill.setBackground(roundedBg(Color.parseColor("#292B31"), 8 * d, Color.parseColor("#454851"), Math.round(d)));
+        LinearLayout pill = new LinearLayout(ctx);
+        pill.setOrientation(LinearLayout.HORIZONTAL);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        int px = Math.round(10 * d), py = Math.round(7 * d);
+        pill.setPadding(px, py, Math.round(12 * d), py);
+        pill.setMinimumHeight(Math.round(48 * d));
+        pill.setBackground(roundedBg(Color.parseColor("#292B31"), 8 * d, Color.parseColor("#454851"), Math.round(d)));
 
-            ImageView logoIv = new ImageView(ctx);
-            logoIv.setImageResource(R.drawable.obs_splash_logo);
-            int iconPx = Math.round(22 * d);
-            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconPx, iconPx);
-            iconLp.rightMargin = Math.round(6 * d);
-            pill.addView(logoIv, iconLp);
+        ImageView logoIv = new ImageView(ctx);
+        logoIv.setImageResource(R.drawable.obs_splash_logo);
+        int iconPx = Math.round(22 * d);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconPx, iconPx);
+        iconLp.rightMargin = Math.round(6 * d);
+        pill.addView(logoIv, iconLp);
 
-            TextView label = new TextView(ctx);
-            label.setText("OBS  ·  CONTROL");
-            label.setTextColor(Color.WHITE);
-            label.setTextSize(13f);
-            label.setTypeface(null, android.graphics.Typeface.BOLD);
-            pill.addView(label);
+        TextView label = new TextView(ctx);
+        label.setText("OBS  ·  CONTROL");
+        label.setTextColor(Color.WHITE);
+        label.setTextSize(13f);
+        label.setTypeface(null, android.graphics.Typeface.BOLD);
+        pill.addView(label);
 
-            attachDragAndTap(pill, () -> {
-                sExpanded = true;
-                rebuildView(ctx, container);
-                sMain.removeCallbacks(sPollRunnable);
-                sMain.post(sPollRunnable);
-            });
-            container.addView(pill);
-        } else {
-            int pad = Math.round(10 * d);
-            container.setPadding(pad, pad, pad, pad);
-            container.setBackground(roundedBg(Color.parseColor("#202127"), 8 * d, Color.parseColor("#41434A"), Math.round(d)));
-            populateExpanded(ctx, container);
-        }
-        try {
-            if (sWm != null && sRootView != null && sRootView.isAttachedToWindow()) {
-                sWm.updateViewLayout(sRootView, sParams);
-                sRootView.post(() -> clampAndApplyPosition(ctx, false));
-            }
-        } catch (Throwable ignored) {}
+        attachDragAndTap(pill, sPillParams, () -> setExpanded(ctx, true));
+        return pill;
     }
 
-    private static void refreshExpandedPanel() {
-        if (!sShowing || !sExpanded || !(sRootView instanceof LinearLayout) || sAppCtx == null) return;
-        populateExpanded(sAppCtx, (LinearLayout) sRootView);
-    }
-
-    private static void populateExpanded(Context ctx, LinearLayout container) {
-        container.removeAllViews();
+    private static LinearLayout buildPanelView(Context ctx) {
         float d = ctx.getResources().getDisplayMetrics().density;
-        int screenWidthDp = Math.round(ctx.getResources().getDisplayMetrics().widthPixels / d);
-        int panelW = Math.round(Math.min(320, Math.max(220, screenWidthDp - 28)) * d);
-
-        JSONObject st;
-        try { st = new JSONObject(sCachedStateJson != null ? sCachedStateJson : "{}"); }
-        catch (Throwable t) { st = new JSONObject(); }
-        boolean streaming = st.optBoolean("streaming", false);
-        boolean recording = st.optBoolean("recording", false);
-        String progScene = st.optString("programScene", "");
-        JSONArray scenes = st.optJSONArray("scenes");
+        LinearLayout container = new LinearLayout(ctx);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(10 * d);
+        container.setPadding(pad, pad, pad, pad);
+        container.setBackground(roundedBg(Color.parseColor("#202127"), 8 * d, Color.parseColor("#41434A"), Math.round(d)));
 
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(Math.round(3 * d), 0, 0, Math.round(7 * d));
+
         LinearLayout brand = new LinearLayout(ctx);
         brand.setOrientation(LinearLayout.HORIZONTAL);
         brand.setGravity(Gravity.CENTER_VERTICAL);
@@ -268,15 +276,15 @@ public final class FloatingSceneOverlay {
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         brand.addView(title);
         header.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        attachDragAndTap(brand, null);
+        attachDragAndTap(brand, sPanelParams, null);
 
-        TextView minimize = makeActionChip(ctx, "—", Color.parseColor("#34363D"), () -> {
-            sExpanded = false;
-            sMain.removeCallbacks(sPollRunnable);
-            container.setPadding(0, 0, 0, 0);
-            container.setBackground(null);
-            rebuildView(ctx, container);
+        TextView pip = makeActionChip(ctx, "PiP", Color.parseColor("#34363D"), () -> {
+            setExpanded(ctx, false);
+            try { ctx.startActivity(new Intent(ctx, PictureInPictureActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+            catch (RuntimeException unavailable) { Toast.makeText(ctx, "No se pudo abrir la vista flotante", Toast.LENGTH_SHORT).show(); }
         });
+        pip.setContentDescription("Vista flotante del Programa"); header.addView(pip);
+        TextView minimize = makeActionChip(ctx, "—", Color.parseColor("#34363D"), () -> setExpanded(ctx, false));
         minimize.setContentDescription("Minimizar controles OBS");
         header.addView(minimize);
         TextView close = makeActionChip(ctx, "×", Color.parseColor("#34363D"), () -> {
@@ -285,30 +293,27 @@ public final class FloatingSceneOverlay {
             Toast.makeText(ctx, "Control flotante desactivado", Toast.LENGTH_SHORT).show();
         });
         close.setContentDescription("Desactivar control flotante");
-        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         closeLp.leftMargin = Math.round(4 * d);
         header.addView(close, closeLp);
-        container.addView(header, new LinearLayout.LayoutParams(panelW, ViewGroup.LayoutParams.WRAP_CONTENT));
+        container.addView(header, new LinearLayout.LayoutParams(sPanelWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout statusRow = new LinearLayout(ctx);
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
         statusRow.setPadding(Math.round(8 * d), Math.round(5 * d), Math.round(8 * d), Math.round(5 * d));
         statusRow.setBackground(roundedBg(Color.parseColor("#2B2D33"), 5 * d, 0, 0));
-        TextView dot = new TextView(ctx);
-        dot.setText("●");
-        dot.setTextColor(streaming ? Color.parseColor("#F04452") : Color.parseColor("#747780"));
-        dot.setTextSize(12f);
-        TextView status = new TextView(ctx);
-        String stateText = streaming ? "TRANSMITIENDO" : "TRANSMISIÓN DETENIDA";
-        if (recording) stateText += "  ·  GRABANDO";
-        status.setText(stateText);
-        status.setTextColor(Color.parseColor("#D7D8DB"));
-        status.setTextSize(10f);
-        status.setTypeface(null, android.graphics.Typeface.BOLD);
-        status.setPadding(Math.round(6 * d), 0, 0, 0);
-        statusRow.addView(dot);
-        statusRow.addView(status);
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(panelW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sStatusDot = new TextView(ctx);
+        sStatusDot.setText("●");
+        sStatusDot.setTextSize(12f);
+        sStatusText = new TextView(ctx);
+        sStatusText.setTextColor(Color.parseColor("#D7D8DB"));
+        sStatusText.setTextSize(10f);
+        sStatusText.setTypeface(null, android.graphics.Typeface.BOLD);
+        sStatusText.setPadding(Math.round(6 * d), 0, 0, 0);
+        statusRow.addView(sStatusDot);
+        statusRow.addView(sStatusText);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(sPanelWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT);
         statusLp.bottomMargin = Math.round(6 * d);
         container.addView(statusRow, statusLp);
 
@@ -319,69 +324,36 @@ public final class FloatingSceneOverlay {
         sceneHeader.setTypeface(null, android.graphics.Typeface.BOLD);
         sceneHeader.setPadding(Math.round(3 * d), Math.round(2 * d), 0, Math.round(3 * d));
         container.addView(sceneHeader);
-        ScrollView sceneScroll = new ScrollView(ctx);
-        sceneScroll.setVerticalScrollBarEnabled(false);
-        LinearLayout sceneList = new LinearLayout(ctx);
-        sceneList.setOrientation(LinearLayout.VERTICAL);
-        int sceneCount = 0;
-        if (scenes != null) {
-            for (int i = 0; i < scenes.length(); i++) {
-                String scene = scenes.optString(i, "");
-                if (scene.isEmpty()) continue;
-                sceneCount++;
-                boolean active = scene.equals(progScene);
-                TextView sceneButton = makeActionChip(ctx, active ? "●  " + scene : scene,
-                    active ? Color.parseColor("#3559B8") : Color.parseColor("#303238"),
-                    () -> runRemoteAction(ctx,
-                        "{\"action\":\"switch_scene\",\"scene\":" + JSONObject.quote(scene) + "}",
-                        "Escena cambiada", "No se pudo cambiar la escena"));
-                sceneButton.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
-                sceneButton.setSingleLine(true);
-                sceneButton.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                LinearLayout.LayoutParams sceneLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Math.round(38 * d));
-                sceneLp.bottomMargin = Math.round(3 * d);
-                sceneList.addView(sceneButton, sceneLp);
-            }
-        }
-        if (sceneCount == 0) {
-            TextView empty = new TextView(ctx);
-            empty.setText("No se cargaron escenas. Toca para actualizar.");
-            empty.setTextColor(Color.parseColor("#AEB0B5"));
-            empty.setTextSize(11f);
-            empty.setGravity(Gravity.CENTER_VERTICAL);
-            empty.setPadding(Math.round(8 * d), 0, Math.round(8 * d), 0);
-            empty.setOnClickListener(v -> refreshStateAsync(ctx));
-            sceneList.addView(empty, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(44 * d)));
-        }
-        sceneScroll.addView(sceneList);
-        int sceneHeight = Math.round(Math.min(sceneCount == 0 ? 44 : 120, Math.max(44, sceneCount * 41)) * d);
-        container.addView(sceneScroll, new LinearLayout.LayoutParams(panelW, sceneHeight));
+
+        sSceneScroll = new ScrollView(ctx);
+        sSceneScroll.setVerticalScrollBarEnabled(false);
+        sSceneList = new LinearLayout(ctx);
+        sSceneList.setOrientation(LinearLayout.VERTICAL);
+        sSceneScroll.addView(sSceneList);
+        container.addView(sSceneScroll, new LinearLayout.LayoutParams(sPanelWidthPx, Math.round(120 * d)));
 
         LinearLayout firstActions = new LinearLayout(ctx);
         firstActions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(panelW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(sPanelWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT);
         rowLp.topMargin = Math.round(6 * d);
-        TextView streamButton = makeActionChip(ctx, streaming ? "Detener transmisión" : "Iniciar transmisión",
-            streaming ? Color.parseColor("#C83E48") : Color.parseColor("#3559B8"), () -> {
-                if (streaming)
-                    runRemoteAction(ctx, "{\"action\":\"stop_all_streams\"}", "Transmisiones detenidas", "No se pudieron detener");
-                else
-                    requestStreamPicker(ctx);
-            });
-        TextView recordButton = makeActionChip(ctx, recording ? "Detener grabación" : "Iniciar grabación",
-            recording ? Color.parseColor("#C83E48") : Color.parseColor("#34363D"),
+        sStreamButton = makeActionChip(ctx, "Iniciar transmisión", Color.parseColor("#3559B8"), () -> {
+            if (sLastStreaming) {
+                runRemoteAction(ctx, "{\"action\":\"stop_all_streams\"}", "Transmisiones detenidas", "No se pudieron detener");
+            } else {
+                requestStreamPicker(ctx);
+            }
+        });
+        sRecordButton = makeActionChip(ctx, "Iniciar grabación", Color.parseColor("#34363D"),
             () -> runRemoteAction(ctx, "{\"action\":\"toggle_record\"}", "Grabación actualizada", "No se pudo cambiar la grabación"));
         LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         half.rightMargin = Math.round(4 * d);
-        firstActions.addView(streamButton, half);
-        firstActions.addView(recordButton, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        firstActions.addView(sStreamButton, half);
+        firstActions.addView(sRecordButton, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         container.addView(firstActions, rowLp);
 
         LinearLayout secondActions = new LinearLayout(ctx);
         secondActions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(panelW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(sPanelWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT);
         row2Lp.topMargin = Math.round(4 * d);
         TextView lowerThird = makeActionChip(ctx, "Lower Third", Color.parseColor("#34363D"),
             () -> LiveGraphicsManager.executeActionJson(ctx, "{\"action\":\"lt_toggle\"}"));
@@ -402,18 +374,152 @@ public final class FloatingSceneOverlay {
 
         LinearLayout thirdActions = new LinearLayout(ctx);
         thirdActions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams row3Lp = new LinearLayout.LayoutParams(panelW, ViewGroup.LayoutParams.WRAP_CONTENT);
+        LinearLayout.LayoutParams row3Lp = new LinearLayout.LayoutParams(sPanelWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT);
         row3Lp.topMargin = Math.round(4 * d);
-        TextView chatBtn = makeActionChip(ctx,
-            FloatingChatOverlay.isShowing() ? "Ocultar Chat Flotante" : "Chat Flotante (Gaming)",
-            FloatingChatOverlay.isShowing() ? Color.parseColor("#C83E48") : Color.parseColor("#2563EB"),
-            () -> {
-                FloatingChatOverlay.toggleQuick(ctx);
-                refreshExpandedPanel();
-            });
-        thirdActions.addView(chatBtn, new LinearLayout.LayoutParams(
+        sChatButton = makeActionChip(ctx, "Chat Flotante (Gaming)", Color.parseColor("#2563EB"), () -> {
+            FloatingChatOverlay.toggleQuick(ctx);
+            refreshExpandedPanel();
+        });
+        thirdActions.addView(sChatButton, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         container.addView(thirdActions, row3Lp);
+
+        return container;
+    }
+
+    private static void setExpanded(Context ctx, boolean expanded) {
+        if (!sShowing || sPillView == null || sPanelView == null) return;
+        sExpanded = expanded;
+        if (expanded) {
+            if (sPillParams != null && sPanelParams != null) {
+                sPanelParams.x = sPillParams.x;
+                sPanelParams.y = sPillParams.y;
+            }
+            refreshExpandedPanel();
+            sPillView.setVisibility(View.GONE);
+            sPanelView.setVisibility(View.VISIBLE);
+            sPanelView.post(() -> clampWindowPosition(ctx, sPanelView, sPanelParams, false));
+            sMain.removeCallbacks(sPollRunnable);
+            sMain.post(sPollRunnable);
+        } else {
+            sMain.removeCallbacks(sPollRunnable);
+            if (sPillParams != null && sPanelParams != null) {
+                sPillParams.x = sPanelParams.x;
+                sPillParams.y = sPanelParams.y;
+            }
+            sPanelView.setVisibility(View.GONE);
+            sPillView.setVisibility(View.VISIBLE);
+            sPillView.post(() -> clampWindowPosition(ctx, sPillView, sPillParams, true));
+        }
+    }
+
+    private static void refreshExpandedPanel() {
+        if (!sShowing || !sExpanded || sPanelView == null || sAppCtx == null) return;
+        Context ctx = sAppCtx;
+        float d = ctx.getResources().getDisplayMetrics().density;
+
+        JSONObject st;
+        try { st = new JSONObject(sCachedStateJson != null ? sCachedStateJson : "{}"); }
+        catch (Throwable t) { st = new JSONObject(); }
+        boolean streaming = st.optBoolean("streaming", false);
+        boolean recording = st.optBoolean("recording", false);
+        String progScene = st.optString("programScene", "");
+        JSONArray scenes = st.optJSONArray("scenes");
+        sLastStreaming = streaming;
+
+        if (sStatusDot != null) {
+            sStatusDot.setTextColor(streaming ? Color.parseColor("#F04452") : Color.parseColor("#747780"));
+        }
+        if (sStatusText != null) {
+            String stateText = streaming ? "TRANSMITIENDO" : "TRANSMISIÓN DETENIDA";
+            if (recording) stateText += "  ·  GRABANDO";
+            sStatusText.setText(stateText);
+        }
+        if (sStreamButton != null) {
+            sStreamButton.setText(streaming ? "Detener transmisión" : "Iniciar transmisión");
+            sStreamButton.setBackground(roundedBg(
+                streaming ? Color.parseColor("#C83E48") : Color.parseColor("#3559B8"),
+                5 * d, Color.parseColor("#464950"), Math.round(d)));
+        }
+        if (sRecordButton != null) {
+            sRecordButton.setText(recording ? "Detener grabación" : "Iniciar grabación");
+            sRecordButton.setBackground(roundedBg(
+                recording ? Color.parseColor("#C83E48") : Color.parseColor("#34363D"),
+                5 * d, Color.parseColor("#464950"), Math.round(d)));
+        }
+        if (sChatButton != null) {
+            boolean chatOn = FloatingChatOverlay.isShowing();
+            sChatButton.setText(chatOn ? "Ocultar Chat Flotante" : "Chat Flotante (Gaming)");
+            sChatButton.setBackground(roundedBg(
+                chatOn ? Color.parseColor("#C83E48") : Color.parseColor("#2563EB"),
+                5 * d, Color.parseColor("#464950"), Math.round(d)));
+        }
+
+        // Diff scene list in-place so ScrollView position & touches are never interrupted on 1.5s polls
+        List<String> incoming = new ArrayList<>();
+        if (scenes != null) {
+            for (int i = 0; i < scenes.length(); i++) {
+                String scene = scenes.optString(i, "");
+                if (!scene.isEmpty()) incoming.add(scene);
+            }
+        }
+        if (sSceneList != null) {
+            boolean listChanged = !incoming.equals(sRenderedScenes)
+                || (incoming.isEmpty() && sSceneList.getChildCount() == 0);
+            if (listChanged) {
+                sSceneList.removeAllViews();
+                sRenderedScenes.clear();
+                sSceneButtons.clear();
+                if (incoming.isEmpty()) {
+                    TextView empty = new TextView(ctx);
+                    empty.setText("No se cargaron escenas. Toca para actualizar.");
+                    empty.setTextColor(Color.parseColor("#AEB0B5"));
+                    empty.setTextSize(11f);
+                    empty.setGravity(Gravity.CENTER_VERTICAL);
+                    empty.setPadding(Math.round(8 * d), 0, Math.round(8 * d), 0);
+                    empty.setOnClickListener(v -> refreshStateAsync(ctx));
+                    sSceneList.addView(empty, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.round(44 * d)));
+                } else {
+                    for (String scene : incoming) {
+                        TextView btn = makeActionChip(ctx, scene, Color.parseColor("#303238"),
+                            () -> runRemoteAction(ctx,
+                                "{\"action\":\"switch_scene\",\"scene\":" + JSONObject.quote(scene) + "}",
+                                "Escena cambiada", "No se pudo cambiar la escena"));
+                        btn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                        btn.setSingleLine(true);
+                        btn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        LinearLayout.LayoutParams sceneLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, Math.round(38 * d));
+                        sceneLp.bottomMargin = Math.round(3 * d);
+                        sSceneList.addView(btn, sceneLp);
+                        sRenderedScenes.add(scene);
+                        sSceneButtons.add(btn);
+                    }
+                }
+                if (sSceneScroll != null) {
+                    int count = incoming.size();
+                    int sceneHeight = Math.round(Math.min(count == 0 ? 44 : 120, Math.max(44, count * 41)) * d);
+                    ViewGroup.LayoutParams lp = sSceneScroll.getLayoutParams();
+                    if (lp != null && lp.height != sceneHeight) {
+                        lp.height = sceneHeight;
+                        sSceneScroll.setLayoutParams(lp);
+                    }
+                }
+            }
+            for (int i = 0; i < sRenderedScenes.size() && i < sSceneButtons.size(); i++) {
+                String scene = sRenderedScenes.get(i);
+                TextView btn = sSceneButtons.get(i);
+                boolean active = scene.equals(progScene);
+                String desiredLabel = active ? "●  " + scene : scene;
+                if (!desiredLabel.contentEquals(btn.getText())) {
+                    btn.setText(desiredLabel);
+                }
+                btn.setBackground(roundedBg(
+                    active ? Color.parseColor("#3559B8") : Color.parseColor("#303238"),
+                    5 * d, Color.parseColor("#464950"), Math.round(d)));
+            }
+        }
     }
 
     private static TextView makeActionChip(Context ctx, String text, int bgColor, Runnable onClick) {
@@ -475,18 +581,19 @@ public final class FloatingSceneOverlay {
         });
     }
 
-    private static void attachDragAndTap(View v, Runnable onTap) {
-        v.setOnTouchListener(new View.OnTouchListener() {
+    private static void attachDragAndTap(View handle, WindowManager.LayoutParams targetParams, Runnable onTap) {
+        handle.setOnTouchListener(new View.OnTouchListener() {
             int initX, initY;
             float downX, downY;
             boolean moved;
 
             @Override
             public boolean onTouch(View view, MotionEvent ev) {
-                if (sParams == null || sWm == null || sRootView == null) return false;
+                View targetRoot = (targetParams == sPanelParams) ? sPanelView : sPillView;
+                if (targetParams == null || sWm == null || targetRoot == null) return false;
                 switch (ev.getAction()) {
                     case MotionEvent.ACTION_DOWN:
-                        initX = sParams.x; initY = sParams.y;
+                        initX = targetParams.x; initY = targetParams.y;
                         downX = ev.getRawX(); downY = ev.getRawY();
                         moved = false;
                         return true;
@@ -494,13 +601,12 @@ public final class FloatingSceneOverlay {
                         int dx = Math.round(ev.getRawX() - downX);
                         int dy = Math.round(ev.getRawY() - downY);
                         if (Math.abs(dx) > 8 || Math.abs(dy) > 8) moved = true;
-                        sParams.x = initX + dx;
-                        sParams.y = initY + dy;
-                        clampAndApplyPosition(view.getContext(), false);
-                        try { sWm.updateViewLayout(sRootView, sParams); } catch (Throwable ignored) {}
+                        targetParams.x = initX + dx;
+                        targetParams.y = initY + dy;
+                        clampWindowPosition(view.getContext(), targetRoot, targetParams, false);
                         return true;
                     case MotionEvent.ACTION_UP:
-                        if (moved) clampAndApplyPosition(view.getContext(), true);
+                        if (moved) clampWindowPosition(view.getContext(), targetRoot, targetParams, targetRoot == sPillView);
                         if (!moved && onTap != null) onTap.run();
                         return true;
                 }
@@ -509,33 +615,55 @@ public final class FloatingSceneOverlay {
         });
     }
 
-    private static void clampAndApplyPosition(Context ctx, boolean snapToSide) {
-        if (ctx == null || sParams == null || sRootView == null) return;
+    private static void clampWindowPosition(Context ctx, View targetView, WindowManager.LayoutParams params, boolean snapToSide) {
+        if (ctx == null || params == null || targetView == null) return;
         float d = ctx.getResources().getDisplayMetrics().density;
         int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
         int screenH = ctx.getResources().getDisplayMetrics().heightPixels;
-        int viewW = Math.max(sRootView.getWidth(), sRootView.getMeasuredWidth());
-        int viewH = Math.max(sRootView.getHeight(), sRootView.getMeasuredHeight());
+        int viewW = Math.max(targetView.getWidth(), targetView.getMeasuredWidth());
+        int viewH = Math.max(targetView.getHeight(), targetView.getMeasuredHeight());
         int maxX = Math.max(0, screenW - viewW);
         int maxY = Math.max(Math.round(24 * d), screenH - viewH - Math.round(36 * d));
-        sParams.x = Math.max(0, Math.min(maxX, sParams.x));
-        sParams.y = Math.max(Math.round(24 * d), Math.min(maxY, sParams.y));
+        params.x = Math.max(0, Math.min(maxX, params.x));
+        params.y = Math.max(Math.round(24 * d), Math.min(maxY, params.y));
         if (snapToSide) {
             int margin = Math.round(8 * d);
-            sParams.x = (sParams.x + viewW / 2 < screenW / 2) ? margin : Math.max(0, maxX - margin);
+            params.x = (params.x + viewW / 2 < screenW / 2) ? margin : Math.max(0, maxX - margin);
             if (sAppCtx != null) {
                 sAppCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putInt(KEY_X, sParams.x).putInt(KEY_Y, sParams.y).apply();
+                    .putInt(KEY_X, params.x).putInt(KEY_Y, params.y).apply();
             }
         }
+        try {
+            if (sWm != null && targetView.isAttachedToWindow()) {
+                sWm.updateViewLayout(targetView, params);
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static void hide() {
         sMain.removeCallbacks(sPollRunnable);
-        if (sWm != null && sRootView != null) {
-            try { sWm.removeView(sRootView); } catch (Throwable ignored) {}
+        if (sWm != null) {
+            if (sPillView != null) {
+                try { sWm.removeView(sPillView); } catch (Throwable ignored) {}
+            }
+            if (sPanelView != null) {
+                try { sWm.removeView(sPanelView); } catch (Throwable ignored) {}
+            }
         }
-        sRootView = null;
+        sPillView = null;
+        sPillParams = null;
+        sPanelView = null;
+        sPanelParams = null;
+        sStatusDot = null;
+        sStatusText = null;
+        sSceneScroll = null;
+        sSceneList = null;
+        sStreamButton = null;
+        sRecordButton = null;
+        sChatButton = null;
+        sRenderedScenes.clear();
+        sSceneButtons.clear();
         sShowing = false;
         sExpanded = false;
     }

@@ -343,6 +343,7 @@ public final class WebRemoteServer {
             String hostHeader = null;
             String upgradeHeader = null;
             String wsKeyHeader = null;
+            boolean jsonSubprotocol = false;
             for (int i = 1; i < lines.length; ++i) {
                 String l = lines[i];
                 int colon = l.indexOf(':');
@@ -357,6 +358,8 @@ public final class WebRemoteServer {
                     hostHeader = v.toLowerCase(Locale.US);
                 } else if ("upgrade".equals(k)) {
                     upgradeHeader = v.toLowerCase(Locale.US);
+                } else if ("sec-websocket-protocol".equals(k)) {
+                    jsonSubprotocol = java.util.Arrays.stream(v.split(",")).anyMatch(protocol -> protocol.trim().equals("obswebsocket.json"));
                 } else if ("sec-websocket-key".equals(k)) {
                     wsKeyHeader = v;
                 }
@@ -368,7 +371,7 @@ public final class WebRemoteServer {
             }
 
             if ("GET".equals(method) && "websocket".equals(upgradeHeader) && wsKeyHeader != null) {
-                ObsWebSocketV5.handleSession(s, in, out, wsKeyHeader, sToken);
+                ObsWebSocketV5.handleSession(s, in, out, wsKeyHeader, sToken, jsonSubprotocol);
                 return;
             }
 

@@ -683,6 +683,7 @@ struct SrtOutputInstance {
     int sample_rate{48000};
     int channels{2};
     int v_bitrate{3500000};
+    AVCodecID v_codec_id{AV_CODEC_ID_H264};
 
     // Telemetry
     std::mutex st_mutex;
@@ -784,7 +785,7 @@ void SrtOutputSenderLoop(SrtOutputInstance *o)
             vs = avformat_new_stream(fmt, nullptr);
             if (vs) {
                 vs->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
-                vs->codecpar->codec_id = AV_CODEC_ID_H264;
+                vs->codecpar->codec_id = o->v_codec_id;
                 vs->codecpar->width = o->width;
                 vs->codecpar->height = o->height;
                 vs->codecpar->bit_rate = o->v_bitrate;
@@ -957,6 +958,10 @@ bool srt_out_start(void *data)
     if (venc) {
         o->width = int(obs_encoder_get_width(venc));
         o->height = int(obs_encoder_get_height(venc));
+        const char *codec = obs_encoder_get_codec(venc);
+        o->v_codec_id = (codec && std::strcmp(codec, "hevc") == 0)
+            ? AV_CODEC_ID_HEVC
+            : AV_CODEC_ID_H264;
     }
     if (aenc) {
         o->sample_rate = int(obs_encoder_get_sample_rate(aenc));
@@ -1061,7 +1066,7 @@ void android_srt_register()
     outInfo.start = srt_out_start;
     outInfo.stop = srt_out_stop;
     outInfo.encoded_packet = srt_out_encoded_packet;
-    outInfo.encoded_video_codecs = "h264";
+    outInfo.encoded_video_codecs = "h264;hevc";
     outInfo.encoded_audio_codecs = "aac";
     obs_register_output(&outInfo);
 

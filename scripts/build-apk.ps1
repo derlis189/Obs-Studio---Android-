@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$RegressionApp,
+param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$WithNdi, [switch]$RegressionApp,
       [ValidateSet('OFF', 'GENERATE', 'USE')][string]$PgoMode = 'OFF', [string]$PgoProfile)
 . (Join-Path $PSScriptRoot 'common.ps1')
 $flutterExecutable = Resolve-FlutterSdk $FlutterPath
@@ -83,6 +83,14 @@ foreach ($extraPlugin in @(
 $libvlcBin = Join-Path $ProjectRoot 'out/deps/libvlc/extracted/jni/arm64-v8a/libvlc.so'
 if (Test-Path -LiteralPath $libvlcBin) {
     Copy-Item -LiteralPath $libvlcBin -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libvlc.so') -Force
+}
+$libndiStaged = Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libndi.so'
+if ($WithNdi) {
+    $libndiBin = Join-Path $ProjectRoot 'out/deps/ndi/arm64-v8a/libndi.so'
+    if (-not (Test-Path -LiteralPath $libndiBin)) { throw "libndi.so not found: $libndiBin" }
+    Copy-Item -LiteralPath $libndiBin -Destination $libndiStaged -Force
+} elseif (Test-Path -LiteralPath $libndiStaged) {
+    Remove-Item -LiteralPath $libndiStaged -Force
 }
 if (Test-Path -LiteralPath (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-outputs/libobs-outputs.so')) {
     Copy-Item -LiteralPath (Join-Path $ProjectRoot 'out/libobs-arm64/plugins/obs-outputs/libobs-outputs.so') -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a') -Force
@@ -205,6 +213,9 @@ if ($WithOmt) {
         Copy-Item -LiteralPath $binary -Destination $omtDest -Force
     }
     $gradleArgs += '-PwithOmt=true'
+}
+if ($WithNdi) {
+    $gradleArgs += '-PwithNdi=true'
 }
 $result = Invoke-Recorded $GradlePath $gradleArgs (Join-Path $ProjectRoot 'out/android/logs/assemble-debug.log')
 if ($result.exitCode) { throw "APK build failed: $($result.log)" }

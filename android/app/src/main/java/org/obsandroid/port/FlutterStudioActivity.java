@@ -1207,8 +1207,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
         }
         if (CaptureService.needsCameraRecovery()) {
             try {
-                startService(new Intent(this, CaptureService.class)
-                    .setAction(CaptureService.CAMERA_RECOVER));
+                CaptureService.startAction(this, new Intent(this, CaptureService.class)
+                    .setAction(CaptureService.CAMERA_RECOVER), true);
             } catch (Throwable ignored) {}
         }
     }
@@ -1220,6 +1220,26 @@ public final class FlutterStudioActivity extends FlutterActivity {
     }
 
     @Override
+    protected void onPause() {
+        // Promote SPECIAL_USE keepalive while still foreground/TOP on Android 14-17.
+        if (!mSwitchingMode && !isFinishing() && !CaptureService.hasHardwareOrBroadcastForeground()) {
+            try {
+                Intent keepalive = new Intent(this, CaptureService.class)
+                    .setAction(CaptureService.SESSION_KEEPALIVE)
+                    .putExtra("active", true);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(keepalive);
+                } else {
+                    startService(keepalive);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Background keepalive skipped: " + t.getMessage());
+            }
+        }
+        super.onPause();
+    }
+
+    @Override
     protected void onStop() {
         sForeground = false;
         NativeBridge.setAppForeground(false);
@@ -1227,20 +1247,6 @@ public final class FlutterStudioActivity extends FlutterActivity {
         releasePreviewLocked();
         if (!mSwitchingMode && !isFinishing()) {
             FloatingSceneOverlay.onAppBackgrounded(this);
-            if (!CaptureService.hasHardwareOrBroadcastForeground()) {
-                try {
-                    Intent keepalive = new Intent(this, CaptureService.class)
-                        .setAction(CaptureService.SESSION_KEEPALIVE)
-                        .putExtra("active", true);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(keepalive);
-                    } else {
-                        startService(keepalive);
-                    }
-                } catch (Throwable t) {
-                    Log.w(TAG, "Background keepalive skipped: " + t.getMessage());
-                }
-            }
         }
         super.onStop();
     }
