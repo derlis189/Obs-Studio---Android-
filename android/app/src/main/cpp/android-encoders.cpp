@@ -791,7 +791,11 @@ struct Encoder {
         const int tier = obs_android_get_thermal_tier();
         const bool allow_thermal = allow_thermal_bitrate.load(std::memory_order_acquire);
         const int32_t base_br = configured_bitrate();
+#ifdef OBS_RUST_CORE
+        const int32_t target_br = obs_rust_video_bitrate_target(base_br, network_bitrate_kbps, tier, allow_thermal);
+#else
         const int32_t target_br = android_video_bitrate_target(base_br, network_bitrate_kbps, tier, allow_thermal);
+#endif
         if (target_br == bitrate_kbps) return;
         AMediaFormat *params = AMediaFormat_new();
         if (!params) return;
@@ -855,8 +859,13 @@ struct Encoder {
         }
 
         const int init_tier = obs_android_get_thermal_tier();
+#ifdef OBS_RUST_CORE
+        bitrate_kbps = obs_rust_video_bitrate_target(configured_bitrate(), network_bitrate_kbps, init_tier,
+                                                     allow_thermal_bitrate.load(std::memory_order_acquire));
+#else
         bitrate_kbps = android_video_bitrate_target(configured_bitrate(), network_bitrate_kbps, init_tier,
                                                     allow_thermal_bitrate.load(std::memory_order_acquire));
+#endif
 
         AMediaFormat *format = AMediaFormat_new();
         AMediaFormat_setString(format, "mime", mime);

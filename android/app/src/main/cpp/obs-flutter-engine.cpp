@@ -56,8 +56,12 @@
 #include "android-scene-warmup.h"
 #include "android-scene-templates.h"
 #include "android-output-keepalive.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 
 extern "C" void obs_android_prepare_shutdown();
+extern "C" int obs_android_get_thermal_tier();
 #ifdef OBS_ANDROID_EGM_TEST
 void obs_android_egm_preview_barrier();
 void obs_android_egm_before_video_reset();
@@ -173,12 +177,17 @@ void fe_record_stop_cb(void *, calldata_t *cd)
     g_rec_stopped.store(true, std::memory_order_release);
 }
 
-// Live stats tracking (duration + bitrate delta)
+// Live stats tracking (duration + bitrate delta + adaptive AIMD controller)
 uint64_t g_stream_start_ms = 0;
 uint64_t g_rec_start_ms = 0;
 uint64_t g_last_stream_bytes = 0;
 uint64_t g_last_stream_bytes_ms = 0;
 double g_stream_bitrate_kbps = 0.0;
+#ifdef OBS_RUST_CORE
+ObsRustBitrateCtrl g_stream_br_ctrl{};
+uint64_t g_last_br_ctrl_ms = 0;
+int g_last_applied_net_kbps = 0;
+#endif
 
 // Dual-View Studio Mode Preview Display + showing ref
 std::mutex g_studio_disp_mutex;
@@ -512,6 +521,15 @@ void ensure_dir_recursive(const std::string &path)
 
 std::string normalize_stream_server(const std::string &raw)
 {
+#ifdef OBS_RUST_CORE
+    if (raw.empty()) return {};
+    std::string out(raw.size() + 32, '\0');
+    const size_t n = obs_rust_normalize_stream_server(
+        reinterpret_cast<const uint8_t *>(raw.data()), raw.size(),
+        reinterpret_cast<uint8_t *>(out.data()), out.size());
+    out.resize(n);
+    return out;
+#else
     size_t start = 0;
     while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
     size_t end = raw.size();
@@ -539,6 +557,7 @@ std::string normalize_stream_server(const std::string &raw)
         return "rtmps://fa723fc1b171.global-contribute.live-video.net:443/app";
     }
     return s;
+#endif
 }
 
 std::string infer_platform_from_server(const std::string &server, const std::string &savedService)
@@ -1743,6 +1762,29 @@ bool fe_stop_record_locked()
 bool validate_stream_endpoint(const std::string &server, const std::string &key,
                               const std::string &platform, std::string &errOut)
 {
+#ifdef OBS_RUST_CORE
+    const int32_t rc = obs_rust_validate_stream_endpoint(
+        reinterpret_cast<const uint8_t *>(server.data()), server.size(),
+        reinterpret_cast<const uint8_t *>(key.data()), key.size(),
+        reinterpret_cast<const uint8_t *>(platform.data()), platform.size(),
+        true);
+    switch (rc) {
+        case 0: return true;
+        case 1:
+            errOut = "Falta configurar el servidor de transmisión. Configura el servidor y la clave en Emisión antes de transmitir.";
+            return false;
+        case 2:
+            errOut = "La URL del servidor no es válida. Debe iniciar con rtmp://, rtmps://, srt://, rist:// o https:// (WHIP).";
+            return false;
+        case 3:
+            errOut = "La URL del servidor está incompleta. Escribe la dirección completa (ej. rtmps://servidor/app).";
+            return false;
+        case 4:
+        default:
+            errOut = "Falta la clave de transmisión (Stream Key). Ingresa tu clave en Emisión antes de transmitir.";
+            return false;
+    }
+#else
     if (server.empty()) {
         errOut = "Falta configurar el servidor de transmisión. Configura el servidor y la clave en Emisión antes de transmitir.";
         return false;
@@ -1769,7 +1811,6 @@ bool validate_stream_endpoint(const std::string &server, const std::string &key,
         const bool knownKeyRequiredPlatform =
             (platform == "youtube" || platform == "facebook" || platform == "twitch" ||
              platform == "kick" || platform == "tiktok");
-        // Count non-empty path segments after host (e.g. /live2 -> 1 segment, /live2/mykey -> 2 segments)
         int segments = 0;
         if (slashPos != std::string::npos) {
             size_t i = slashPos + 1;
@@ -1787,6 +1828,7 @@ bool validate_stream_endpoint(const std::string &server, const std::string &key,
         }
     }
     return true;
+#endif
 }
 
 void fe_stream_stop_cb(void *, calldata_t *cd)
@@ -1956,6 +1998,12 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     g_last_stream_bytes = 0;
     g_last_stream_bytes_ms = g_stream_start_ms;
     g_stream_bitrate_kbps = 0.0;
+#ifdef OBS_RUST_CORE
+    const int baseBr = std::clamp(g_cfg.vBitrate, 600, 25000);
+    obs_rust_bitrate_ctrl_init(&g_stream_br_ctrl, baseBr, std::min(600, baseBr));
+    g_last_br_ctrl_ms = g_stream_start_ms;
+    g_last_applied_net_kbps = baseBr;
+#endif
     android_sync_broadcast_keepalive();
     return true;
 }
@@ -2182,6 +2230,24 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
         }
         droppedFrames = obs_output_get_frames_dropped(g_stream_out);
         totalStreamFrames = obs_output_get_total_frames(g_stream_out);
+#ifdef OBS_RUST_CORE
+        if (g_stream_venc && !obs_output_reconnecting(g_stream_out) &&
+            nowMs >= g_last_br_ctrl_ms + 1000ULL && totalStreamFrames > 15) {
+            g_last_br_ctrl_ms = nowMs;
+            const int targetKbps = obs_rust_bitrate_ctrl_step(
+                &g_stream_br_ctrl, droppedFrames, totalStreamFrames, 0.0f,
+                obs_android_get_thermal_tier(), true);
+            if (targetKbps > 0 && targetKbps != g_last_applied_net_kbps) {
+                g_last_applied_net_kbps = targetKbps;
+                obs_data_t *upd = obs_data_create();
+                obs_data_set_int(upd, "android_network_bitrate", targetKbps);
+                obs_encoder_update(g_stream_venc, upd);
+                obs_data_release(upd);
+                blog(LOG_INFO, "[obs-direct] Rust AIMD bitrate -> %d kbps (dropped=%d/%d)",
+                     targetKbps, droppedFrames, totalStreamFrames);
+            }
+        }
+#endif
     } else {
         g_stream_bitrate_kbps = 0.0;
     }

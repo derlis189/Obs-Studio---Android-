@@ -18,4 +18,6 @@ final class NativeBridge {
     static byte[] rustPtzPelcoD(int addr, int cmd1, int cmd2, int d1, int d2) { return null; }
     static byte[] rustPtzPelcoDMove(int addr, float pan, float tilt, float zoom) { return null; }
     static byte[] rustPtzViscaWrapUdp(int seq, byte[] payload) { return null; }
+    static boolean rustParseTwitchIrc(byte[] line, int len, int[] outMeta) { return false; }
+    static int rustParseHexColor(byte[] hexBytes, int fallbackArgb) { return fallbackArgb; }
 }

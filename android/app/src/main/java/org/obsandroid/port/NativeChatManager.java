@@ -230,12 +230,16 @@ public final class NativeChatManager {
 
     private static int parseHexColor(String hex, int fallback) {
         if (hex == null || hex.isEmpty()) return fallback;
-        String clean = hex.startsWith("#") ? hex.substring(1) : hex;
-        if (clean.length() != 6) return fallback;
         try {
-            return 0xFF000000 | Integer.parseInt(clean, 16);
-        } catch (NumberFormatException ignored) {
-            return fallback;
+            return NativeBridge.rustParseHexColor(hex.getBytes(StandardCharsets.UTF_8), fallback);
+        } catch (UnsatisfiedLinkError ignored) {
+            String clean = hex.startsWith("#") ? hex.substring(1) : hex;
+            if (clean.length() != 6) return fallback;
+            try {
+                return 0xFF000000 | Integer.parseInt(clean, 16);
+            } catch (NumberFormatException ignored2) {
+                return fallback;
+            }
         }
     }
 
@@ -686,6 +690,38 @@ public final class NativeChatManager {
         }
 
         private ChatMessage parseTwitchPrivMsg(String line) {
+            if (line == null || line.length() < 12) return null;
+            try {
+                byte[] utf8 = line.getBytes(StandardCharsets.UTF_8);
+                int[] meta = new int[12];
+                if (NativeBridge.rustParseTwitchIrc(utf8, utf8.length, meta)) {
+                    int badgeKind = meta[1];
+                    boolean hasColor = meta[2] != 0;
+                    int colorArgb = meta[3];
+                    String author = meta[5] > 0
+                        ? new String(utf8, meta[4], meta[5], StandardCharsets.UTF_8)
+                        : "Usuario";
+                    String text = meta[7] > 0
+                        ? new String(utf8, meta[6], meta[7], StandardCharsets.UTF_8)
+                        : "";
+                    String msgId = meta[9] > 0
+                        ? new String(utf8, meta[8], meta[9], StandardCharsets.UTF_8)
+                        : ("tw-" + SystemClock.uptimeMillis() + "-" + author);
+                    String emotesTag = meta[11] > 0
+                        ? new String(utf8, meta[10], meta[11], StandardCharsets.UTF_8)
+                        : null;
+                    int color = hasColor ? colorArgb : NativeChatRenderer.colorForName(author);
+                    String badge = badgeKind == 1 ? "HOST"
+                        : badgeKind == 2 ? "MOD"
+                        : badgeKind == 3 ? "VIP"
+                        : badgeKind == 4 ? "SUB" : "";
+                    List<Segment> segs = NativeChatEmotes.twitch(text, emotesTag);
+                    return new ChatMessage(msgId, author, color, badge, "", segs, SystemClock.uptimeMillis(), false);
+                }
+            } catch (Throwable ignored) {
+                // Fall back to Java IRCv3 parser when running off-device/without native lib.
+            }
+
             Map<String, String> tags = new HashMap<>();
             int pos = 0;
             if (line.startsWith("@")) {
@@ -1320,7 +1356,16 @@ public final class NativeChatManager {
             rng.nextBytes(mask);
             out.write(mask);
             byte[] masked = new byte[len];
-            for (int i = 0; i < len; i++) masked[i] = (byte) (payload[i] ^ mask[i & 3]);
+            System.arraycopy(payload, 0, masked, 0, len);
+            int maskLe = (mask[0] & 0xFF)
+                | ((mask[1] & 0xFF) << 8)
+                | ((mask[2] & 0xFF) << 16)
+                | ((mask[3] & 0xFF) << 24);
+            boolean rustMasked = false;
+            try { rustMasked = NativeBridge.rustWsMaskInplace(masked, len, maskLe); } catch (Throwable ignored) {}
+            if (!rustMasked) {
+                for (int i = 0; i < len; i++) masked[i] = (byte) (masked[i] ^ mask[i & 3]);
+            }
             out.write(masked);
             out.flush();
         }
@@ -1346,7 +1391,15 @@ public final class NativeChatManager {
                 byte[] mask = masked ? readExact(in, 4) : null;
                 byte[] data = readExact(in, (int) len);
                 if (masked && mask != null) {
-                    for (int i = 0; i < data.length; i++) data[i] = (byte) (data[i] ^ mask[i & 3]);
+                    int maskLe = (mask[0] & 0xFF)
+                        | ((mask[1] & 0xFF) << 8)
+                        | ((mask[2] & 0xFF) << 16)
+                        | ((mask[3] & 0xFF) << 24);
+                    boolean rustUnmasked = false;
+                    try { rustUnmasked = NativeBridge.rustWsMaskInplace(data, data.length, maskLe); } catch (Throwable ignored) {}
+                    if (!rustUnmasked) {
+                        for (int i = 0; i < data.length; i++) data[i] = (byte) (data[i] ^ mask[i & 3]);
+                    }
                 }
                 if (opcode == 0x8) return null; // Close
                 if (opcode == 0x9) { sendPong(data); continue; } // Ping

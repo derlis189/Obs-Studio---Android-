@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-rgba-frame.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs.h>
 #include <util/bmem.h>
 #include <android/bitmap.h>
@@ -177,15 +180,24 @@ bool AndroidRgbaFrame::submit(const uint8_t *pixels, uint32_t w, uint32_t h, uin
     slot.width = w; slot.height = h; slot.premultiplied = premultiplied;
     void *destination = nullptr;
     if (slot.buffer && AHardwareBuffer_lock(slot.buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &destination) == 0) {
+#ifdef OBS_RUST_CORE
+        obs_rust_rgba_copy_flip(
+            static_cast<uint8_t *>(destination), slot.desc.stride * 4, pixels, stride, w, h, flip, false);
+#else
         for (uint32_t y = 0; y < h; ++y)
             std::memcpy(static_cast<uint8_t *>(destination) + size_t(y) * slot.desc.stride * 4, pixels + size_t(flip ? h - 1 - y : y) * stride, size_t(w) * 4);
+#endif
         AHardwareBuffer_unlock(slot.buffer, nullptr);
         // Drop the old CPU backing store after hardware access recovers.
         if (slot.fallback.capacity()) std::vector<uint8_t>().swap(slot.fallback);
     } else {
         slot.fallback.resize(size_t(w) * h * 4);
+#ifdef OBS_RUST_CORE
+        obs_rust_rgba_copy_flip(slot.fallback.data(), w * 4, pixels, stride, w, h, flip, false);
+#else
         for (uint32_t y = 0; y < h; ++y)
             std::memcpy(slot.fallback.data() + size_t(y) * w * 4, pixels + size_t(flip ? h - 1 - y : y) * stride, size_t(w) * 4);
+#endif
     }
     slot.revision = ++s.next_revision;
     slot.ready = true;

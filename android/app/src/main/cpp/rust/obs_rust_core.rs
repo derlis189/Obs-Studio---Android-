@@ -3,10 +3,17 @@
 #![allow(clippy::missing_safety_doc)]
 
 mod audio_dsp;
+mod audio_monitor_dsp;
+mod bitrate_ctrl;
 mod bitstream;
+mod chat_proto;
+mod elf_verify;
+mod move_math;
 mod net_proto;
+mod pixel_dsp;
 mod ringbuf;
 mod srtla_native;
+mod url_proto;
 mod usb_proto;
 mod voice_modulator;
 mod ws_codec;

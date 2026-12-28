@@ -317,3 +317,55 @@ Java_org_obsandroid_port_NativeBridge_rustPtzViscaWrapUdp(JNIEnv *env, jclass, j
     return nullptr;
 #endif
 }
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_rustParseTwitchIrc(
+    JNIEnv *env, jclass, jbyteArray lineBytes, jint len, jintArray outMeta)
+{
+#ifdef OBS_RUST_CORE
+    if (!lineBytes || !outMeta || len < 12 || env->GetArrayLength(outMeta) < 12) return JNI_FALSE;
+    const jsize cap = env->GetArrayLength(lineBytes);
+    const size_t n = size_t(len < cap ? len : cap);
+    jbyte *src = env->GetByteArrayElements(lineBytes, nullptr);
+    if (!src) return JNI_FALSE;
+    const ObsRustTwitchMsg m = obs_rust_parse_twitch_irc(reinterpret_cast<const uint8_t *>(src), n);
+    env->ReleaseByteArrayElements(lineBytes, src, JNI_ABORT);
+    if (!m.valid) return JNI_FALSE;
+    jint meta[12] = {
+        jint(m.valid),
+        jint(m.badge_kind),
+        jint(m.has_color),
+        jint(m.color_argb),
+        jint(m.author_off),
+        jint(m.author_len),
+        jint(m.text_off),
+        jint(m.text_len),
+        jint(m.id_off),
+        jint(m.id_len),
+        jint(m.emotes_off),
+        jint(m.emotes_len),
+    };
+    env->SetIntArrayRegion(outMeta, 0, 12, meta);
+    return JNI_TRUE;
+#else
+    (void)env; (void)lineBytes; (void)len; (void)outMeta;
+    return JNI_FALSE;
+#endif
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_org_obsandroid_port_NativeBridge_rustParseHexColor(
+    JNIEnv *env, jclass, jbyteArray hexBytes, jint fallbackArgb)
+{
+#ifdef OBS_RUST_CORE
+    if (!hexBytes) return fallbackArgb;
+    const jsize len = env->GetArrayLength(hexBytes);
+    if (len <= 0 || len > 32) return fallbackArgb;
+    uint8_t buf[32]{};
+    env->GetByteArrayRegion(hexBytes, 0, len, reinterpret_cast<jbyte *>(buf));
+    return jint(obs_rust_parse_hex_color(buf, size_t(len), uint32_t(fallbackArgb)));
+#else
+    (void)env; (void)hexBytes;
+    return fallbackArgb;
+#endif
+}

@@ -73,13 +73,20 @@ if(OBS_RUST_LEVELS OR _obs_rust_media_on)
             DEPENDS
                 rust/obs_rust_core.rs
                 rust/audio_dsp.rs
+                rust/audio_monitor_dsp.rs
+                rust/bitrate_ctrl.rs
                 rust/bitstream.rs
+                rust/chat_proto.rs
+                rust/elf_verify.rs
+                rust/move_math.rs
                 rust/net_proto.rs
-                rust/voice_modulator.rs
+                rust/pixel_dsp.rs
                 rust/ringbuf.rs
-                rust/ws_codec.rs
-                rust/usb_proto.rs
                 rust/srtla_native.rs
+                rust/url_proto.rs
+                rust/usb_proto.rs
+                rust/voice_modulator.rs
+                rust/ws_codec.rs
                 "${OBS_RUSTC}" VERBATIM)
         add_custom_target(obs_rust_core_build DEPENDS "${rust_core_lib}")
         add_dependencies(obs-android-jni obs_rust_core_build)

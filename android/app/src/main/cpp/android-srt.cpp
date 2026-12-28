@@ -66,6 +66,7 @@ struct SrtEndpoint {
     int pbkeylen{16};
 };
 
+#ifndef OBS_RUST_CORE
 std::string UrlDecode(const std::string &in)
 {
     std::string out;
@@ -88,6 +89,7 @@ std::string UrlDecode(const std::string &in)
     }
     return out;
 }
+#endif
 
 SrtEndpoint ParseSrtConfig(const std::string &rawUrl, const std::string &fallbackMode, int fallbackPort,
                            int fallbackLatencyMs, const std::string &fallbackStreamId,
@@ -100,6 +102,25 @@ SrtEndpoint ParseSrtConfig(const std::string &rawUrl, const std::string &fallbac
     ep.streamid = fallbackStreamId;
     ep.passphrase = fallbackPassphrase;
 
+#ifdef OBS_RUST_CORE
+    const ObsRustSrtParsed r = obs_rust_parse_srt_url(
+        reinterpret_cast<const uint8_t *>(rawUrl.data()), rawUrl.size(),
+        fallbackMode == "listener", fallbackPort, fallbackLatencyMs);
+    ep.mode = r.mode ? "listener" : "caller";
+    ep.port = int(r.port);
+    ep.latency_ms = int(r.latency_ms);
+    ep.pbkeylen = int(r.pbkeylen);
+    if (r.host_len > 0 && size_t(r.host_off) + size_t(r.host_len) <= rawUrl.size()) {
+        ep.host.assign(rawUrl.data() + r.host_off, r.host_len);
+    }
+    if (r.streamid_len > 0) {
+        ep.streamid.assign(reinterpret_cast<const char *>(r.streamid), r.streamid_len);
+    }
+    if (r.passphrase_len > 0) {
+        ep.passphrase.assign(reinterpret_cast<const char *>(r.passphrase), r.passphrase_len);
+    }
+    return ep;
+#else
     std::string s = rawUrl;
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(s.begin());
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
@@ -159,6 +180,7 @@ SrtEndpoint ParseSrtConfig(const std::string &rawUrl, const std::string &fallbac
         }
     }
     return ep;
+#endif
 }
 
 bool ApplyCommonSrtOptions(SRTSOCKET sock, const SrtEndpoint &ep, bool sender)

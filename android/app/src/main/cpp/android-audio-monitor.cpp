@@ -2,6 +2,9 @@
 #include "android-audio-monitor.h"
 #include "audio-buffer-policy.h"
 #include "android-audio-simd.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs-module.h>
 #include <util/platform.h>
 #include <aaudio/AAudio.h>
@@ -33,6 +36,7 @@ struct AudioMonitorFilter {
     obs_source_t *context{nullptr};
     AAudioStream *stream{nullptr};
     int32_t stream_rate{48000};
+    int32_t hw_rate{48000};
     std::atomic<int> requested_device{0};
     int open_device{0};
     std::atomic<uint64_t> last_audio{0};
@@ -48,7 +52,12 @@ struct AudioMonitorFilter {
     std::mutex ctrl_mutex;
     std::condition_variable ctrl_cv;
     std::thread worker;
+#ifdef OBS_RUST_CORE
+    ObsRustAudioBufPolicy buffer_policy{};
+    ObsRustResamplerState resampler{};
+#else
     AudioBufferPolicy buffer_policy;
+#endif
     uint64_t last_health_ns{};
     int applied_buffer_frames{};
 
@@ -92,21 +101,59 @@ struct AudioMonitorFilter {
         uint32_t r = self->read_pos.load(std::memory_order_relaxed);
         const uint32_t avail = w - r;
         const uint32_t want = uint32_t(num_frames);
-        const uint32_t to_read = std::min(avail, want);
         const float g = self->enabled.load(std::memory_order_relaxed)
                             ? self->gain.load(std::memory_order_relaxed)
                             : 0.0f;
 
+        uint32_t consumed = 0;
+        uint32_t produced = 0;
+#ifdef OBS_RUST_CORE
+        if (self->hw_rate > 0 && self->stream_rate > 0 && self->hw_rate != self->stream_rate) {
+            constexpr uint32_t kScratchFrames = 512;
+            float scratch[kScratchFrames * 2];
+            uint32_t remaining_out = want;
+            uint32_t cur_r = r;
+            uint32_t rem_avail = avail;
+            while (remaining_out > 0 && rem_avail > 0) {
+                // Estimate needed input frames (+2 headroom for interpolation)
+                uint32_t est_in = uint32_t((uint64_t(remaining_out) * uint64_t(self->stream_rate)) /
+                                           uint64_t(self->hw_rate)) + 2u;
+                uint32_t chunk_in = std::min(rem_avail, std::min(est_in, kScratchFrames));
+                if (chunk_in == 0) break;
+                android_monitor_read(self->ring, scratch, cur_r, chunk_in, 1.0f);
+                uint32_t in_consumed = 0;
+                const uint32_t wrote = obs_rust_resample_stereo_linear(
+                    scratch, chunk_in, uint32_t(self->stream_rate),
+                    out + produced * 2, remaining_out, uint32_t(self->hw_rate),
+                    &self->resampler, g, &in_consumed);
+                cur_r += in_consumed;
+                consumed += in_consumed;
+                rem_avail -= in_consumed;
+                produced += wrote;
+                remaining_out -= wrote;
+                if (wrote == 0 && in_consumed == 0) break;
+            }
+        } else {
+            const uint32_t to_read = std::min(avail, want);
+            android_monitor_read(self->ring, out, r, to_read, g);
+            consumed = to_read;
+            produced = to_read;
+        }
+#else
+        const uint32_t to_read = std::min(avail, want);
         android_monitor_read(self->ring, out, r, to_read, g);
-        if (to_read < want) {
-            std::memset(out + to_read * 2, 0, size_t(want - to_read) * 2 * sizeof(float));
-            monitor_starved_frames.fetch_add(want - to_read, std::memory_order_relaxed);
+        consumed = to_read;
+        produced = to_read;
+#endif
+        if (produced < want) {
+            std::memset(out + produced * 2, 0, size_t(want - produced) * 2 * sizeof(float));
+            monitor_starved_frames.fetch_add(want - produced, std::memory_order_relaxed);
             // The source stopped providing PCM. Wake the owner once to close
             // its stream, never stop or close AAudio on the callback thread.
             if (started > self->last_audio.load(std::memory_order_relaxed) + kIdleNs &&
                 self->stream_open.load(std::memory_order_acquire)) self->kick_worker();
         }
-        self->read_pos.store(r + to_read, std::memory_order_release);
+        self->read_pos.store(r + consumed, std::memory_order_release);
         monitor_callbacks.fetch_add(1, std::memory_order_relaxed);
         uint64_t duration = os_gettime_ns() - started;
         uint64_t peak = monitor_peak_callback_ns.load(std::memory_order_relaxed);
@@ -129,7 +176,11 @@ struct AudioMonitorFilter {
         const int xruns = AAudioStream_getXRunCount(stream);
         if (xruns >= 0 && xruns > buffer_policy.previous_xruns)
             monitor_driver_xruns.fetch_add(xruns - buffer_policy.previous_xruns, std::memory_order_relaxed);
+#ifdef OBS_RUST_CORE
+        const int desired = obs_rust_audio_buf_update(&buffer_policy, xruns, now);
+#else
         const int desired = buffer_policy.update(xruns, now);
+#endif
         if (desired != applied_buffer_frames) {
             const int applied = AAudioStream_setBufferSizeInFrames(stream, desired);
             if (applied >= 0) applied_buffer_frames = applied;
@@ -170,30 +221,48 @@ struct AudioMonitorFilter {
             blog(LOG_WARNING, "[android-audio-monitor] AAudio openStream failed: %d", int(res));
             return false;
         }
-        if (AAudioStream_getSampleRate(s) != sample_rate || (device && AAudioStream_getDeviceId(s) != device)) {
+        const int32_t actual_rate = AAudioStream_getSampleRate(s);
+        if (actual_rate <= 0 || (device && AAudioStream_getDeviceId(s) != device)) {
             AAudioStream_close(s);
             return false;
         }
+#ifndef OBS_RUST_CORE
+        if (actual_rate != sample_rate) {
+            AAudioStream_close(s);
+            return false;
+        }
+#endif
         read_pos.store(write_pos.load(std::memory_order_acquire), std::memory_order_release);
         disconnected.store(false, std::memory_order_release);
+        stream_rate = sample_rate;
+#ifdef OBS_RUST_CORE
+        resampler = {};
+        hw_rate = actual_rate;
+        obs_rust_audio_buf_reset(&buffer_policy, AAudioStream_getFramesPerBurst(s),
+                                 AAudioStream_getBufferCapacityInFrames(s),
+                                 AAudioStream_getXRunCount(s), os_gettime_ns());
+#else
+        hw_rate = sample_rate;
         buffer_policy.reset(AAudioStream_getFramesPerBurst(s), AAudioStream_getBufferCapacityInFrames(s),
                             AAudioStream_getXRunCount(s), os_gettime_ns());
+#endif
         applied_buffer_frames = AAudioStream_setBufferSizeInFrames(s, buffer_policy.target);
         last_health_ns = os_gettime_ns();
         res = AAudioStream_requestStart(s);
         if (res != AAUDIO_OK) {
             blog(LOG_WARNING, "[android-audio-monitor] AAudio requestStart failed: %d", int(res));
+            stream_rate = 0;
+            hw_rate = 0;
             AAudioStream_close(s);
             return false;
         }
         stream = s;
         open_device = device;
-        stream_rate = sample_rate;
         open_rate.store(sample_rate, std::memory_order_relaxed);
         stream_open.store(true, std::memory_order_release);
         monitor_reopens.fetch_add(1, std::memory_order_relaxed);
-        blog(LOG_INFO, "[android-audio-monitor] AAudio %d Hz, performance=%d, burst=%d, buffer=%d, capacity=%d",
-             sample_rate, int(AAudioStream_getPerformanceMode(s)), buffer_policy.burst,
+        blog(LOG_INFO, "[android-audio-monitor] AAudio in=%d Hz hw=%d Hz, performance=%d, burst=%d, buffer=%d, capacity=%d",
+             sample_rate, hw_rate, int(AAudioStream_getPerformanceMode(s)), buffer_policy.burst,
              applied_buffer_frames, buffer_policy.capacity);
         return true;
     }

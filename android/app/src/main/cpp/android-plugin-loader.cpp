@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-plugin-loader.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs.h>
+#ifndef OBS_RUST_CORE
 #include <mbedtls/sha256.h>
+#endif
 #include <dirent.h>
 #include <elf.h>
 #include <fstream>
@@ -19,6 +24,7 @@ bool read_binary(const std::string &path, std::vector<unsigned char> &bytes)
     bytes.resize(size_t(length)); input.seekg(0);
     return bool(input.read(reinterpret_cast<char *>(bytes.data()), bytes.size()));
 }
+#ifndef OBS_RUST_CORE
 bool dependencies(const std::vector<unsigned char> &bytes, std::vector<std::string> &names)
 {
     Elf64_Ehdr header; memcpy(&header, bytes.data(), sizeof(header));
@@ -59,10 +65,26 @@ bool dependencies(const std::vector<unsigned char> &bytes, std::vector<std::stri
     }
     return false;
 }
+#endif
 bool mobile_dependencies(const std::string &path, const std::string &libraries, std::set<std::string> &visited)
 {
     if (!visited.insert(path).second) return true;
     std::vector<unsigned char> bytes;
+#ifdef OBS_RUST_CORE
+    if (!read_binary(path, bytes)) return false;
+    ObsRustElfDep deps[64]{};
+    const ObsRustElfResult r = obs_rust_elf64_inspect(bytes.data(), bytes.size(), deps, 64);
+    if (!r.valid) return false;
+    const uint32_t count = r.dep_count < 64u ? r.dep_count : 64u;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (size_t(deps[i].off) + size_t(deps[i].len) > bytes.size()) return false;
+        std::string name(reinterpret_cast<const char *>(bytes.data() + deps[i].off), deps[i].len);
+        const auto dependency = libraries + "/" + name;
+        struct stat info{};
+        if (stat(dependency.c_str(), &info) == 0 && !mobile_dependencies(dependency, libraries, visited)) return false;
+    }
+    return true;
+#else
     std::vector<std::string> names;
     if (!read_binary(path, bytes) || !dependencies(bytes, names)) return false;
     for (auto &name : names) {
@@ -72,6 +94,7 @@ bool mobile_dependencies(const std::string &path, const std::string &libraries, 
         if (stat(dependency.c_str(), &info) == 0 && !mobile_dependencies(dependency, libraries, visited)) return false;
     }
     return true;
+#endif
 }
 bool verified(const std::string &binary, const std::string &directory)
 {
@@ -79,12 +102,27 @@ bool verified(const std::string &binary, const std::string &directory)
     if (!manifest) return false;
     std::string expected = obs_data_get_string(manifest, "sha256"); obs_data_release(manifest);
     if (expected.size() != 64) return false;
-    unsigned char hash[32];
     std::ifstream input(binary, std::ios::binary);
     if (!input) return false;
+    char buffer[65536];
+#ifdef OBS_RUST_CORE
+    ObsRustSha256Ctx digest{};
+    obs_rust_sha256_init(&digest);
+    while (input) {
+        input.read(buffer, sizeof(buffer));
+        if (input.gcount() > 0) {
+            obs_rust_sha256_update(&digest, reinterpret_cast<const uint8_t *>(buffer), size_t(input.gcount()));
+        }
+    }
+    if (!input.eof()) return false;
+    uint8_t actual[65]{};
+    if (!obs_rust_sha256_final_hex(&digest, actual, sizeof(actual))) return false;
+    return obs_rust_const_time_eq(
+        actual, 64, reinterpret_cast<const uint8_t *>(expected.data()), expected.size());
+#else
+    unsigned char hash[32];
     mbedtls_sha256_context digest; mbedtls_sha256_init(&digest);
     bool ok = mbedtls_sha256_starts(&digest, 0) == 0;
-    char buffer[65536];
     while (ok && input) { input.read(buffer, sizeof(buffer));
         if (input.gcount() > 0) ok = mbedtls_sha256_update(&digest, reinterpret_cast<const unsigned char *>(buffer), size_t(input.gcount())) == 0;
     }
@@ -94,6 +132,7 @@ bool verified(const std::string &binary, const std::string &directory)
     char actual[65];
     for (size_t i = 0; i < 32; ++i) snprintf(actual + i * 2, 3, "%02x", hash[i]);
     return expected == actual;
+#endif
 }
 void load(const std::string &binary, const std::string &data, const std::string &libraries)
 {

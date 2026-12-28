@@ -272,4 +272,228 @@ size_t obs_rust_ptz_pelco_d(int32_t addr, uint8_t cmd1, uint8_t cmd2, uint8_t d1
 size_t obs_rust_ptz_pelco_d_move(int32_t addr, float pan, float tilt, float zoom, uint8_t *dst, size_t cap);
 size_t obs_rust_ptz_visca_wrap_udp(uint32_t seq, const uint8_t *payload, size_t payload_len, uint8_t *dst, size_t cap);
 
+// ---------------------------------------------------------------------------
+// 10. Memory-Safe ELF64 AArch64 Plugin Inspector + Streaming SHA-256
+// ---------------------------------------------------------------------------
+struct ObsRustElfDep {
+    uint32_t off;
+    uint32_t len;
+};
+
+struct ObsRustElfResult {
+    int32_t valid;
+    int32_t has_wx_segment;
+    int32_t has_forbidden_dep;
+    uint32_t dep_count;
+};
+
+ObsRustElfResult obs_rust_elf64_inspect(
+    const uint8_t *bytes,
+    size_t len,
+    ObsRustElfDep *out_deps,
+    uint32_t max_deps);
+
+struct ObsRustSha256Ctx {
+    uint32_t state[8];
+    uint64_t total_len;
+    uint8_t buf[64];
+    uint32_t buf_len;
+};
+
+void obs_rust_sha256_init(ObsRustSha256Ctx *ctx);
+void obs_rust_sha256_update(ObsRustSha256Ctx *ctx, const uint8_t *data, size_t len);
+bool obs_rust_sha256_final_hex(ObsRustSha256Ctx *ctx, uint8_t *out_hex, size_t cap);
+
+// ---------------------------------------------------------------------------
+// 11. Fuzz-Safe URL Decoder, SRT URI Parser, Stream Normalizer & Validator
+// ---------------------------------------------------------------------------
+size_t obs_rust_url_decode(const uint8_t *src, size_t len, uint8_t *dst, size_t cap);
+
+struct ObsRustSrtParsed {
+    uint8_t mode;      // 0 = caller, 1 = listener
+    uint8_t pbkeylen;  // 16, 24, 32
+    uint16_t port;
+    int32_t latency_ms;
+    uint32_t host_off;
+    uint32_t host_len;
+    uint16_t streamid_len;
+    uint16_t passphrase_len;
+    uint8_t streamid[256];
+    uint8_t passphrase[128];
+};
+
+ObsRustSrtParsed obs_rust_parse_srt_url(
+    const uint8_t *raw_url,
+    size_t raw_len,
+    bool fallback_listener,
+    int32_t fallback_port,
+    int32_t fallback_latency_ms);
+
+size_t obs_rust_normalize_stream_server(const uint8_t *src, size_t len, uint8_t *dst, size_t cap);
+int32_t obs_rust_validate_stream_endpoint(
+    const uint8_t *server,
+    size_t server_len,
+    const uint8_t *key,
+    size_t key_len,
+    const uint8_t *platform,
+    size_t platform_len,
+    bool allow_srt_and_whip);
+
+// ---------------------------------------------------------------------------
+// 12. Adaptive Bitrate Controller (AIMD + Thermal + Hysteresis)
+// ---------------------------------------------------------------------------
+int32_t obs_rust_video_bitrate_target(int32_t base, int32_t network, int32_t thermal_tier, bool allow_thermal);
+
+struct ObsRustBitrateCtrl {
+    int32_t base_kbps;
+    int32_t min_kbps;
+    int32_t current_kbps;
+    float rtt_baseline_ms;
+    float rtt_ewma_ms;
+    uint32_t stable_ticks;
+    uint32_t congested_ticks;
+    int32_t last_dropped;
+    int32_t last_total;
+};
+
+void obs_rust_bitrate_ctrl_init(ObsRustBitrateCtrl *ctrl, int32_t base_kbps, int32_t min_kbps);
+int32_t obs_rust_bitrate_ctrl_step(
+    ObsRustBitrateCtrl *ctrl,
+    int32_t dropped_frames,
+    int32_t total_frames,
+    float rtt_ms,
+    int32_t thermal_tier,
+    bool allow_thermal);
+
+// ---------------------------------------------------------------------------
+// 13. ARM64 NEON Video & Audio DSP (RGBA Copy/Flip/BGRA, YUY2->NV12, Planar Limit)
+// ---------------------------------------------------------------------------
+void obs_rust_rgba_copy_flip(
+    uint8_t *dst,
+    uint32_t dst_stride,
+    const uint8_t *src,
+    uint32_t src_stride,
+    uint32_t width,
+    uint32_t height,
+    bool flip_v,
+    bool swap_rb);
+
+bool obs_rust_yuy2_to_nv12(
+    const uint8_t *src,
+    uint32_t src_stride,
+    uint8_t *dst_y,
+    uint32_t dst_y_stride,
+    uint8_t *dst_uv,
+    uint32_t dst_uv_stride,
+    uint32_t width,
+    uint32_t height,
+    bool is_uyvy);
+
+bool obs_rust_nv12_crop_copy(
+    const uint8_t *src_base,
+    size_t src_avail,
+    uint32_t src_stride,
+    uint32_t src_slice_height,
+    uint32_t crop_x,
+    uint32_t crop_y,
+    uint32_t width,
+    uint32_t height,
+    uint8_t *dst_y,
+    uint32_t dst_y_stride,
+    uint8_t *dst_uv,
+    uint32_t dst_uv_stride);
+
+void obs_rust_audio_planar_limit(
+    const float *left_in,
+    const float *right_in,
+    float *planar_out,
+    uint32_t frames,
+    float gain);
+
+// ---------------------------------------------------------------------------
+// 14. Zero-GC Live Chat Protocol Parser (Twitch IRCv3 + Hex Color)
+// ---------------------------------------------------------------------------
+struct ObsRustTwitchMsg {
+    uint8_t valid;
+    uint8_t badge_kind;
+    uint8_t has_color;
+    uint8_t _pad;
+    uint32_t color_argb;
+    uint32_t author_off;
+    uint32_t author_len;
+    uint32_t text_off;
+    uint32_t text_len;
+    uint32_t id_off;
+    uint32_t id_len;
+    uint32_t emotes_off;
+    uint32_t emotes_len;
+};
+
+ObsRustTwitchMsg obs_rust_parse_twitch_irc(const uint8_t *line, size_t len);
+uint32_t obs_rust_parse_hex_color(const uint8_t *src, size_t len, uint32_t fallback_argb);
+
+// ---------------------------------------------------------------------------
+// 15. AAudio Monitor Buffer Policy + Stereo Linear Resampler (44.1k <-> 48k)
+// ---------------------------------------------------------------------------
+struct ObsRustAudioBufPolicy {
+    int32_t burst;
+    int32_t capacity;
+    int32_t target;
+    int32_t previous_xruns;
+    uint64_t stable_since;
+};
+
+void obs_rust_audio_buf_reset(
+    ObsRustAudioBufPolicy *p,
+    int32_t frames_per_burst,
+    int32_t capacity_frames,
+    int32_t xruns,
+    uint64_t now_ns);
+int32_t obs_rust_audio_buf_update(ObsRustAudioBufPolicy *p, int32_t xruns, uint64_t now_ns);
+
+struct ObsRustResamplerState {
+    uint32_t frac_q16;
+    float prev_l;
+    float prev_r;
+    uint8_t initialized;
+};
+
+uint32_t obs_rust_resample_stereo_linear(
+    const float *in_ptr,
+    uint32_t in_frames,
+    uint32_t in_rate,
+    float *out_ptr,
+    uint32_t max_out_frames,
+    uint32_t out_rate,
+    ObsRustResamplerState *state,
+    float gain,
+    uint32_t *out_consumed);
+
+// ---------------------------------------------------------------------------
+// 16. Move Transition Deterministic Math (Easing + 2D Affine Decompose/Compose)
+// ---------------------------------------------------------------------------
+struct ObsRustMoveEntry {
+    float scale;
+    float offset_x;
+    float offset_y;
+};
+
+struct ObsRustMoveBasis {
+    float xx;
+    float xy;
+    float yx;
+    float yy;
+};
+
+struct ObsRustMoveScaleShear {
+    float x;
+    float y;
+    float shear;
+};
+
+float obs_rust_move_easing(int32_t mode, float time);
+ObsRustMoveScaleShear obs_rust_move_decompose(ObsRustMoveBasis basis, float cos_a, float sin_a);
+ObsRustMoveBasis obs_rust_move_compose(ObsRustMoveScaleShear scale, float cos_a, float sin_a);
+ObsRustMoveEntry obs_rust_move_unmatched(int32_t style, bool incoming, float progress, float width, float height);
+
 } // extern "C"

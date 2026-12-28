@@ -22,6 +22,9 @@
 #include "android-ndi.h"
 #include "obs-flutter-engine.h"
 #include "obs-flutter-vertical.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 
 using namespace flutter_vertical;
 #include "android-output-keepalive.h"
@@ -228,6 +231,20 @@ std::string build_multistream_state_json()
 bool validate_ms_rtmp_endpoint(const std::string &server, const std::string &key,
                                const std::string &label, std::string &errOut)
 {
+#ifdef OBS_RUST_CORE
+    const int32_t rc = obs_rust_validate_stream_endpoint(
+        reinterpret_cast<const uint8_t *>(server.data()), server.size(),
+        reinterpret_cast<const uint8_t *>(key.data()), key.size(),
+        nullptr, 0, false);
+    switch (rc) {
+        case 0: return true;
+        case 1: errOut = label + ": Falta configurar la URL del servidor."; return false;
+        case 2: errOut = label + ": La URL debe comenzar con rtmp://, rtmps:// o rist://."; return false;
+        case 3: errOut = label + ": La URL del servidor está incompleta."; return false;
+        case 4:
+        default: errOut = label + ": Falta la clave de transmisión (Stream Key)."; return false;
+    }
+#else
     if (server.empty()) {
         errOut = label + ": Falta configurar la URL del servidor.";
         return false;
@@ -265,6 +282,7 @@ bool validate_ms_rtmp_endpoint(const std::string &server, const std::string &key
         }
     }
     return true;
+#endif
 }
 
 // Resolve a source or filter on a source; caller MUST obs_source_release the returned pointer!

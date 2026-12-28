@@ -630,11 +630,35 @@ struct UvcSession {
                                      is_hevc ? "HEVC" : "H264", (unsigned long long)decoded_frames, hw_width, hw_height);
                         }
                     } else if (avail >= size_t(stride) * slice + size_t(stride) * (hw_height / 2)) {
+#ifdef OBS_RUST_CORE
+                        if (hw_crop_left > 0 || hw_crop_top > 0) {
+                            const size_t y_bytes = size_t(hw_width) * size_t(hw_height);
+                            nv12_buf.resize(y_bytes + y_bytes / 2);
+                            if (obs_rust_nv12_crop_copy(
+                                    base, avail, uint32_t(stride), uint32_t(slice),
+                                    uint32_t(hw_crop_left), uint32_t(hw_crop_top),
+                                    uint32_t(hw_width), uint32_t(hw_height),
+                                    nv12_buf.data(), uint32_t(hw_width),
+                                    nv12_buf.data() + y_bytes, uint32_t(hw_width))) {
+                                last_frame_ns = now_ns();
+                                android_uvc_deliver_nv12(nv12_buf.data(), nv12_buf.data() + y_bytes,
+                                                         uint32_t(hw_width), uint32_t(hw_width), uint32_t(hw_height), ts);
+                                note_delivered_frame();
+                            }
+                        } else {
+                            const uint8_t *y = base;
+                            const uint8_t *uv = base + size_t(stride) * slice;
+                            last_frame_ns = now_ns();
+                            android_uvc_deliver_nv12(y, uv, uint32_t(stride), uint32_t(hw_width), uint32_t(hw_height), ts);
+                            note_delivered_frame();
+                        }
+#else
                         const uint8_t *y = base + size_t(hw_crop_top) * stride + hw_crop_left;
                         const uint8_t *uv = base + size_t(stride) * slice + size_t(hw_crop_top / 2) * stride + (hw_crop_left & ~1);
                         last_frame_ns = now_ns();
                         android_uvc_deliver_nv12(y, uv, uint32_t(stride), uint32_t(hw_width), uint32_t(hw_height), ts);
                         note_delivered_frame();
+#endif
                         if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
                             UVC_LOGI("UVC HW %s delivered NV12 frame #%llu (%dx%d)",
                                      is_hevc ? "HEVC" : "H264", (unsigned long long)decoded_frames, hw_width, hw_height);

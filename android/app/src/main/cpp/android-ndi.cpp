@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-ndi.h"
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
 #include <obs-module.h>
 #include <util/platform.h>
 #include <util/platform-android.h>
@@ -757,8 +760,12 @@ void ndi_output_audio(void *data, audio_data *frames)
     auto *right = reinterpret_cast<float *>(frames->data[1]);
     std::lock_guard<std::mutex> audio_lock(inst->audio_mutex);
     inst->planar_audio.resize(size_t(frames->frames) * 2);
+#ifdef OBS_RUST_CORE
+    obs_rust_audio_planar_limit(left, right, inst->planar_audio.data(), frames->frames, 1.0f);
+#else
     std::copy(left, left + frames->frames, inst->planar_audio.begin());
     std::copy(right, right + frames->frames, inst->planar_audio.begin() + frames->frames);
+#endif
     std::shared_lock<std::shared_mutex> slock(inst->sender_mutex);
     if (!inst->sender || !inst->send_audio_v2) return;
     NDIlib_send_audio_v2_t a{}; a.sample_rate = inst->sample_rate; a.no_channels = 2;
