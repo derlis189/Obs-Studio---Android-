@@ -83,14 +83,16 @@ struct MuxFile {
     }
     bool open(obs_output_t *output, const std::string &path, int64_t start) {
         origin = start;
-        if (avformat_alloc_output_context2(&format, nullptr, nullptr, path.c_str()) < 0 || !format) return false;
+        const bool isHttpHls = (path.rfind("http://", 0) == 0 || path.rfind("https://", 0) == 0);
+        const char *forcedFmt = isHttpHls ? "hls" : nullptr;
+        if (avformat_alloc_output_context2(&format, nullptr, forcedFmt, path.c_str()) < 0 || !format) return false;
         const std::string name = format->oformat->name;
         if (name != "matroska" && name != "mpegts" && name != "mp4" && name != "mov" && name != "hls" && name != "flv") return false;
         if (!stream(obs_output_get_video_encoder(output), true, 0)) return false;
         for (int i = 0; i < 6; ++i) if (auto *encoder = obs_output_get_audio_encoder(output, i))
             if (!stream(encoder, false, i)) return false;
         if (!(format->oformat->flags & AVFMT_NOFILE)) {
-            fd = obs_android_open_recording_fd(path.c_str());
+            fd = isHttpHls ? -1 : obs_android_open_recording_fd(path.c_str());
             if (fd >= 0) {
                 auto *buffer = static_cast<uint8_t *>(av_malloc(65536));
                 if (!buffer) return false;
@@ -100,8 +102,23 @@ struct MuxFile {
             } else if (avio_open(&format->pb, path.c_str(), AVIO_FLAG_WRITE) < 0) return false;
         }
         AVDictionary *options = nullptr;
-        if (name == "hls") { av_dict_set(&options, "hls_time", "2", 0); av_dict_set(&options, "hls_list_size", "0", 0); }
-        else if (name == "mp4" || name == "mov") { av_dict_set(&options, "movflags", "+frag_keyframe+empty_moov+default_base_moof", 0); }
+        if (name == "hls") {
+            av_dict_set(&options, "hls_time", "2", 0);
+            if (isHttpHls) {
+                av_dict_set(&options, "hls_list_size", "5", 0);
+                av_dict_set(&options, "hls_flags", "delete_segments+omit_endlist+independent_segments", 0);
+                av_dict_set(&options, "method", "PUT", 0);
+                av_dict_set(&options, "http_persistent", "1", 0);
+            } else {
+                av_dict_set(&options, "hls_list_size", "6", 0);
+                av_dict_set(&options, "hls_flags", "delete_segments+independent_segments", 0);
+                av_dict_set(&options, "hls_segment_type", "mpegts", 0);
+            }
+        } else if (name == "mp4" || name == "mov") {
+            // Hybrid crash-resilient fragmented MP4/MOV: every keyframe commits a self-contained moof+mdat fragment.
+            av_dict_set(&options, "movflags", "+frag_keyframe+empty_moov+default_base_moof+write_colr", 0);
+            format->flags |= AVFMT_FLAG_FLUSH_PACKETS;
+        }
         int result = avformat_write_header(format, &options); av_dict_free(&options);
         if (result >= 0) reusablePkt = av_packet_alloc();
         header = result >= 0 && reusablePkt != nullptr;
@@ -371,4 +388,202 @@ void android_ffmpeg_outputs_register() {
     info.get_defaults = [](obs_data_t *data) { obs_data_set_default_int(data, "max_time_sec", 20); obs_data_set_default_int(data, "max_size_mb", 64); obs_data_set_default_string(data, "extension", "mkv"); };
     obs_register_output(&info);
     info.id = "replay_buffer"; obs_register_output(&info);
+}
+
+namespace {
+struct FdIo {
+    int fd{-1};
+};
+int remuxReadFd(void *opaque, uint8_t *buf, int bufSize) {
+    auto *io = static_cast<FdIo *>(opaque);
+    for (;;) {
+        ssize_t n = ::read(io->fd, buf, size_t(bufSize));
+        if (n < 0 && errno == EINTR) continue;
+        if (n == 0) return AVERROR_EOF;
+        if (n < 0) return AVERROR(errno ? errno : EIO);
+        return int(n);
+    }
+}
+int remuxWriteFd(void *opaque, const uint8_t *buf, int bufSize) {
+    auto *io = static_cast<FdIo *>(opaque);
+    int done = 0;
+    while (done < bufSize) {
+        ssize_t n = ::write(io->fd, buf + done, size_t(bufSize - done));
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return AVERROR(errno ? errno : EIO);
+        done += int(n);
+    }
+    return bufSize;
+}
+int64_t remuxSeekFd(void *opaque, int64_t offset, int whence) {
+    auto *io = static_cast<FdIo *>(opaque);
+    if (whence & AVSEEK_SIZE) {
+        struct stat st{};
+        return fstat(io->fd, &st) == 0 ? int64_t(st.st_size) : AVERROR(errno);
+    }
+    off_t r = lseek(io->fd, off_t(offset), whence & ~AVSEEK_FORCE);
+    return r < 0 ? AVERROR(errno) : int64_t(r);
+}
+} // namespace
+
+bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
+                             std::string &error_out, int64_t *out_packets,
+                             int64_t *out_duration_ms) {
+    if (out_packets) *out_packets = 0;
+    if (out_duration_ms) *out_duration_ms = 0;
+    if (in_fd < 0 || out_fd < 0) {
+        error_out = "Descriptores de archivo inválidos para Remux.";
+        return false;
+    }
+    lseek(in_fd, 0, SEEK_SET);
+    lseek(out_fd, 0, SEEK_SET);
+
+    FdIo inIo{in_fd};
+    FdIo outIo{out_fd};
+    AVFormatContext *inCtx = nullptr;
+    AVIOContext *inAvio = nullptr;
+    AVFormatContext *outCtx = nullptr;
+    AVIOContext *outAvio = nullptr;
+    AVPacket *pkt = nullptr;
+    bool ok = false;
+
+    auto cleanup = [&]() {
+        if (pkt) av_packet_free(&pkt);
+        if (outAvio) {
+            avio_flush(outAvio);
+            av_freep(&outAvio->buffer);
+            avio_context_free(&outAvio);
+        }
+        if (outCtx) {
+            outCtx->pb = nullptr;
+            avformat_free_context(outCtx);
+        }
+        if (inCtx) {
+            inCtx->pb = nullptr;
+            avformat_close_input(&inCtx);
+        }
+        if (inAvio) {
+            av_freep(&inAvio->buffer);
+            avio_context_free(&inAvio);
+        }
+    };
+
+    auto *inBuf = static_cast<uint8_t *>(av_malloc(65536));
+    if (!inBuf) { error_out = "Sin memoria para buffer de lectura."; cleanup(); return false; }
+    inAvio = avio_alloc_context(inBuf, 65536, 0, &inIo, remuxReadFd, nullptr, remuxSeekFd);
+    if (!inAvio) { av_free(inBuf); error_out = "Error creando AVIO de entrada."; cleanup(); return false; }
+
+    inCtx = avformat_alloc_context();
+    if (!inCtx) { error_out = "Error creando contexto de entrada."; cleanup(); return false; }
+    inCtx->pb = inAvio;
+    inCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+    const std::string fakeInName = (in_ext_hint && *in_ext_hint)
+        ? (std::string("input.") + in_ext_hint) : std::string("input.mkv");
+    if (avformat_open_input(&inCtx, fakeInName.c_str(), nullptr, nullptr) < 0) {
+        error_out = "No se pudo abrir el archivo de entrada (formato no soportado o dañado).";
+        cleanup();
+        return false;
+    }
+    if (avformat_find_stream_info(inCtx, nullptr) < 0) {
+        error_out = "No se encontraron pistas de video/audio válidas.";
+        cleanup();
+        return false;
+    }
+
+    if (avformat_alloc_output_context2(&outCtx, nullptr, "mp4", "output.mp4") < 0 || !outCtx) {
+        error_out = "No se pudo crear el muxer MP4 de salida.";
+        cleanup();
+        return false;
+    }
+    auto *outBuf = static_cast<uint8_t *>(av_malloc(65536));
+    if (!outBuf) { error_out = "Sin memoria para buffer de salida."; cleanup(); return false; }
+    outAvio = avio_alloc_context(outBuf, 65536, 1, &outIo, nullptr, remuxWriteFd, remuxSeekFd);
+    if (!outAvio) { av_free(outBuf); error_out = "Error creando AVIO de salida."; cleanup(); return false; }
+    outCtx->pb = outAvio;
+    outCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
+
+    std::vector<int> streamMap(inCtx->nb_streams, -1);
+    std::vector<int64_t> lastDts;
+    int mappedCount = 0;
+    for (unsigned i = 0; i < inCtx->nb_streams; ++i) {
+        AVStream *inSt = inCtx->streams[i];
+        const auto type = inSt->codecpar->codec_type;
+        if (type != AVMEDIA_TYPE_VIDEO && type != AVMEDIA_TYPE_AUDIO) continue;
+        AVStream *outSt = avformat_new_stream(outCtx, nullptr);
+        if (!outSt) continue;
+        if (avcodec_parameters_copy(outSt->codecpar, inSt->codecpar) < 0) continue;
+        outSt->codecpar->codec_tag = 0;
+        outSt->time_base = inSt->time_base;
+        streamMap[i] = outSt->index;
+        lastDts.push_back(AV_NOPTS_VALUE);
+        ++mappedCount;
+    }
+    if (mappedCount == 0) {
+        error_out = "El archivo no contiene pistas de video ni audio compatibles con MP4.";
+        cleanup();
+        return false;
+    }
+
+    AVDictionary *opts = nullptr;
+    av_dict_set(&opts, "movflags", "+faststart+write_colr", 0);
+    int hdrRc = avformat_write_header(outCtx, &opts);
+    av_dict_free(&opts);
+    if (hdrRc < 0) {
+        error_out = "No se pudo escribir el encabezado MP4 (códec incompatible con MP4).";
+        cleanup();
+        return false;
+    }
+
+    pkt = av_packet_alloc();
+    if (!pkt) { error_out = "Sin memoria para AVPacket."; cleanup(); return false; }
+
+    int64_t pktCount = 0;
+    while (av_read_frame(inCtx, pkt) >= 0) {
+        const int inIdx = pkt->stream_index;
+        if (inIdx < 0 || size_t(inIdx) >= streamMap.size() || streamMap[inIdx] < 0) {
+            av_packet_unref(pkt);
+            continue;
+        }
+        const int outIdx = streamMap[inIdx];
+        AVStream *inSt = inCtx->streams[inIdx];
+        AVStream *outSt = outCtx->streams[outIdx];
+        pkt->stream_index = outIdx;
+        av_packet_rescale_ts(pkt, inSt->time_base, outSt->time_base);
+        pkt->pos = -1;
+        if (pkt->dts != AV_NOPTS_VALUE) {
+            if (lastDts[outIdx] != AV_NOPTS_VALUE && pkt->dts <= lastDts[outIdx]) {
+                pkt->dts = lastDts[outIdx] + 1;
+                if (pkt->pts != AV_NOPTS_VALUE && pkt->pts < pkt->dts) pkt->pts = pkt->dts;
+            }
+            lastDts[outIdx] = pkt->dts;
+        }
+        if (av_interleaved_write_frame(outCtx, pkt) < 0) {
+            av_packet_unref(pkt);
+            error_out = "Error escribiendo paquete durante el remux MP4.";
+            cleanup();
+            return false;
+        }
+        ++pktCount;
+        av_packet_unref(pkt);
+    }
+
+    if (av_write_trailer(outCtx) < 0) {
+        error_out = "Error finalizando el índice faststart del MP4.";
+        cleanup();
+        return false;
+    }
+    avio_flush(outAvio);
+    if (outAvio->error < 0 || fsync(out_fd) != 0) {
+        error_out = "Error al volcar el archivo MP4 al almacenamiento.";
+        cleanup();
+        return false;
+    }
+    if (out_packets) *out_packets = pktCount;
+    if (out_duration_ms && inCtx->duration != AV_NOPTS_VALUE && inCtx->duration > 0) {
+        *out_duration_ms = inCtx->duration / 1000;
+    }
+    ok = true;
+    cleanup();
+    return ok;
 }

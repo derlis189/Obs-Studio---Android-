@@ -37,6 +37,36 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User initiated live broadcast and active studio session of locally composed OBS video scenes and mixed audio." />
         </service>
         <service android:name=".GraphicsProbeService" android:exported="false" android:process=":graphicsprobe" />
+        <service
+            android:name=".StreamQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_obs"
+            android:label="@string/qs_tile_stream"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".RecordQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_obs"
+            android:label="@string/qs_tile_record"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".ReplayQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_obs"
+            android:label="@string/qs_tile_replay"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
         <activity
             android:name=".LauncherActivity"
             android:exported="true"
@@ -46,6 +76,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
         <activity
             android:name=".ModeSwitchActivity"

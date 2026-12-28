@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:obs_flutter_ui/services/obs_bridge.dart';
+import 'package:obs_flutter_ui/services/stream_platforms.dart';
 import 'package:obs_flutter_ui/theme/tc_theme.dart';
 import 'package:obs_flutter_ui/widgets/studio_pro_widgets.dart';
 import 'package:obs_flutter_ui/widgets/studio_sheets.dart';
@@ -415,4 +416,43 @@ void main() {
       expect(actions.any((a) => a['action'] == 'start_vertical'), isTrue);
     },
   );
+
+  test('Hybrid MP4, HDR10, Multitrack settings and HLS endpoint validation', () {
+    final s = ObsDirectSettings.fromJson({
+      'encoder': 'android_mediacodec_hevc',
+      'hdr10': true,
+      'hdrTransfer': 'hlg',
+      'multitrackVideo': true,
+      'multitrackSubBitrate': 2200,
+      'recFormat': 'hybrid_mp4',
+    });
+    expect(s.hdr10, isTrue);
+    expect(s.hdrTransfer, 'hlg');
+    expect(s.multitrackVideo, isTrue);
+    expect(s.multitrackSubBitrate, 2200);
+    expect(s.recFormat, 'hybrid_mp4');
+    final j = s.toJson();
+    expect(j['hdr10'], isTrue);
+    expect(j['hdrTransfer'], 'hlg');
+    expect(j['multitrackVideo'], isTrue);
+    expect(j['multitrackSubBitrate'], 2200);
+    expect(j['recFormat'], 'hybrid_mp4');
+
+    expect(
+      validateStreamEndpoint(
+        server: 'hls://local',
+        key: '',
+        platformId: 'hls_lan',
+      ),
+      isNull,
+    );
+    expect(
+      validateStreamEndpoint(
+        server: 'https://a.upload.youtube.com/http_upload_hls?cid=test&copy=0&file=master.m3u8',
+        key: '',
+        platformId: 'hls',
+      ),
+      isNull,
+    );
+  });
 }

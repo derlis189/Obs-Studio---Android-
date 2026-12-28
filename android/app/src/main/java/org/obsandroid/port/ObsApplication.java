@@ -7,6 +7,13 @@ import java.io.File;
 
 /** Configure profiling before either Qt or Flutter loads native libraries. */
 public final class ObsApplication extends org.qtproject.qt.android.bindings.QtApplication {
+    static {
+        // Preload shared FFmpeg libraries once in dependency order before either Qt6 or Flutter/libobs loads.
+        for (String ff : new String[]{"avutil", "swresample", "swscale", "avcodec", "avformat"}) {
+            try { System.loadLibrary(ff); } catch (UnsatisfiedLinkError ignored) {}
+        }
+    }
+
     @Override public void onCreate() {
         try {
             // Keep Qt event loops unblocked while backgrounded so OBS streaming/recording & JNI calls never stall.

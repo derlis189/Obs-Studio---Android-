@@ -417,6 +417,7 @@ struct UvcSession {
     AVCodecContext *sw_dec_ctx{};
     AMediaCodec *hw_dec{};
     bool hw_dec_failed{false};
+    int hw_no_output_streak{0};
     int hw_stride{0}, hw_slice_height{0}, hw_color_fmt{21};
     int hw_crop_left{0}, hw_crop_top{0}, hw_width{0}, hw_height{0};
     AVFrame *av_frame{};
@@ -432,7 +433,12 @@ struct UvcSession {
     uint64_t fps_window_frames{0};
     uint64_t frame_timestamp{};
     uint64_t last_frame_ns{0};
+    bool frame_has_pts{false};
+    uint32_t frame_pts{0};
     AndroidUvcClock clock;
+#ifdef OBS_RUST_CORE
+    ObsRustUvcSmoother ts_smoother{};
+#endif
 
     // UVC Bulk payload framing state (USB UVC 1.1/1.5 spec §2.4.3.2)
     size_t bulk_payload_pos{0};
@@ -457,6 +463,16 @@ struct UvcSession {
 			 double(fps_window_frames) * 1000000000.0 / double(elapsed),
 			 (unsigned long long)fps_window_frames, double(elapsed) / 1000000000.0,
 			 pix_fmt_name(cfg.frame.pix_fmt), cfg.frame.width, cfg.frame.height);
+#ifdef OBS_RUST_CORE
+		UVC_LOGI("UVC Rust TS smoother: period=%.2fms jitter=%.2fms realign(d=%llu g=%llu dr=%llu) drops=%llu pts_hz=%llu",
+			 double(ts_smoother.active_period_ns) / 1e6,
+			 double(ts_smoother.jitter_ema_ns) / 1e6,
+			 (unsigned long long)ts_smoother.realign_discontinuity,
+			 (unsigned long long)ts_smoother.realign_gap,
+			 (unsigned long long)ts_smoother.realign_drift,
+			 (unsigned long long)ts_smoother.lead_budget_drops,
+			 (unsigned long long)ts_smoother.pts_clock_hz_ema);
+#endif
 		fps_window_start_ns = now;
 		fps_window_frames = 0;
     }
@@ -599,6 +615,7 @@ struct UvcSession {
                     AMediaCodec_queueInputBuffer(hw_dec, size_t(in_idx), 0, 0, 0, 0);
                 }
             }
+            bool got_output = false;
             for (int iter = 0; iter < 4; ++iter) {
                 AMediaCodecBufferInfo info{};
                 ssize_t out_idx = AMediaCodec_dequeueOutputBuffer(hw_dec, &info, iter == 0 ? 4000 : 0);
@@ -607,6 +624,8 @@ struct UvcSession {
                     continue;
                 }
                 if (out_idx < 0) break;
+                got_output = true;
+                hw_no_output_streak = 0;
                 size_t out_len = 0;
                 uint8_t *buf = AMediaCodec_getOutputBuffer(hw_dec, size_t(out_idx), &out_len);
                 if (buf && info.size > 0 && hw_width > 0 && hw_height > 0) {
@@ -667,7 +686,17 @@ struct UvcSession {
                 }
                 AMediaCodec_releaseOutputBuffer(hw_dec, size_t(out_idx), false);
             }
-            return;
+            if (!got_output && ++hw_no_output_streak > 45) {
+                UVC_LOGW("UVC HW %s MediaCodec stalled (%d frames without output); failing over to FFmpeg SW",
+                         is_hevc ? "HEVC" : "H264", hw_no_output_streak);
+                AMediaCodec_stop(hw_dec);
+                AMediaCodec_delete(hw_dec);
+                hw_dec = nullptr;
+                hw_dec_failed = true;
+                hw_no_output_streak = 0;
+            } else {
+                return;
+            }
         }
         if (!sw_dec_ctx) {
             const AVCodec *codec = avcodec_find_decoder(is_hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
@@ -689,7 +718,20 @@ struct UvcSession {
 
     void decode_and_deliver(const std::vector<uint8_t> &frame_data) {
         if (frame_data.size() < 16) return;
-        uint64_t ts = frame_timestamp ? frame_timestamp : now_ns();
+        const uint64_t arrival_ns = now_ns();
+        const bool had_pts = frame_has_pts;
+        const uint32_t dev_pts = frame_pts;
+        frame_has_pts = false;
+#ifdef OBS_RUST_CORE
+        bool drop_excess = false;
+        uint64_t ts = obs_rust_uvc_smoother_step(
+            &ts_smoother, arrival_ns, had_pts, dev_pts, cfg.clock_frequency, false, true, &drop_excess);
+        if (drop_excess) {
+            return;
+        }
+#else
+        uint64_t ts = frame_timestamp ? frame_timestamp : arrival_ns;
+#endif
         if (cfg.frame.pix_fmt == UvcPixFmt::YUY2) {
             size_t expected = size_t(cfg.frame.width) * cfg.frame.height * 2;
             if (frame_data.size() >= expected) {
@@ -820,6 +862,7 @@ struct UvcSession {
         if (!h.valid) return;
         if (h.err) {
             accum.clear();
+            obs_rust_uvc_smoother_mark_discontinuity(&ts_smoother);
             return;
         }
         const int fid = int(h.fid);
@@ -830,6 +873,8 @@ struct UvcSession {
         }
         last_fid = fid;
         if (h.has_pts) {
+            frame_has_pts = true;
+            frame_pts = h.pts;
             frame_timestamp = clock.timestamp(h.pts, cfg.clock_frequency, now_ns());
         }
         if (h.payload_len > 0) {
@@ -914,6 +959,7 @@ struct UvcSession {
                 bulk_payload_err = true;
                 bulk_payload_eof = false;
                 accum.clear();
+                obs_rust_uvc_smoother_mark_discontinuity(&ts_smoother);
             } else {
                 bulk_payload_err = false;
                 const int fid = int(h.fid);
@@ -925,6 +971,8 @@ struct UvcSession {
                 last_fid = fid;
                 bulk_payload_eof = eof;
                 if (h.has_pts) {
+                    frame_has_pts = true;
+                    frame_pts = h.pts;
                     frame_timestamp = clock.timestamp(h.pts, cfg.clock_frequency, now_ns());
                 }
                 if (h.payload_len > 0) {
@@ -1122,6 +1170,10 @@ struct UvcSession {
             break;
         }
         const uint32_t negotiated_interval = rd32(probe + 4);
+#ifdef OBS_RUST_CORE
+        obs_rust_uvc_smoother_configure(
+            &ts_smoother, negotiated_interval > 0 ? negotiated_interval : cfg.frame.frame_interval);
+#endif
         UVC_LOGI("UVC committed (len=%u) fmt=%u(%s) frame=%u (%ux%u) interval=%u fps=%.1f maxFrame=%u maxPayload=%u",
                  probe_len, cfg.frame.format_index, pix_fmt_name(cfg.frame.pix_fmt),
                  cfg.frame.frame_index, cfg.frame.width, cfg.frame.height, negotiated_interval,

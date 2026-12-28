@@ -1,7 +1,13 @@
 package org.obsandroid.port;
 
 final class NativeBridge {
-    static { System.loadLibrary("obs"); System.loadLibrary("obs-android-jni"); }
+    static {
+        for (String ff : new String[]{"avutil", "swresample", "swscale", "avcodec", "avformat"}) {
+            try { System.loadLibrary(ff); } catch (UnsatisfiedLinkError ignored) {}
+        }
+        System.loadLibrary("obs");
+        System.loadLibrary("obs-android-jni");
+    }
     private static volatile boolean sVlcLoaded = false;
 
     /**
@@ -162,5 +168,7 @@ final class NativeBridge {
     static native byte[] rustPtzViscaWrapUdp(int seq, byte[] payload);
     static native boolean rustParseTwitchIrc(byte[] line, int len, int[] outMeta);
     static native int rustParseHexColor(byte[] hexBytes, int fallbackArgb);
+    static native void setScreenTouchCursor(float normX, float normY, boolean pressed);
+    static native String remuxRecordingFd(int inFd, int outFd, String extHint);
     private NativeBridge() {}
 }

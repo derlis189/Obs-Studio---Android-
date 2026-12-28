@@ -87,6 +87,7 @@ if(OBS_RUST_LEVELS OR _obs_rust_media_on)
                 rust/srtla_native.rs
                 rust/url_proto.rs
                 rust/usb_proto.rs
+                rust/uvc_ts_smoother.rs
                 rust/vocal_dsp.rs
                 rust/voice_modulator.rs
                 rust/ws_codec.rs
@@ -109,17 +110,28 @@ target_include_directories(obs-android-jni PRIVATE
     "${PORT_ROOT}/out/libobs-arm64/config"
     "${PORT_ROOT}/out/deps/arm64-v8a/include")
 target_link_options(obs-android-jni PRIVATE -flto=thin -Wl,--gc-sections -Wl,--icf=safe -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
+add_library(avutil SHARED IMPORTED)
+set_target_properties(avutil PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/deps/arm64-v8a/lib/libavutil.so")
+add_library(swresample SHARED IMPORTED)
+set_target_properties(swresample PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/deps/arm64-v8a/lib/libswresample.so")
+add_library(swscale SHARED IMPORTED)
+set_target_properties(swscale PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/deps/arm64-v8a/lib/libswscale.so")
+add_library(avcodec SHARED IMPORTED)
+set_target_properties(avcodec PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/deps/arm64-v8a/lib/libavcodec.so")
+add_library(avformat SHARED IMPORTED)
+set_target_properties(avformat PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/deps/arm64-v8a/lib/libavformat.so")
+
 target_link_libraries(obs-android-jni PRIVATE
     obs-gpu-sync
     obs
     obs-frontend-api
     "${PORT_ROOT}/out/deps/arm64-v8a/lib/libsrt.a"
     "${PORT_ROOT}/out/deps/arm64-v8a/lib/librist.a"
-    "${PORT_ROOT}/out/deps/arm64-v8a/lib/libavformat.a"
-    "${PORT_ROOT}/out/deps/arm64-v8a/lib/libavcodec.a"
-    "${PORT_ROOT}/out/deps/arm64-v8a/lib/libswresample.a"
-    "${PORT_ROOT}/out/deps/arm64-v8a/lib/libswscale.a"
-    "${PORT_ROOT}/out/deps/arm64-v8a/lib/libavutil.a"
+    avformat
+    avcodec
+    swresample
+    swscale
+    avutil
     "${PORT_ROOT}/out/deps/arm64-v8a/lib/libmbedtls.a"
     "${PORT_ROOT}/out/deps/arm64-v8a/lib/libmbedx509.a"
     "${PORT_ROOT}/out/deps/arm64-v8a/lib/libmbedcrypto.a"

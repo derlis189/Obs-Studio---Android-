@@ -92,6 +92,62 @@ final class CodecSelector {
         return out.toString();
     }
 
+    /** Returns a JSON summary of device hardware video encoder capabilities (H.264, HEVC, HEVC Main10 HDR, AV1). */
+    static String capabilitiesJson() {
+        JSONObject out = new JSONObject();
+        try {
+            String[] mimes = {"video/avc", "video/hevc", "video/av01"};
+            String[] keys = {"h264", "hevc", "av1"};
+            for (int i = 0; i < mimes.length; i++) {
+                JSONObject info = new JSONObject();
+                String hwName = "";
+                String swName = "";
+                boolean hdr10 = false;
+                int maxInstances = 1;
+                int maxBitrateMbps = 0;
+                for (MediaCodecInfo codec : getRegularCodecs()) {
+                    if (!codec.isEncoder() || codec.isAlias()) continue;
+                    try {
+                        MediaCodecInfo.CodecCapabilities caps = codec.getCapabilitiesForType(mimes[i]);
+                        MediaCodecInfo.VideoCapabilities vc = caps.getVideoCapabilities();
+                        if (vc == null) continue;
+                        if (codec.isHardwareAccelerated()) {
+                            if (hwName.isEmpty()) hwName = codec.getName();
+                            maxInstances = Math.max(maxInstances, caps.getMaxSupportedInstances());
+                            maxBitrateMbps = Math.max(maxBitrateMbps, vc.getBitrateRange().getUpper() / 1_000_000);
+                            if (caps.profileLevels != null) {
+                                for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
+                                    if ("video/hevc".equals(mimes[i]) &&
+                                        (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
+                                         pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10)) {
+                                        hdr10 = true;
+                                        hwName = codec.getName();
+                                    } else if ("video/av01".equals(mimes[i]) &&
+                                        (pl.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10 ||
+                                         pl.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10)) {
+                                        hdr10 = true;
+                                    }
+                                }
+                            }
+                        } else if (swName.isEmpty()) {
+                            swName = codec.getName();
+                        }
+                    } catch (IllegalArgumentException ignored) {}
+                }
+                info.put("hardware", !hwName.isEmpty());
+                info.put("available", !hwName.isEmpty() || !swName.isEmpty());
+                info.put("codec", !hwName.isEmpty() ? hwName : swName);
+                info.put("hdr10", hdr10);
+                info.put("maxInstances", maxInstances);
+                info.put("maxBitrateMbps", maxBitrateMbps);
+                out.put(keys[i], info);
+            }
+            out.put("singleAppCapture", android.os.Build.VERSION.SDK_INT >= 34);
+            out.put("sdkInt", android.os.Build.VERSION.SDK_INT);
+        } catch (Exception ignored) {}
+        return out.toString();
+    }
+
     static JSONObject settings(String server, String key, int bitrate, int keyint) throws Exception {
         return settings(server, key, bitrate, keyint, 160);
     }

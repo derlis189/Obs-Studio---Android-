@@ -76,7 +76,10 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
   bool _saving = false;
   bool _ndiBusy = false;
   bool _backupBusy = false;
+  bool _remuxBusy = false;
   bool _backupIncludeKeys = false;
+  Map<String, dynamic> _encoderCaps = const {};
+  String _hlsBaseUrl = '';
 
   @override
   void initState() {
@@ -109,6 +112,32 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     _recPathCtrl = TextEditingController(text: _cfg.recPath);
     _serverCtrl.addListener(_onStreamFieldChanged);
     _keyCtrl.addListener(_onStreamFieldChanged);
+    _loadHardwareCapabilities();
+  }
+
+  Future<void> _loadHardwareCapabilities() async {
+    final caps = await widget.bridge.getEncoderCapabilities();
+    final hls = await widget.bridge.getHlsBaseUrl();
+    if (!mounted) return;
+    setState(() {
+      _encoderCaps = caps;
+      _hlsBaseUrl = hls;
+    });
+  }
+
+  Future<void> _runRemux() async {
+    if (_remuxBusy) return;
+    setState(() => _remuxBusy = true);
+    try {
+      final res = await widget.bridge.remuxRecording();
+      if (!mounted) return;
+      final ok = res['ok'] == true;
+      final msg = (res['message'] as String?) ??
+          (ok ? 'Remux MP4 completado.' : 'No se pudo completar el Remux.');
+      widget.onSnack(msg, isError: !ok);
+    } finally {
+      if (mounted) setState(() => _remuxBusy = false);
+    }
   }
 
   void _onStreamFieldChanged() {
@@ -712,6 +741,143 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               ),
                           ],
                         ),
+                        if (_encoderCaps.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              for (final entry in const [
+                                ('h264', 'H.264'),
+                                ('hevc', 'HEVC'),
+                                ('av1', 'AV1'),
+                              ])
+                                if (_encoderCaps[entry.$1] is Map)
+                                  Builder(
+                                    builder: (_) {
+                                      final m =
+                                          _encoderCaps[entry.$1] as Map;
+                                      final hw = m['hardware'] == true;
+                                      final hdr = m['hdr10'] == true;
+                                      final codec =
+                                          (m['codec'] as String?) ?? '';
+                                      final tag = hdr
+                                          ? '${entry.$2} 10-bit HDR (HW)'
+                                          : hw
+                                          ? '${entry.$2} HW'
+                                          : '${entry.$2} SW';
+                                      return Chip(
+                                        visualDensity: VisualDensity.compact,
+                                        avatar: Icon(
+                                          hdr
+                                              ? Icons.hdr_on_rounded
+                                              : hw
+                                              ? Icons.memory_rounded
+                                              : Icons.code_rounded,
+                                          size: 14,
+                                          color: hdr
+                                              ? const Color(0xFFF59E0B)
+                                              : hw
+                                              ? const Color(0xFF10B981)
+                                              : palette.textSecondary,
+                                        ),
+                                        label: Text(
+                                          codec.isNotEmpty
+                                              ? '$tag · $codec'
+                                              : tag,
+                                          style: const TextStyle(fontSize: 10.5),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                              if (_encoderCaps['singleAppCapture'] == true)
+                                const Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  avatar: Icon(
+                                    Icons.app_shortcut_rounded,
+                                    size: 14,
+                                    color: Color(0xFF38BDF8),
+                                  ),
+                                  label: Text(
+                                    'Captura App Única (Android 14+)',
+                                    style: TextStyle(fontSize: 10.5),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                        if (_cfg.encoder == 'android_mediacodec_hevc' ||
+                            _cfg.encoder == 'android_mediacodec_av1') ...[
+                          const SizedBox(height: 8),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('HDR 10-bit (Main10 · BT.2020)'),
+                            subtitle: const Text(
+                              'Codificación 10-bit PQ/HLG en dispositivos compatibles (fallback automático a 8-bit SDR)',
+                            ),
+                            value: _cfg.hdr10,
+                            onChanged: (v) => setState(() => _cfg.hdr10 = v),
+                          ),
+                          if (_cfg.hdr10)
+                            SegmentedButton<String>(
+                              segments: const [
+                                ButtonSegment(
+                                  value: 'pq',
+                                  label: Text('Rec.2100 PQ (ST.2084)'),
+                                ),
+                                ButtonSegment(
+                                  value: 'hlg',
+                                  label: Text('Rec.2100 HLG'),
+                                ),
+                              ],
+                              selected: {
+                                _cfg.hdrTransfer == 'hlg' ? 'hlg' : 'pq',
+                              },
+                              onSelectionChanged: (s) =>
+                                  setState(() => _cfg.hdrTransfer = s.first),
+                            ),
+                        ],
+                        const SizedBox(height: 8),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Video Multipista (Multitrack ABR)'),
+                          subtitle: Text(
+                            _hlsBaseUrl.isNotEmpty
+                                ? 'Genera pista secundaria 720p/sub + playlist adaptativa en ${_hlsBaseUrl}master.m3u8'
+                                : 'Genera pista secundaria adaptativa de respaldo simultánea (Enhanced Broadcasting)',
+                          ),
+                          value: _cfg.multitrackVideo,
+                          onChanged: (v) =>
+                              setState(() => _cfg.multitrackVideo = v),
+                        ),
+                        if (_cfg.multitrackVideo) ...[
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: Text('Bitrate pista secundaria (720p)'),
+                              ),
+                              Text(
+                                '${_cfg.multitrackSubBitrate} kbps',
+                                style: TextStyle(
+                                  color: palette.accent,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                          Slider(
+                            min: 600,
+                            max: 4500,
+                            divisions: 39,
+                            value: _cfg.multitrackSubBitrate
+                                .toDouble()
+                                .clamp(600, 4500),
+                            onChanged: (v) => setState(
+                              () => _cfg.multitrackSubBitrate =
+                                  (v / 100).round() * 100,
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 12),
                         Row(
                           children: [
@@ -759,7 +925,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          'Formato de grabación',
+                          'Formato de grabación (Hybrid MP4/MOV resiste cortes de batería)',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -767,23 +933,47 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           ),
                         ),
                         const SizedBox(height: 6),
-                        SegmentedButton<String>(
-                          segments: const [
-                            ButtonSegment(value: 'mp4', label: Text('MP4')),
-                            ButtonSegment(value: 'mov', label: Text('MOV')),
-                            ButtonSegment(value: 'flv', label: Text('FLV')),
-                            ButtonSegment(value: 'mkv', label: Text('MKV')),
-                            ButtonSegment(value: 'ts', label: Text('TS')),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final fmt in const [
+                              ('hybrid_mp4', 'Hybrid MP4 ★'),
+                              ('hybrid_mov', 'Hybrid MOV'),
+                              ('mkv', 'MKV'),
+                              ('mp4', 'MP4'),
+                              ('flv', 'FLV'),
+                              ('ts', 'MPEG-TS'),
+                              ('hls', 'HLS (.m3u8)'),
+                            ])
+                              ChoiceChip(
+                                label: Text(fmt.$2),
+                                selected: _cfg.recFormat == fmt.$1,
+                                onSelected: (_) =>
+                                    setState(() => _cfg.recFormat = fmt.$1),
+                              ),
                           ],
-                          selected: {
-                            ({'mov', 'flv', 'mkv', 'ts'}.contains(
-                                  _cfg.recFormat,
-                                ))
-                                ? _cfg.recFormat
-                                : 'mp4',
-                          },
-                          onSelectionChanged: (s) =>
-                              setState(() => _cfg.recFormat = s.first),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            onPressed: _remuxBusy ? null : _runRemux,
+                            icon: _remuxBusy
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.movie_filter_rounded),
+                            label: Text(
+                              _remuxBusy
+                                  ? 'Remuxeando a MP4 en Movies/OBS...'
+                                  : 'Remuxear grabación (MKV/FLV/TS → MP4 en Movies/OBS)',
+                            ),
+                          ),
                         ),
                         const SizedBox(height: 10),
                         Text(

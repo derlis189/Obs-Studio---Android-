@@ -34,6 +34,10 @@
 -keep class org.obsandroid.port.PictureInPictureActivity { *; }
 -keep class org.obsandroid.port.GraphicsProbeService { *; }
 -keep class org.obsandroid.port.DeviceHardwareProfiler { *; }
+-keep class org.obsandroid.port.ObsQuickTiles { *; }
+-keep class org.obsandroid.port.StreamQuickTileService { *; }
+-keep class org.obsandroid.port.RecordQuickTileService { *; }
+-keep class org.obsandroid.port.ReplayQuickTileService { *; }
 
 # Keep native methods everywhere
 -keepclasseswithmembernames,includedescriptorclasses class * {

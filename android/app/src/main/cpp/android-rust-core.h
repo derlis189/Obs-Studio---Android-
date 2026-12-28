@@ -531,4 +531,63 @@ void obs_rust_vocal_chain_process(
     float comp_ratio,
     float makeup_gain_db);
 
+// ---------------------------------------------------------------------------
+// 18. Critically Damped 2nd-Order PI UVC Timestamp Smoother + Stall Watchdog
+// ---------------------------------------------------------------------------
+struct ObsRustUvcSmoother {
+    uint64_t period_ns;
+    uint64_t active_period_ns;
+    uint64_t max_lead_ns;
+    uint64_t smoothed_ns;
+    uint64_t last_raw_ns;
+    uint64_t last_out_ns;
+    uint64_t jitter_ema_ns;
+    uint64_t frame_seq;
+    uint64_t last_frame_seq;
+
+    uint64_t pts_clock_hz_ema;
+    uint64_t pts_cal_raw_ns;
+    uint64_t pts_cal_seq;
+    uint32_t pts_cal_pts;
+    uint32_t pts_orig_pts;
+    uint64_t pts_orig_raw_ns;
+    uint64_t pts_orig_seq;
+    uint32_t pts_stable_count;
+    uint32_t last_pts;
+    uint32_t batch_frames;
+    uint32_t pending_gap_count;
+    uint32_t sustained_count;
+    int32_t pending_gap_sign;
+    int32_t sustained_sign;
+    uint8_t pts_cal_valid;
+    uint8_t last_has_pts;
+    uint8_t valid;
+    uint8_t discontinuity_pending;
+    int64_t pending_gap_abs_err_ns;
+
+    uint64_t total_frames;
+    uint64_t smoothed_frames;
+    uint64_t realign_discontinuity;
+    uint64_t realign_gap;
+    uint64_t realign_drift;
+    uint64_t monotonic_clamps;
+    uint64_t pts_disambiguated;
+    uint64_t lead_budget_drops;
+    int64_t max_abs_err_ns;
+};
+
+void obs_rust_uvc_smoother_configure(ObsRustUvcSmoother *sm, uint32_t frame_interval_100ns);
+void obs_rust_uvc_smoother_reset(ObsRustUvcSmoother *sm);
+void obs_rust_uvc_smoother_mark_discontinuity(ObsRustUvcSmoother *sm);
+bool obs_rust_uvc_smoother_check_stall(const ObsRustUvcSmoother *sm, uint64_t now_ns, uint64_t timeout_ns);
+uint64_t obs_rust_uvc_smoother_step(
+    ObsRustUvcSmoother *sm,
+    uint64_t raw_ts,
+    bool has_pts,
+    uint32_t pts,
+    uint32_t clock_freq,
+    bool same_batch_hint,
+    bool enabled,
+    bool *out_drop);
+
 } // extern "C"

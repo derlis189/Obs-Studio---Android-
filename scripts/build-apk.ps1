@@ -36,6 +36,12 @@ $assetRoot = Join-Path $ProjectRoot 'out/android/staged-assets'
 if (Test-Path -LiteralPath $assetRoot) { Remove-Item -LiteralPath $assetRoot -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $assetRoot | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a') | Out-Null
+foreach ($ffLib in @('libavutil.so', 'libswresample.so', 'libswscale.so', 'libavcodec.so', 'libavformat.so')) {
+    $ffSrc = Join-Path $ProjectRoot "out/deps/arm64-v8a/lib/$ffLib"
+    if (Test-Path -LiteralPath $ffSrc) {
+        Copy-Item -LiteralPath $ffSrc -Destination (Join-Path $ProjectRoot "out/android/jniLibs/arm64-v8a/$ffLib") -Force
+    }
+}
 Copy-Item -LiteralPath (Join-Path $ProjectRoot 'out/libobs-arm64/libobs/libobs.so') -Destination (Join-Path $ProjectRoot 'out/android/jniLibs/arm64-v8a/libobs.so') -Force
 $nativeFiles = @('libobs-opengl/libobs-opengl.so', 'plugins/image-source/libimage-source.so', 'plugins/obs-transitions/libobs-transitions.so')
 foreach ($relative in $nativeFiles) {

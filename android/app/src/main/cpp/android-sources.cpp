@@ -122,6 +122,7 @@ struct SourceInstance {
     uint64_t last_shown_ns{0};
     bool capture_audio{true};
     bool keep_projection{true};
+    std::atomic<bool> show_touch_cursor{false};
     bool auto_fit{true};
     int fit_mode{0}; // 0=inner (no crop), 1=outer (fill)
     int last_fit_w{0};
@@ -150,6 +151,12 @@ std::atomic<bool> camera_routing_active{false};
 using CameraFeeds = std::unordered_map<std::string, std::shared_ptr<GpuCaptureState>>;
 CameraFeeds camera_feeds;
 std::unordered_map<std::string, std::string> camera_routes;
+
+std::atomic<float> g_touch_cursor_x{0.5f};
+std::atomic<float> g_touch_cursor_y{0.5f};
+std::atomic<bool> g_touch_cursor_pressed{false};
+std::atomic<uint64_t> g_touch_cursor_ns{0};
+jmethodID g_host_screen_permission_mode{nullptr};
 
 std::string camera_selector(const std::string &spec)
 {
@@ -460,17 +467,20 @@ bool request_screen_permission(obs_properties_t *, obs_property_t *, void *data)
     JavaVM *jvm;
     jclass host;
     jmethodID method;
+    jmethodID method_mode;
     {
         const std::lock_guard<std::mutex> lock(source_mutex);
         jvm = g_jvm;
         host = g_host_class;
         method = g_host_screen_permission;
+        method_mode = g_host_screen_permission_mode;
     }
-    if (!jvm || !host || !method) return false;
+    if (!jvm || !host || (!method && !method_mode)) return false;
 
     obs_data_t *settings = obs_source_get_settings(source->source);
     const bool audio = obs_data_get_bool(settings, "capture_audio");
     const int max_dimension = int(obs_data_get_int(settings, "screen_max_res"));
+    const int capture_mode = int(obs_data_get_int(settings, "screen_capture_mode"));
     obs_data_release(settings);
 
     JNIEnv *env = nullptr;
@@ -481,7 +491,11 @@ bool request_screen_permission(obs_properties_t *, obs_property_t *, void *data)
     } else if (status != JNI_OK) {
         return false;
     }
-    env->CallStaticVoidMethod(host, method, jboolean(audio), jint(max_dimension));
+    if (method_mode) {
+        env->CallStaticVoidMethod(host, method_mode, jboolean(audio), jint(max_dimension), jint(capture_mode));
+    } else {
+        env->CallStaticVoidMethod(host, method, jboolean(audio), jint(max_dimension));
+    }
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         blog(LOG_WARNING, "Could not request Android screen capture from source properties");
@@ -516,6 +530,8 @@ void source_defaults(void *type_data, obs_data_t *settings)
     obs_data_set_default_bool(settings, "cam_ae_lock", false);
     obs_data_set_default_bool(settings, "cam_torch", false);
     obs_data_set_default_int(settings, "screen_max_res", 1920);
+    obs_data_set_default_int(settings, "screen_capture_mode", 0);
+    obs_data_set_default_bool(settings, "show_touch_cursor", false);
     obs_data_set_default_bool(settings, "capture_audio", true);
     if (kind == 2) obs_data_set_default_bool(settings, "keep_projection", true);
     obs_data_set_default_bool(settings, "auto_fit", kind == 0 || kind == 2);
@@ -574,6 +590,11 @@ obs_properties_t *source_properties2(void *data, void *type_data)
                                                      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
         obs_property_list_add_int(sr, "1080p (Full HD nitido · GPU zero-copy)", 1920);
         obs_property_list_add_int(sr, "720p (HD · Menor consumo)", 1280);
+        obs_property_t *sm = obs_properties_add_list(props, "screen_capture_mode", "Modo de captura (Android 14+)",
+                                                     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(sm, "Elegir pantalla o app única (Android 14+)", 0);
+        obs_property_list_add_int(sm, "Pantalla completa directa", 1);
+        obs_properties_add_bool(props, "show_touch_cursor", "Mostrar cursor táctil en captura de pantalla");
     }
     if (kind == 0 || kind == 2 || kind == 4) {
         obs_properties_add_bool(props, "auto_fit", "Ajustar al lienzo horizontal (solo si no la moviste)");
@@ -798,6 +819,7 @@ void source_update(void *data, obs_data_t *settings)
             if (max_res != 1280 && max_res != 1920) max_res = 1920;
             inst->device_id = std::to_string(max_res);
             inst->exposure = inst->capture_audio ? 1 : 0;
+            inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
         } else if (inst->kind == 4) {
             inst->device_id = resolve_uvc_device_id(settings);
         } else {
@@ -852,6 +874,7 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         if (max_res != 1280 && max_res != 1920) max_res = 1920;
         inst->device_id = std::to_string(max_res);
         inst->exposure = inst->capture_audio ? 1 : 0;
+        inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
     } else if (kind == 4) {
         inst->device_id = resolve_uvc_device_id(settings);
     } else {
@@ -1043,6 +1066,55 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
     }
     while (gs_effect_loop(eff, "Draw")) {
         gs_draw_sprite(gpu.obs_tex, 0, gpu.tex_w, gpu.tex_h);
+    }
+    if (inst->kind == 2 && inst->show_touch_cursor.load(std::memory_order_relaxed)) {
+        const uint64_t last_ns = g_touch_cursor_ns.load(std::memory_order_relaxed);
+        const uint64_t now_t = os_gettime_ns();
+        const bool pressed = g_touch_cursor_pressed.load(std::memory_order_relaxed);
+        if (last_ns > 0 && now_t >= last_ns && (pressed || (now_t - last_ns) < 1800000000ULL)) {
+            const float fade = pressed ? 1.0f : std::max(0.0f, 1.0f - float(now_t - last_ns) / 1800000000.0f);
+            const float cx = std::clamp(g_touch_cursor_x.load(std::memory_order_relaxed), 0.0f, 1.0f) * float(gpu.tex_w);
+            const float cy = std::clamp(g_touch_cursor_y.load(std::memory_order_relaxed), 0.0f, 1.0f) * float(gpu.tex_h);
+            const float base_r = std::max(14.0f, float(std::min(gpu.tex_w, gpu.tex_h)) * 0.022f);
+            const float outer_r = pressed ? base_r * 1.25f : base_r * (1.0f + (1.0f - fade) * 0.55f);
+            const float inner_r = base_r * 0.42f;
+            gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
+            if (solid) {
+                gs_blend_state_push();
+                gs_enable_blending(true);
+                gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
+                gs_eparam_t *cparam = gs_effect_get_param_by_name(solid, "color");
+                struct vec4 outer_col{};
+                vec4_set(&outer_col, 0.15f, 0.78f, 1.0f, 0.35f * fade);
+                gs_effect_set_vec4(cparam, &outer_col);
+                while (gs_effect_loop(solid, "Solid")) {
+                    gs_render_start(false);
+                    for (int k = 0; k < 24; ++k) {
+                        const float a0 = float(k) * (6.2831853f / 24.0f);
+                        const float a1 = float(k + 1) * (6.2831853f / 24.0f);
+                        gs_vertex2f(cx, cy);
+                        gs_vertex2f(cx + std::cos(a0) * outer_r, cy + std::sin(a0) * outer_r);
+                        gs_vertex2f(cx + std::cos(a1) * outer_r, cy + std::sin(a1) * outer_r);
+                    }
+                    gs_render_stop(GS_TRIS);
+                }
+                struct vec4 core_col{};
+                vec4_set(&core_col, pressed ? 1.0f : 0.22f, pressed ? 0.75f : 0.88f, pressed ? 0.15f : 1.0f, 0.92f * fade);
+                gs_effect_set_vec4(cparam, &core_col);
+                while (gs_effect_loop(solid, "Solid")) {
+                    gs_render_start(false);
+                    for (int k = 0; k < 20; ++k) {
+                        const float a0 = float(k) * (6.2831853f / 20.0f);
+                        const float a1 = float(k + 1) * (6.2831853f / 20.0f);
+                        gs_vertex2f(cx, cy);
+                        gs_vertex2f(cx + std::cos(a0) * inner_r, cy + std::sin(a0) * inner_r);
+                        gs_vertex2f(cx + std::cos(a1) * inner_r, cy + std::sin(a1) * inner_r);
+                    }
+                    gs_render_stop(GS_TRIS);
+                }
+                gs_blend_state_pop();
+            }
+        }
     }
     gs_matrix_pop();
     gs_enable_framebuffer_srgb(previous_srgb);
@@ -1626,6 +1698,20 @@ Java_org_obsandroid_port_NativeBridge_registerCaptureHost(JNIEnv *env, jclass, j
         env->ExceptionClear();
         g_host_screen_permission = nullptr;
     }
+    g_host_screen_permission_mode = env->GetStaticMethodID(g_host_class, "requestScreenCaptureFromSourceMode", "(ZII)V");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_host_screen_permission_mode = nullptr;
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_setScreenTouchCursor(JNIEnv *, jclass, jfloat normX, jfloat normY, jboolean pressed)
+{
+    g_touch_cursor_x.store(normX, std::memory_order_relaxed);
+    g_touch_cursor_y.store(normY, std::memory_order_relaxed);
+    g_touch_cursor_pressed.store(pressed == JNI_TRUE, std::memory_order_relaxed);
+    g_touch_cursor_ns.store(os_gettime_ns(), std::memory_order_relaxed);
 }
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_obsandroid_port_NativeBridge_enableCapture(JNIEnv *, jclass, jint kind, jboolean enabled)

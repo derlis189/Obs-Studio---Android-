@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="obs_record"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_record_short"
+        android:shortcutLongLabel="@string/shortcut_record_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="org.obsandroid.port"
+            android:targetClass="org.obsandroid.port.LauncherActivity">
+            <extra android:name="obs_quick_action" android:value="start_record" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="obs_stream"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_stream_short"
+        android:shortcutLongLabel="@string/shortcut_stream_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="org.obsandroid.port"
+            android:targetClass="org.obsandroid.port.LauncherActivity">
+            <extra android:name="obs_quick_action" android:value="start_stream" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="obs_vertical"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_vertical_short"
+        android:shortcutLongLabel="@string/shortcut_vertical_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="org.obsandroid.port"
+            android:targetClass="org.obsandroid.port.LauncherActivity">
+            <extra android:name="obs_quick_action" android:value="open_vertical" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="obs_qt"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_qt_short"
+        android:shortcutLongLabel="@string/shortcut_qt_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="org.obsandroid.port"
+            android:targetClass="org.obsandroid.port.LauncherActivity">
+            <extra android:name="obs_quick_action" android:value="open_qt" />
+        </intent>
+    </shortcut>
+</shortcuts>

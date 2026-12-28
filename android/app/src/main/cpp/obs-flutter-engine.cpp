@@ -33,6 +33,7 @@
 #include "android-browser.h"
 #include "android-ndi.h"
 #include "android-multistream.h"
+#include "android-ffmpeg-output.h"
 #include "android-iso-replay.h"
 #include "android-vtuber.h"
 #include "android-graphics.h"
@@ -393,7 +394,11 @@ struct DirectSettings {
     int vBitrate = 6000;
     int aBitrate = 160;
     std::string encoder = "android_mediacodec_h264";
-    std::string recFormat = "mp4";
+    bool hdr10 = false;
+    std::string hdrTransfer = "pq"; // "pq" or "hlg"
+    bool multitrackVideo = false;
+    int multitrackSubBitrate = 1800;
+    std::string recFormat = "hybrid_mp4";
     std::string recPath = "/storage/emulated/0/Movies/OBS Studio";
     uint32_t recTracks = 1;
 
@@ -665,12 +670,23 @@ void load_profile_and_service_config()
 
         const char *rfmt = config_get_string(basicCfg, primary, "RecFormat2");
         if (rfmt && *rfmt) {
-            if (strstr(rfmt, "flv")) g_cfg.recFormat = "flv";
+            if (strcmp(rfmt, "hybrid_mp4") == 0) g_cfg.recFormat = "hybrid_mp4";
+            else if (strcmp(rfmt, "hybrid_mov") == 0) g_cfg.recFormat = "hybrid_mov";
+            else if (strstr(rfmt, "flv")) g_cfg.recFormat = "flv";
             else if (strstr(rfmt, "mov")) g_cfg.recFormat = "mov";
             else if (strcmp(rfmt, "mkv") == 0) g_cfg.recFormat = "mkv";
             else if (strcmp(rfmt, "mpegts") == 0 || strcmp(rfmt, "ts") == 0) g_cfg.recFormat = "ts";
+            else if (strcmp(rfmt, "hls") == 0) g_cfg.recFormat = "hls";
             else g_cfg.recFormat = "mp4";
         }
+        if (config_has_user_value(basicCfg, "Output", "AndroidHdr10"))
+            g_cfg.hdr10 = config_get_bool(basicCfg, "Output", "AndroidHdr10");
+        if (const char *tr = config_get_string(basicCfg, "Output", "AndroidHdrTransfer"); tr && *tr)
+            g_cfg.hdrTransfer = tr;
+        if (config_has_user_value(basicCfg, "Output", "AndroidMultitrackVideo"))
+            g_cfg.multitrackVideo = config_get_bool(basicCfg, "Output", "AndroidMultitrackVideo");
+        if (config_has_user_value(basicCfg, "Output", "AndroidMultitrackSubBitrate"))
+            g_cfg.multitrackSubBitrate = int(std::clamp<int64_t>(config_get_int(basicCfg, "Output", "AndroidMultitrackSubBitrate"), 500, 8000));
         if (config_has_user_value(basicCfg, primary, "RecTracks")) {
             const uint64_t tracks = config_get_uint(basicCfg, primary, "RecTracks");
             if (tracks > 0 && tracks <= 0x3F) g_cfg.recTracks = uint32_t(tracks);
@@ -817,7 +833,26 @@ void save_basic_config(const DirectSettings &prev)
         dirty = true;
     }
     if (g_cfg.recFormat != prev.recFormat) {
-        config_set_string(basicCfg, sec, "RecFormat2", g_cfg.recFormat == "mp4" ? "hybrid_mp4" : g_cfg.recFormat == "mov" ? "hybrid_mov" : g_cfg.recFormat == "ts" ? "mpegts" : g_cfg.recFormat.c_str());
+        const char *mapped = (g_cfg.recFormat == "mp4" || g_cfg.recFormat == "hybrid_mp4") ? "hybrid_mp4"
+                           : (g_cfg.recFormat == "mov" || g_cfg.recFormat == "hybrid_mov") ? "hybrid_mov"
+                           : g_cfg.recFormat == "ts" ? "mpegts" : g_cfg.recFormat.c_str();
+        config_set_string(basicCfg, sec, "RecFormat2", mapped);
+        dirty = true;
+    }
+    if (g_cfg.hdr10 != prev.hdr10) {
+        config_set_bool(basicCfg, "Output", "AndroidHdr10", g_cfg.hdr10);
+        dirty = true;
+    }
+    if (g_cfg.hdrTransfer != prev.hdrTransfer) {
+        config_set_string(basicCfg, "Output", "AndroidHdrTransfer", g_cfg.hdrTransfer.c_str());
+        dirty = true;
+    }
+    if (g_cfg.multitrackVideo != prev.multitrackVideo) {
+        config_set_bool(basicCfg, "Output", "AndroidMultitrackVideo", g_cfg.multitrackVideo);
+        dirty = true;
+    }
+    if (g_cfg.multitrackSubBitrate != prev.multitrackSubBitrate) {
+        config_set_int(basicCfg, "Output", "AndroidMultitrackSubBitrate", g_cfg.multitrackSubBitrate);
         dirty = true;
     }
     if (g_cfg.recTracks != prev.recTracks) {
@@ -1692,12 +1727,32 @@ void restore_all_bug_slots_locked()
     }
 }
 
+obs_output_t *g_mt_out = nullptr;
+obs_encoder_t *g_mt_venc = nullptr;
+bool g_hls_lan_active = false;
+
+static void fe_stop_multitrack_locked()
+{
+    if (g_mt_out) {
+        obs_output_stop(g_mt_out);
+        obs_output_force_stop(g_mt_out);
+        obs_output_release(g_mt_out);
+        g_mt_out = nullptr;
+    }
+    if (g_mt_venc) {
+        obs_encoder_release(g_mt_venc);
+        g_mt_venc = nullptr;
+    }
+}
+
 void fe_stop_stream_locked()
 {
     g_stream_start_ms = 0;
     g_last_stream_bytes = 0;
     g_last_stream_bytes_ms = 0;
     g_stream_bitrate_kbps = 0.0;
+    g_hls_lan_active = false;
+    fe_stop_multitrack_locked();
     if (g_stream_out) {
         obs_output_stop(g_stream_out);
         obs_output_force_stop(g_stream_out);
@@ -1793,12 +1848,17 @@ bool validate_stream_endpoint(const std::string &server, const std::string &key,
     }
     const bool isSrt = (server.rfind("srt://", 0) == 0);
     const bool isRist = (server.rfind("rist://", 0) == 0);
-    const bool isWhip = (server.rfind("whip://", 0) == 0 ||
+    const bool isHls = (server.rfind("hls://", 0) == 0 ||
+                        platform == "hls_lan" ||
+                        server.find("http_upload_hls") != std::string::npos ||
+                        (server.size() > 5 && server.rfind(".m3u8") == server.size() - 5));
+    const bool isWhip = !isHls && (server.rfind("whip://", 0) == 0 ||
                          server.rfind("https://", 0) == 0 ||
                          server.rfind("http://", 0) == 0);
     const bool isRtmp = (server.rfind("rtmp://", 0) == 0 || server.rfind("rtmps://", 0) == 0);
+    if (isHls) return true;
     if (!isSrt && !isRist && !isWhip && !isRtmp) {
-        errOut = "La URL del servidor no es válida. Debe iniciar con rtmp://, rtmps://, srt://, rist:// o https:// (WHIP).";
+        errOut = "La URL del servidor no es válida. Debe iniciar con rtmp://, rtmps://, srt://, rist://, hls:// o https:// (WHIP/HLS).";
         return false;
     }
     const size_t schemePos = server.find("://");
@@ -1875,7 +1935,11 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
 
     const bool isSrt = (g_cfg.server.rfind("srt://", 0) == 0);
     const bool isRist = (g_cfg.server.rfind("rist://", 0) == 0);
-    const bool isWhip = (g_cfg.server.rfind("whip://", 0) == 0 ||
+    const bool isHlsLan = (g_cfg.server.rfind("hls://", 0) == 0 || g_cfg.platform == "hls_lan");
+    const bool isHlsRemote = !isHlsLan && (g_cfg.server.find("http_upload_hls") != std::string::npos ||
+                                           (g_cfg.server.size() > 5 && g_cfg.server.rfind(".m3u8") == g_cfg.server.size() - 5));
+    const bool isHls = isHlsLan || isHlsRemote;
+    const bool isWhip = !isHls && (g_cfg.server.rfind("whip://", 0) == 0 ||
                          g_cfg.server.rfind("https://", 0) == 0 ||
                          g_cfg.server.rfind("http://", 0) == 0 ||
                          g_cfg.platform == "whip");
@@ -1883,6 +1947,9 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     obs_data_t *vSet = obs_data_create();
     obs_data_set_int(vSet, "bitrate", std::clamp(g_cfg.vBitrate, 500, 25000));
     obs_data_set_int(vSet, "keyint_sec", 2);
+    if (g_cfg.hdr10 && (g_cfg.encoder == "android_mediacodec_hevc" || g_cfg.encoder == "android_mediacodec_av1")) {
+        obs_data_set_bool(vSet, "hdr_10bit", true);
+    }
     if (isWhip) {
         obs_data_set_int(vSet, "bf", 0);
         obs_data_set_bool(vSet, "repeat_headers", true);
@@ -1966,13 +2033,30 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
         obs_data_set_int(outSet, "bitrate_kbps", std::clamp(g_cfg.vBitrate, 500, 25000));
         g_stream_out = obs_output_create("android_rist_output", "Direct RIST Output", outSet, nullptr);
         obs_data_release(outSet);
+    } else if (isHls) {
+        std::string hlsPath;
+        if (isHlsLan) {
+            std::string hlsDir = g_files_dir + "/hls";
+            ensure_dir_recursive(hlsDir);
+            hlsPath = hlsDir + "/live.m3u8";
+            g_hls_lan_active = true;
+        } else {
+            hlsPath = g_cfg.server;
+            if (!g_cfg.key.empty() && hlsPath.find("cid=") == std::string::npos && hlsPath.find('?') == std::string::npos) {
+                hlsPath += "?cid=" + g_cfg.key;
+            }
+        }
+        obs_data_t *outSet = obs_data_create();
+        obs_data_set_string(outSet, "path", hlsPath.c_str());
+        g_stream_out = obs_output_create("ffmpeg_muxer", "Direct HLS Output", outSet, nullptr);
+        obs_data_release(outSet);
     } else if (isWhip) {
         g_stream_out = obs_output_create("whip_output", "Direct WHIP Output", nullptr, nullptr);
     } else {
         g_stream_out = obs_output_create("rtmp_output", "Direct RTMP Output", nullptr, nullptr);
     }
 
-    const bool usesService = !isSrt;
+    const bool usesService = !isSrt && !isHls;
     if (!g_stream_out || (usesService && !g_stream_svc)) {
         set_stream_error("No se pudo crear la salida de transmisión.");
         fe_stop_stream_locked();
@@ -2006,6 +2090,54 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
     g_last_br_ctrl_ms = g_stream_start_ms;
     g_last_applied_net_kbps = baseBr;
 #endif
+    // Multitrack Video (Enhanced ABR ladder): launch secondary lower-bitrate 720p/540p HW track + HLS master playlist
+    if (g_cfg.multitrackVideo) {
+        std::string hlsDir = g_files_dir + "/hls";
+        ensure_dir_recursive(hlsDir);
+        const uint32_t subW = g_cfg.outW >= 1920 ? 1280u : std::max(640u, (g_cfg.outW * 2u / 3u) & ~1u);
+        const uint32_t subH = g_cfg.outH >= 1080 ? 720u : std::max(360u, (g_cfg.outH * 2u / 3u) & ~1u);
+        const int subBr = std::clamp(g_cfg.multitrackSubBitrate, 500, std::max(800, g_cfg.vBitrate / 2));
+        obs_data_t *mtVSet = obs_data_create();
+        obs_data_set_int(mtVSet, "bitrate", subBr);
+        obs_data_set_int(mtVSet, "keyint_sec", 2);
+        g_mt_venc = obs_video_encoder_create("android_mediacodec_h264", "Multitrack Sub Video", mtVSet, nullptr);
+        obs_data_release(mtVSet);
+        if (g_mt_venc) {
+            obs_encoder_set_scaled_size(g_mt_venc, subW, subH);
+            obs_encoder_set_video(g_mt_venc, obs_get_video());
+            obs_data_t *mtOutSet = obs_data_create();
+            std::string subM3u8 = hlsDir + "/track_sub.m3u8";
+            obs_data_set_string(mtOutSet, "path", subM3u8.c_str());
+            g_mt_out = obs_output_create("ffmpeg_muxer", "Multitrack Sub HLS Output", mtOutSet, nullptr);
+            obs_data_release(mtOutSet);
+            if (g_mt_out) {
+                obs_output_set_video_encoder(g_mt_out, g_mt_venc);
+                obs_output_set_audio_encoder(g_mt_out, g_stream_aenc, 0);
+                if (obs_output_start(g_mt_out)) {
+                    // Generate RFC 8216 Adaptive Bitrate HLS master playlist (High + Sub track)
+                    std::string masterPath = hlsDir + "/master.m3u8";
+                    FILE *mf = fopen(masterPath.c_str(), "wb");
+                    if (mf) {
+                        fprintf(mf, "#EXTM3U\n#EXT-X-VERSION:3\n");
+                        if (isHlsLan) {
+                            fprintf(mf, "#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%ux%u,FRAME-RATE=%u.000\nlive.m3u8\n",
+                                    (g_cfg.vBitrate + g_cfg.aBitrate) * 1000, g_cfg.outW, g_cfg.outH, g_cfg.fps);
+                        }
+                        fprintf(mf, "#EXT-X-STREAM-INF:BANDWIDTH=%d,RESOLUTION=%ux%u,FRAME-RATE=%u.000\ntrack_sub.m3u8\n",
+                                (subBr + g_cfg.aBitrate) * 1000, subW, subH, g_cfg.fps);
+                        fclose(mf);
+                    }
+                    g_hls_lan_active = true;
+                    blog(LOG_INFO, "[obs-direct] Multitrack Video active: primary %ux%u@%dkbps + sub %ux%u@%dkbps",
+                         g_cfg.outW, g_cfg.outH, g_cfg.vBitrate, subW, subH, subBr);
+                } else {
+                    fe_stop_multitrack_locked();
+                }
+            } else {
+                fe_stop_multitrack_locked();
+            }
+        }
+    }
     android_sync_broadcast_keepalive();
     return true;
 }
@@ -2053,14 +2185,23 @@ bool fe_start_record_locked()
     char stamp[64];
     strftime(stamp, sizeof(stamp), "%Y-%m-%d_%H-%M-%S", &tmv);
     const bool isFlv = (g_cfg.recFormat == "flv");
-    const bool isMov = (g_cfg.recFormat == "mov");
-    const bool isFfmpeg = g_cfg.recFormat == "mkv" || g_cfg.recFormat == "ts" || g_cfg.recFormat == "hls";
-    std::string ext = isFfmpeg ? (g_cfg.recFormat == "hls" ? "m3u8" : g_cfg.recFormat) : isFlv ? "flv" : (isMov ? "mov" : "mp4");
+    const bool isHybridMp4 = (g_cfg.recFormat == "hybrid_mp4");
+    const bool isHybridMov = (g_cfg.recFormat == "hybrid_mov");
+    const bool isMov = (g_cfg.recFormat == "mov" || isHybridMov);
+    const bool isFfmpeg = isHybridMp4 || isHybridMov || g_cfg.recFormat == "mkv" || g_cfg.recFormat == "ts" || g_cfg.recFormat == "hls";
+    std::string ext = isHybridMp4 ? "mp4"
+                    : isHybridMov ? "mov"
+                    : (g_cfg.recFormat == "hls" ? "m3u8"
+                       : (g_cfg.recFormat == "mkv" || g_cfg.recFormat == "ts") ? g_cfg.recFormat
+                       : isFlv ? "flv" : (isMov ? "mov" : "mp4"));
     std::string outPath = dir + "/OBS_" + stamp + "_" + std::to_string(monotonic_ms()) + "." + ext;
 
     obs_data_t *vSet = obs_data_create();
     obs_data_set_int(vSet, "bitrate", std::clamp(g_cfg.vBitrate, 1000, 25000));
     obs_data_set_int(vSet, "keyint_sec", 2);
+    if (g_cfg.hdr10 && (g_cfg.encoder == "android_mediacodec_hevc" || g_cfg.encoder == "android_mediacodec_av1")) {
+        obs_data_set_bool(vSet, "hdr_10bit", true);
+    }
     const char *encId = "android_mediacodec_h264";
     if (g_cfg.encoder == "android_mediacodec_hevc") encId = "android_mediacodec_hevc";
     else if (g_cfg.encoder == "android_mediacodec_av1") encId = "android_mediacodec_av1";
@@ -2145,6 +2286,10 @@ std::string build_direct_settings_json_locked()
     obs_data_set_int(j, "vBitrate", g_cfg.vBitrate);
     obs_data_set_int(j, "aBitrate", g_cfg.aBitrate);
     obs_data_set_string(j, "encoder", g_cfg.encoder.c_str());
+    obs_data_set_bool(j, "hdr10", g_cfg.hdr10);
+    obs_data_set_string(j, "hdrTransfer", g_cfg.hdrTransfer.c_str());
+    obs_data_set_bool(j, "multitrackVideo", g_cfg.multitrackVideo);
+    obs_data_set_int(j, "multitrackSubBitrate", g_cfg.multitrackSubBitrate);
     obs_data_set_string(j, "recFormat", g_cfg.recFormat.c_str());
     obs_data_set_string(j, "recPath", g_cfg.recPath.c_str());
     obs_data_set_int(j, "recTracks", g_cfg.recTracks & 0x3F);
@@ -2289,6 +2434,8 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
     obs_data_set_bool(j, "recording", isRecording);
     obs_data_set_bool(j, "replayActive", fe_is_replay_active());
     obs_data_set_int(j, "extraActiveCount", obs_android_multistream_active_count());
+    obs_data_set_bool(j, "hlsLanActive", g_hls_lan_active);
+    obs_data_set_bool(j, "multitrackActive", g_mt_out && obs_output_active(g_mt_out));
     obs_data_set_bool(j, "studioMode", g_fe_studio_mode);
     obs_data_set_double(j, "fps", obs_get_active_fps());
     obs_data_set_double(j, "cpu", 0.0);
@@ -3142,9 +3289,18 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, j
     if (obs_data_has_user_value(req, "vBitrate")) g_cfg.vBitrate = int(std::clamp<int64_t>(obs_data_get_int(req, "vBitrate"), 500, 25000));
     if (obs_data_has_user_value(req, "aBitrate")) g_cfg.aBitrate = int(std::clamp<int64_t>(obs_data_get_int(req, "aBitrate"), 64, 320));
     if (obs_data_has_user_value(req, "encoder")) g_cfg.encoder = obs_data_get_string(req, "encoder");
+    if (obs_data_has_user_value(req, "hdr10")) g_cfg.hdr10 = obs_data_get_bool(req, "hdr10");
+    if (obs_data_has_user_value(req, "hdrTransfer")) {
+        const std::string tr = obs_data_get_string(req, "hdrTransfer");
+        if (tr == "pq" || tr == "hlg") g_cfg.hdrTransfer = tr;
+    }
+    if (obs_data_has_user_value(req, "multitrackVideo")) g_cfg.multitrackVideo = obs_data_get_bool(req, "multitrackVideo");
+    if (obs_data_has_user_value(req, "multitrackSubBitrate")) {
+        g_cfg.multitrackSubBitrate = int(std::clamp<int64_t>(obs_data_get_int(req, "multitrackSubBitrate"), 500, 8000));
+    }
     if (obs_data_has_user_value(req, "recFormat")) {
         const std::string format = obs_data_get_string(req, "recFormat");
-        if (format == "mp4" || format == "mov" || format == "flv" || format == "mkv" || format == "ts") g_cfg.recFormat = format;
+        if (format == "hybrid_mp4" || format == "hybrid_mov" || format == "mp4" || format == "mov" || format == "flv" || format == "mkv" || format == "ts" || format == "hls") g_cfg.recFormat = format;
     }
     if (obs_data_has_user_value(req, "recPath")) g_cfg.recPath = obs_data_get_string(req, "recPath");
     if (obs_data_has_user_value(req, "recTracks")) {
@@ -3866,4 +4022,22 @@ obs_output_t *obs_flutter_frontend_output(int kind) {
 obs_source_t *obs_flutter_frontend_transition() {
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
     return obs_source_get_ref(g_transition);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_remuxRecordingFd(JNIEnv *env, jclass, jint inFd, jint outFd, jstring extHint)
+{
+    const std::string hint = j2s(env, extHint);
+    std::string err;
+    int64_t packets = 0;
+    int64_t durationMs = 0;
+    const bool ok = android_ffmpeg_remux_fd(inFd, outFd, hint.empty() ? nullptr : hint.c_str(),
+                                            err, &packets, &durationMs);
+    nlohmann::json res = {
+        {"ok", ok},
+        {"packets", packets},
+        {"durationMs", durationMs},
+        {"error", ok ? "" : err}
+    };
+    return env->NewStringUTF(res.dump().c_str());
 }

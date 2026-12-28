@@ -130,7 +130,11 @@ public final class ObsHost {
     }
 
     public static void requestScreenCaptureFromSource(boolean audio, int maxDimension) {
-        ScreenCaptureController.requestFromSource(getActiveActivity(), audio, maxDimension);
+        ScreenCaptureController.requestFromSource(getActiveActivity(), audio, maxDimension, 0);
+    }
+
+    public static void requestScreenCaptureFromSourceMode(boolean audio, int maxDimension, int mode) {
+        ScreenCaptureController.requestFromSource(getActiveActivity(), audio, maxDimension, mode);
     }
 
     public static void openPictureInPicture(int mode) {

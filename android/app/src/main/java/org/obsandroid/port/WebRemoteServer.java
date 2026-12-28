@@ -217,6 +217,10 @@ public final class WebRemoteServer {
         return "http://" + getLanIpAddress() + ":" + sPort + "/#token=" + sToken;
     }
 
+    public static String getHlsBaseUrl() {
+        return "http://" + getLanIpAddress() + ":" + sPort + "/hls/";
+    }
+
     public static void showQrDialog(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         activity.runOnUiThread(() -> {
@@ -439,6 +443,35 @@ public final class WebRemoteServer {
             }
 
             boolean isLoopback = s.getInetAddress() != null && s.getInetAddress().isLoopbackAddress();
+
+            // Local LAN HLS live playlist & segment serving (/hls/live.m3u8, /hls/master.m3u8, /hls/*.ts)
+            if ("GET".equals(method) && path.startsWith("/hls/")) {
+                String segName = path.substring(5);
+                if (segName.matches("[A-Za-z0-9._-]+") && !segName.contains("..")) {
+                    Context ctx = sAppCtx;
+                    if (ctx != null) {
+                        java.io.File hlsFile = new java.io.File(new java.io.File(ctx.getFilesDir(), "hls"), segName);
+                        if (hlsFile.isFile() && hlsFile.length() > 0 && hlsFile.length() <= 32 * 1024 * 1024) {
+                            byte[] data = java.nio.file.Files.readAllBytes(hlsFile.toPath());
+                            String mime = segName.endsWith(".m3u8") ? "application/vnd.apple.mpegurl"
+                                : segName.endsWith(".ts") ? "video/mp2t"
+                                : segName.endsWith(".m4s") ? "video/iso.segment" : "application/octet-stream";
+                            String hdrs = "HTTP/1.1 200 OK\r\n"
+                                + "Content-Type: " + mime + "\r\n"
+                                + "Content-Length: " + data.length + "\r\n"
+                                + "Cache-Control: no-cache, no-store\r\n"
+                                + "Access-Control-Allow-Origin: *\r\n"
+                                + "Connection: close\r\n\r\n";
+                            out.write(hdrs.getBytes(StandardCharsets.UTF_8));
+                            out.write(data);
+                            out.flush();
+                            return;
+                        }
+                    }
+                }
+                sendResponse(out, 404, "text/plain", "HLS segment not found".getBytes(StandardCharsets.UTF_8));
+                return;
+            }
 
             // Local loopback-only raw RGBA frame receiver from VTuber WebGL2 engine (VRM / Live2D)
             if (isLoopback && tokenMatches(LOCAL_TOKEN, authToken) && "POST".equals(method) && path.startsWith("/vtuber-frame/")) {

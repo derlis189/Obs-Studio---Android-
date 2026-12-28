@@ -24,6 +24,7 @@ public final class CaptureService extends Service {
         CAMERA_RECONFIGURE = "org.obsandroid.port.CAMERA_RECONFIGURE",
         MIC_CONFIG = "org.obsandroid.port.MIC_CONFIG", UVC_CONFIG = "org.obsandroid.port.UVC_CONFIG",
         STOP_SCREEN = "org.obsandroid.port.STOP_SCREEN", SCREEN_AUDIO = "org.obsandroid.port.SCREEN_AUDIO", STREAM_KEEPALIVE = "org.obsandroid.port.STREAM_KEEPALIVE",
+        QUICK_ACTION = "org.obsandroid.port.QUICK_ACTION",
         SESSION_KEEPALIVE = "org.obsandroid.port.SESSION_KEEPALIVE";
     static volatile boolean cameraActive, cameraDesired, microphoneActive, screenActive, screenProducing, uvcActive, qtBroadcastActive, sessionBgActive;
     private static volatile boolean nativeShutdownRequested;
@@ -539,6 +540,18 @@ public final class CaptureService extends Service {
         if (cameraActive || microphoneActive || screenActive || uvcActive) {
             nb.addAction(android.R.drawable.ic_media_pause, "Detener captura", stop);
         }
+        if (qtBroadcastActive) {
+            PendingIntent saveReplay = PendingIntent.getService(this, 3,
+                new Intent(this, CaptureService.class).setAction(QUICK_ACTION)
+                    .putExtra(ObsQuickTiles.EXTRA_QUICK_ACTION, ObsQuickTiles.ACTION_SAVE_REPLAY),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            nb.addAction(android.R.drawable.ic_menu_save, "Guardar Replay", saveReplay);
+            PendingIntent toggleRec = PendingIntent.getService(this, 4,
+                new Intent(this, CaptureService.class).setAction(QUICK_ACTION)
+                    .putExtra(ObsQuickTiles.EXTRA_QUICK_ACTION, ObsQuickTiles.ACTION_TOGGLE_RECORD),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            nb.addAction(android.R.drawable.ic_media_ff, "Grabar / Parar", toggleRec);
+        }
         if (screenActive) {
             PendingIntent end = PendingIntent.getService(this, 2,
                 new Intent(this, CaptureService.class).setAction(STOP_SCREEN),
@@ -701,6 +714,24 @@ public final class CaptureService extends Service {
                 if (qtBroadcastActive) { backgroundPreview(false); StudioIdle.outputStarting(); setStudioIdle(false); wakeInputs(); }
                 else if (!visibleStudio) studioVisible(false);
                 foreground();
+                ObsQuickTiles.syncFromNativeAsync(this);
+                return START_NOT_STICKY;
+            }
+            if (QUICK_ACTION.equals(action)) {
+                final String qa = intent.getStringExtra(ObsQuickTiles.EXTRA_QUICK_ACTION);
+                if (!foregroundStarted && isCapturing()) foreground();
+                if (qa != null && !qa.isEmpty()) {
+                    EngineRuntime.EXECUTOR.execute(() -> {
+                        try {
+                            if (FlutterStudioActivity.isEngineAlive()) {
+                                NativeBridge.flutterExecuteAction("{\"action\":\"" + qa + "\"}");
+                                ObsQuickTiles.syncFromNativeAsync(this);
+                            }
+                        } catch (Throwable t) {
+                            Log.w("ObsCaptureService", "Quick action failed (" + qa + "): " + t.getMessage());
+                        }
+                    });
+                }
                 return START_NOT_STICKY;
             }
             if (SESSION_KEEPALIVE.equals(action)) {

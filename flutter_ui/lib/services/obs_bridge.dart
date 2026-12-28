@@ -171,6 +171,10 @@ class ObsDirectSettings {
   int vBitrate;
   int aBitrate;
   String encoder;
+  bool hdr10;
+  String hdrTransfer;
+  bool multitrackVideo;
+  int multitrackSubBitrate;
   String recFormat;
   String recPath;
   int recTracks;
@@ -195,7 +199,11 @@ class ObsDirectSettings {
     this.vBitrate = 6000,
     this.aBitrate = 160,
     this.encoder = 'android_mediacodec_h264',
-    this.recFormat = 'mp4',
+    this.hdr10 = false,
+    this.hdrTransfer = 'pq',
+    this.multitrackVideo = false,
+    this.multitrackSubBitrate = 1800,
+    this.recFormat = 'hybrid_mp4',
     this.recPath = '/storage/emulated/0/Movies/OBS Studio',
     this.recTracks = 1,
     this.baseW = 1280,
@@ -268,7 +276,11 @@ class ObsDirectSettings {
       vBitrate: (j['vBitrate'] as num?)?.toInt() ?? 6000,
       aBitrate: (j['aBitrate'] as num?)?.toInt() ?? 160,
       encoder: (j['encoder'] as String?) ?? 'android_mediacodec_h264',
-      recFormat: (j['recFormat'] as String?) ?? 'mp4',
+      hdr10: (j['hdr10'] as bool?) ?? false,
+      hdrTransfer: (j['hdrTransfer'] as String?) ?? 'pq',
+      multitrackVideo: (j['multitrackVideo'] as bool?) ?? false,
+      multitrackSubBitrate: (j['multitrackSubBitrate'] as num?)?.toInt() ?? 1800,
+      recFormat: (j['recFormat'] as String?) ?? 'hybrid_mp4',
       recPath:
           (j['recPath'] as String?) ?? '/storage/emulated/0/Movies/OBS Studio',
       recTracks: (j['recTracks'] as num?)?.toInt() ?? 1,
@@ -301,6 +313,10 @@ class ObsDirectSettings {
     'vBitrate': vBitrate,
     'aBitrate': aBitrate,
     'encoder': encoder,
+    'hdr10': hdr10,
+    'hdrTransfer': hdrTransfer,
+    'multitrackVideo': multitrackVideo,
+    'multitrackSubBitrate': multitrackSubBitrate,
     'recFormat': recFormat,
     'recPath': recPath,
     'recTracks': recTracks,
@@ -2042,5 +2058,44 @@ class ObsBridge {
       return {'ok': false, 'message': e.toString()};
     }
     return const {'ok': false, 'message': 'Sin respuesta de SRT'};
+  }
+
+  Future<Map<String, dynamic>> remuxRecording() async {
+    try {
+      final res = await _channel.invokeMethod<dynamic>('remuxRecording');
+      if (res is Map) return Map<String, dynamic>.from(res);
+    } on PlatformException catch (e) {
+      return {'ok': false, 'message': e.message ?? e.code};
+    } catch (e) {
+      return {'ok': false, 'message': e.toString()};
+    }
+    return const {'ok': false, 'message': 'No se pudo iniciar el Remux.'};
+  }
+
+  Future<Map<String, dynamic>> getEncoderCapabilities() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getEncoderCapabilities');
+      if (raw != null && raw.isNotEmpty) {
+        final d = jsonDecode(raw);
+        if (d is Map<String, dynamic>) return d;
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  Future<String> getHlsBaseUrl() async {
+    try {
+      final url = await _channel.invokeMethod<String>('getHlsBaseUrl');
+      if (url != null) return url;
+    } catch (_) {}
+    return '';
+  }
+
+  Future<String> consumeQuickAction() async {
+    try {
+      final qa = await _channel.invokeMethod<String>('consumeQuickAction');
+      if (qa != null) return qa;
+    } catch (_) {}
+    return '';
   }
 }

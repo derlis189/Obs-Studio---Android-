@@ -24,6 +24,7 @@ public final class ScreenCaptureController {
     private static boolean videoWithAudio;
     private static boolean sourceAudio;
     private static int sourceMaxDimension;
+    private static int sourceCaptureMode;
     private static volatile int maxDimension = 1920;
     private static volatile String lastState = "stopped";
 
@@ -75,14 +76,18 @@ public final class ScreenCaptureController {
     }
 
     public static void request(Activity activity) {
-        request(activity, false, 0);
+        request(activity, false, 0, 0);
     }
 
     static void requestFromSource(Activity activity, boolean audio, int maxDim) {
-        request(activity, audio, maxDim >= 720 && maxDim <= 2560 ? maxDim : 1920);
+        request(activity, audio, maxDim >= 720 && maxDim <= 2560 ? maxDim : 1920, 0);
     }
 
-    private static void request(Activity activity, boolean captureAudio, int captureMaxDim) {
+    static void requestFromSource(Activity activity, boolean audio, int maxDim, int captureMode) {
+        request(activity, audio, maxDim >= 720 && maxDim <= 2560 ? maxDim : 1920, captureMode);
+    }
+
+    private static void request(Activity activity, boolean captureAudio, int captureMaxDim, int captureMode) {
         if (activity == null) return;
         new Handler(Looper.getMainLooper()).post(() -> {
             if (activity.isFinishing() || activity.isDestroyed() || requesting) return;
@@ -98,13 +103,23 @@ public final class ScreenCaptureController {
                 requesting = true;
                 sourceAudio = captureAudio;
                 sourceMaxDimension = captureMaxDim;
+                sourceCaptureMode = captureMode;
             }
             lastState = "requesting";
             try {
                 android.media.projection.MediaProjectionManager manager =
                     activity.getSystemService(android.media.projection.MediaProjectionManager.class);
                 if (manager == null) throw new IllegalStateException("MediaProjection unavailable");
-                activity.startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CODE);
+                Intent consentIntent;
+                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                    android.media.projection.MediaProjectionConfig cfg = (sourceCaptureMode == 1)
+                        ? android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()
+                        : android.media.projection.MediaProjectionConfig.createConfigForUserChoice();
+                    consentIntent = manager.createScreenCaptureIntent(cfg);
+                } else {
+                    consentIntent = manager.createScreenCaptureIntent();
+                }
+                activity.startActivityForResult(consentIntent, REQUEST_CODE);
             } catch (Exception error) {
                 synchronized (ScreenCaptureController.class) {
                     requesting = false;

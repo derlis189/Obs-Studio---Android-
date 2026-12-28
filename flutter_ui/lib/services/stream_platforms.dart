@@ -101,6 +101,22 @@ const List<StreamPlatformPreset> kStreamPlatforms = [
     accent: Color(0xFF06B6D4),
     icon: Icons.speed_rounded,
   ),
+  StreamPlatformPreset(
+    id: 'hls',
+    label: 'HLS (YouTube / HTTP)',
+    defaultServer: '',
+    serverHint: 'https://a.upload.youtube.com/http_upload_hls?cid=...&copy=0&file=master.m3u8',
+    accent: Color(0xFFA855F7),
+    icon: Icons.stream_rounded,
+  ),
+  StreamPlatformPreset(
+    id: 'hls_lan',
+    label: 'HLS Local (Wi-Fi LAN)',
+    defaultServer: 'hls://local',
+    serverHint: 'hls://local (reproducible en VLC/Safari vía LAN)',
+    accent: Color(0xFF14B8A6),
+    icon: Icons.wifi_tethering_rounded,
+  ),
 ];
 
 StreamPlatformPreset presetForId(String id) {
@@ -169,11 +185,13 @@ String? validateStreamEndpoint({
   final isRtmp = lower.startsWith('rtmp://') || lower.startsWith('rtmps://');
   final isRist = lower.startsWith('rist://');
   final isSrt = lower.startsWith('srt://');
+  final isHls = lower.startsWith('hls://') || platformId == 'hls_lan' || lower.endsWith('.m3u8') || lower.contains('http_upload_hls');
   final isWhip =
       lower.startsWith('whip://') ||
       lower.startsWith('https://') ||
       lower.startsWith('http://');
 
+  if (isHls) return null;
   final schemeOk =
       isRtmp || isRist || (allowSrtAndWhip && (isSrt || isWhip));
   if (!schemeOk) {

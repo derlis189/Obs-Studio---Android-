@@ -240,6 +240,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     await _refreshState();
     if (!mounted) return;
     _syncStateTimer();
+    final quickAction = await _bridge.consumeQuickAction();
+    if (mounted && quickAction == 'open_vertical') {
+      unawaited(_openVerticalEditor(''));
+    }
   }
 
   void _syncStateTimer() {
