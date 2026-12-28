@@ -58,8 +58,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private static final int REQ_PICK_IMPORT_FILE = 412;
     private static final int REQ_PICK_CUBISM_CORE = 414;
     private static final int REQ_EXPORT_BACKUP = 415;
-    private static final int REQ_IMPORT_BACKUP = 416;
     private static final int REQ_PICK_REMUX_SOURCE = 417;
+    private static final int REQ_IMPORT_BACKUP = 418; // Avoid collision with ObsHost.pickRecordingDirectory (416)
 
     private static volatile boolean sForeground = false;
     private static volatile boolean sEngineAlive = false;
@@ -101,6 +101,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         if (bond != null) { bond.close(); bond = null; }
     }
     private volatile boolean mSafeLockActive = false;
+    private volatile boolean mLastHlsLanActive = false;
     private boolean mSwitchingMode = false;
     private MethodChannel.Result mPendingBugMediaResult;
     private MethodChannel.Result mPendingGraphicsLogoResult;
@@ -108,7 +109,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private MethodChannel.Result mPendingBackupExportResult;
     private MethodChannel.Result mPendingBackupImportResult;
     private MethodChannel.Result mPendingRemuxResult;
-    private volatile String mPendingQuickAction = null;
+    private volatile String mPendingNativeQuickAction = null;
+    private volatile String mPendingUiQuickAction = null;
     private boolean mPendingBackupIncludeKeys = false;
     private ArrayList<String> mPendingImportExtensions = new ArrayList<>();
 
@@ -244,6 +246,11 @@ public final class FlutterStudioActivity extends FlutterActivity {
                         }
                     }
                     final String out = json != null ? json : "";
+                    boolean hlsActive = out.contains("\"hlsLanActive\":true");
+                    if (hlsActive != mLastHlsLanActive) {
+                        mLastHlsLanActive = hlsActive;
+                        WebRemoteServer.setHlsLanEnabled(FlutterStudioActivity.this, hlsActive);
+                    }
                     mMainHandler.post(() -> result.success(out));
                 });
                 break;
@@ -717,7 +724,6 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "getHlsBaseUrl": {
                 mAuxExec.execute(() -> {
-                    WebRemoteServer.ensureStarted(this);
                     String url = WebRemoteServer.getHlsBaseUrl();
                     mMainHandler.post(() -> result.success(url));
                 });
@@ -725,8 +731,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
             }
 
             case "consumeQuickAction": {
-                String qa = mPendingQuickAction;
-                mPendingQuickAction = null;
+                String qa = mPendingUiQuickAction;
+                mPendingUiQuickAction = null;
                 result.success(qa != null ? qa : "");
                 break;
             }
@@ -1880,21 +1886,27 @@ public final class FlutterStudioActivity extends FlutterActivity {
         String qa = intent.getStringExtra(ObsQuickTiles.EXTRA_QUICK_ACTION);
         if (qa != null && !qa.isEmpty()) {
             intent.removeExtra(ObsQuickTiles.EXTRA_QUICK_ACTION);
-            mPendingQuickAction = qa;
+            if (ObsQuickTiles.ACTION_OPEN_VERTICAL.equals(qa)) {
+                mPendingUiQuickAction = qa;
+            } else {
+                mPendingNativeQuickAction = qa;
+            }
         }
     }
 
     private void executePendingNativeQuickAction() {
-        String qa = mPendingQuickAction;
+        String qa = mPendingNativeQuickAction;
         if (qa == null || qa.isEmpty()) return;
         if (ObsQuickTiles.ACTION_START_RECORD.equals(qa)
                 || ObsQuickTiles.ACTION_TOGGLE_RECORD.equals(qa)
                 || ObsQuickTiles.ACTION_START_STREAM.equals(qa)
                 || ObsQuickTiles.ACTION_TOGGLE_STREAM.equals(qa)
                 || ObsQuickTiles.ACTION_SAVE_REPLAY.equals(qa)) {
-            mPendingQuickAction = null;
+            mPendingNativeQuickAction = null;
             try {
-                NativeBridge.flutterExecuteAction("{\"action\":\"" + qa + "\"}");
+                CaptureService.prepareOutput();
+                String payload = new org.json.JSONObject().put("action", qa).toString();
+                NativeBridge.flutterExecuteAction(payload);
                 ObsQuickTiles.syncFromNativeAsync(this);
             } catch (Throwable t) {
                 Log.w(TAG, "Quick action execution warning: " + t.getMessage());
@@ -1913,63 +1925,89 @@ public final class FlutterStudioActivity extends FlutterActivity {
     }
 
     private Map<String, Object> remuxSafRecordingToMovies(Uri srcUri) {
-        String displayName = "grabacion";
-        try (android.database.Cursor c = getContentResolver().query(srcUri,
-                new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (c != null && c.moveToFirst()) {
-                String n = c.getString(0);
-                if (n != null && !n.trim().isEmpty()) displayName = n.trim();
-            }
-        } catch (Throwable ignored) {}
-        String extHint = "mkv";
-        String baseName = displayName;
-        int dot = displayName.lastIndexOf('.');
-        if (dot > 0 && dot < displayName.length() - 1) {
-            extHint = displayName.substring(dot + 1).toLowerCase(Locale.US);
-            baseName = displayName.substring(0, dot);
-        }
-        String outName = baseName + "_remux.mp4";
-        android.content.ContentResolver cr = getContentResolver();
-        android.content.ContentValues cv = new android.content.ContentValues();
-        cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, outName);
-        cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
-                android.os.Environment.DIRECTORY_MOVIES + "/OBS");
-            cv.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
-        }
+        ObsHost.recordingExportStarted();
+        File tmpMp4 = new File(getCacheDir(), "obs_remux_" + System.nanoTime() + ".mp4");
         Uri outUri = null;
+        android.content.ContentResolver cr = getContentResolver();
         try {
-            outUri = cr.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv);
-            if (outUri == null) return backupResult(false, "No se pudo crear el MP4 destino en Movies/OBS.");
-            try (android.os.ParcelFileDescriptor inPfd = cr.openFileDescriptor(srcUri, "r");
-                 android.os.ParcelFileDescriptor outPfd = cr.openFileDescriptor(outUri, "rw")) {
-                if (inPfd == null || outPfd == null) {
-                    throw new java.io.IOException("No se pudieron abrir los descriptores SAF para Remux.");
+            String displayName = "grabacion";
+            try (android.database.Cursor c = cr.query(srcUri,
+                    new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    String n = c.getString(0);
+                    if (n != null && !n.trim().isEmpty()) displayName = n.trim();
                 }
-                String resJson = NativeBridge.remuxRecordingFd(inPfd.getFd(), outPfd.getFd(), extHint);
+            } catch (Throwable ignored) {}
+            String extHint = "mkv";
+            String baseName = displayName;
+            int dot = displayName.lastIndexOf('.');
+            if (dot > 0 && dot < displayName.length() - 1) {
+                extHint = displayName.substring(dot + 1).toLowerCase(Locale.US);
+                baseName = displayName.substring(0, dot);
+            }
+            String outName = baseName + "_remux.mp4";
+
+            // 1. Remux via native FFmpeg into a real seekable cache file so +faststart works 100% natively
+            long pkts;
+            try (android.os.ParcelFileDescriptor inPfd = cr.openFileDescriptor(srcUri, "r")) {
+                if (inPfd == null) return backupResult(false, "No se pudo abrir el archivo de origen.");
+                String resJson = NativeBridge.remuxRecordingToPath(inPfd.getFd(), tmpMp4.getAbsolutePath(), extHint);
                 org.json.JSONObject obj = new org.json.JSONObject(resJson != null ? resJson : "{}");
-                boolean ok = obj.optBoolean("ok", false);
-                if (!ok) {
-                    try { cr.delete(outUri, null, null); } catch (Throwable ignored) {}
+                if (!obj.optBoolean("ok", false)) {
                     return backupResult(false, obj.optString("error", "Falló el remux MP4."));
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    android.content.ContentValues done = new android.content.ContentValues();
-                    done.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
-                    cr.update(outUri, done, null, null);
-                }
-                long pkts = obj.optLong("packets", 0);
-                Map<String, Object> m = backupResult(true, "Remux completado en Movies/OBS/" + outName + " (" + pkts + " paquetes, sin recodificar).");
-                m.put("outputName", outName);
-                m.put("packets", pkts);
-                return m;
+                pkts = obj.optLong("packets", 0);
             }
+            if (!tmpMp4.isFile() || tmpMp4.length() == 0) {
+                return backupResult(false, "El archivo MP4 remuxeado resultó vacío.");
+            }
+
+            // 2. Publish finalized faststart MP4 to Movies/OBS Studio, closing outPfd BEFORE clearing IS_PENDING
+            android.content.ContentValues cv = new android.content.ContentValues();
+            cv.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, outName);
+            cv.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cv.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH,
+                    android.os.Environment.DIRECTORY_MOVIES + "/OBS Studio");
+                cv.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+            }
+            outUri = cr.insert(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv);
+            if (outUri == null) return backupResult(false, "No se pudo crear el MP4 destino en Movies/OBS Studio.");
+
+            long expected = tmpMp4.length();
+            long copied = 0;
+            try (java.io.FileInputStream fis = new java.io.FileInputStream(tmpMp4);
+                 java.io.OutputStream os = cr.openOutputStream(outUri, "w")) {
+                if (os == null) throw new java.io.IOException("MediaStore no devolvió stream de salida.");
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = fis.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                    copied += n;
+                }
+                os.flush();
+            }
+            if (copied != expected) {
+                try { cr.delete(outUri, null, null); } catch (Throwable ignored) {}
+                return backupResult(false, "Copia incompleta al publicar el MP4 en Movies/OBS Studio.");
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.content.ContentValues done = new android.content.ContentValues();
+                done.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+                cr.update(outUri, done, null, null);
+            }
+            Map<String, Object> m = backupResult(true, "Remux faststart guardado en Movies/OBS Studio/" + outName + " (" + pkts + " paquetes, sin recodificar).");
+            m.put("outputName", outName);
+            m.put("packets", pkts);
+            return m;
         } catch (Throwable t) {
             if (outUri != null) {
                 try { cr.delete(outUri, null, null); } catch (Throwable ignored) {}
             }
             return backupResult(false, "Error en Remux SAF: " + t.getMessage());
+        } finally {
+            try { tmpMp4.delete(); } catch (Throwable ignored) {}
+            ObsHost.recordingExportFinished();
         }
     }
 
@@ -2366,6 +2404,9 @@ public final class FlutterStudioActivity extends FlutterActivity {
     protected void onPause() {
         mMainHandler.removeCallbacks(stopProfiler);
         stopProfiler.run();
+        if (mEngineReady) {
+            try { NativeBridge.setScreenTouchCursor(0.5f, 0.5f, false); } catch (Throwable ignored) {}
+        }
         if (mEngineReady && !mSwitchingMode) {
             try {
                 mEngineExec.execute(() -> {
@@ -2411,6 +2452,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
         sForeground = false;
         if (isFinishing() && !mSwitchingMode) {
             sEngineAlive = false;
+            mLastHlsLanActive = false;
+            WebRemoteServer.setHlsLanEnabled(this, false);
             ObsQuickTiles.updateLiveFlags(this, false, false, false);
         }
         mSafeLockActive = false;

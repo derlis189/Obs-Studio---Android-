@@ -18,8 +18,7 @@ public final class RecordQuickTileService extends TileService {
     public void onClick() {
         super.onClick();
         if (ObsQuickTiles.executeOrLaunch(this, ObsQuickTiles.ACTION_TOGGLE_RECORD, ObsQuickTiles.ACTION_START_RECORD)) {
-            ObsQuickTiles.sRecordingActive = !ObsQuickTiles.sRecordingActive;
-            renderTile();
+            ObsQuickTiles.syncFromNativeAsync(this);
         }
     }
 

@@ -719,12 +719,20 @@ public final class CaptureService extends Service {
             }
             if (QUICK_ACTION.equals(action)) {
                 final String qa = intent.getStringExtra(ObsQuickTiles.EXTRA_QUICK_ACTION);
-                if (!foregroundStarted && isCapturing()) foreground();
+                if (!foregroundStarted) {
+                    if (isCapturing()) foreground();
+                    else satisfyForegroundBeforeStop();
+                }
+                if (sleeping) wakeInputs();
                 if (qa != null && !qa.isEmpty()) {
                     EngineRuntime.EXECUTOR.execute(() -> {
                         try {
+                            String payload = new org.json.JSONObject().put("action", qa).toString();
                             if (FlutterStudioActivity.isEngineAlive()) {
-                                NativeBridge.flutterExecuteAction("{\"action\":\"" + qa + "\"}");
+                                NativeBridge.flutterExecuteAction(payload);
+                                ObsQuickTiles.syncFromNativeAsync(this);
+                            } else if (QtObsActivity.getActiveInstance() != null) {
+                                NativeBridge.remoteExecuteAction(payload);
                                 ObsQuickTiles.syncFromNativeAsync(this);
                             }
                         } catch (Throwable t) {
@@ -732,6 +740,7 @@ public final class CaptureService extends Service {
                         }
                     });
                 }
+                if (!isCapturing()) stopSelf(id);
                 return START_NOT_STICKY;
             }
             if (SESSION_KEEPALIVE.equals(action)) {

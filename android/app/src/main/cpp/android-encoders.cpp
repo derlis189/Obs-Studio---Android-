@@ -904,6 +904,11 @@ struct Encoder {
         AMediaFormat_delete(format);
         if (status != AMEDIA_OK) {
             // Retry once without optional tuning keys (some vendor HEVC codecs reject latency/bitrate-mode)
+            if (hdr_10bit) {
+                blog(LOG_WARNING, "[android-encoder] HDR 10-bit MediaCodec configure failed; downgrading to 8-bit SDR");
+                hdr_10bit = false;
+                hdr10_profile = 0;
+            }
             AMediaFormat *fallback = AMediaFormat_new();
             AMediaFormat_setString(fallback, "mime", mime);
             AMediaFormat_setInt32(fallback, "width", int32_t(width));
@@ -955,6 +960,10 @@ struct Encoder {
             eglChooseConfig(dpy, hdr10_attrs, &cfg, 1, &count);
         }
         if (count < 1) {
+            if (hdr_10bit) {
+                blog(LOG_WARNING, "[android-encoder] 10-bit EGL config unavailable; disabling HDR10 shader pass");
+                hdr_10bit = false;
+            }
             const EGLint rec_attrs[] = {
                 EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
                 EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
@@ -1247,6 +1256,30 @@ void *create(obs_data_t *settings, obs_encoder_t *obs) {
     const bool is_cpu_sw = (!encoder->audio && id && std::strcmp(id, "android_cpu_h264") == 0);
     encoder->bitrate_kbps = encoder->audio ? 160 : 2500;
     encoder->apply_settings(settings);
+    if (encoder->audio) {
+        // Pre-populate deterministic ISO 14496-3 2-byte AudioSpecificConfig so muxers opening
+        // on video keyframe #0 never race with lazy MediaCodec AAC startup.
+        const uint32_t sr = obs_encoder_get_sample_rate(obs);
+        const uint32_t eff_sr = sr > 0 ? sr : 48000;
+        uint8_t sr_idx = 3; // 48000 Hz
+        switch (eff_sr) {
+        case 96000: sr_idx = 0; break;
+        case 88200: sr_idx = 1; break;
+        case 64000: sr_idx = 2; break;
+        case 48000: sr_idx = 3; break;
+        case 44100: sr_idx = 4; break;
+        case 32000: sr_idx = 5; break;
+        case 24000: sr_idx = 6; break;
+        case 22050: sr_idx = 7; break;
+        case 16000: sr_idx = 8; break;
+        default: sr_idx = 3; break;
+        }
+        const uint8_t aot = 2; // AAC-LC base profile (HE-AAC SBR uses implicit signaling in MP4/ADTS)
+        const uint8_t ch = 2;
+        const uint16_t asc = uint16_t((aot << 11) | (sr_idx << 7) | (ch << 3));
+        encoder->extra = {uint8_t((asc >> 8) & 0xFF), uint8_t(asc & 0xFF)};
+        encoder->extra_ready.store(true, std::memory_order_release);
+    }
     if (is_cpu_sw) encoder->hardware = false;
     const char *explicit_codec = obs_data_get_string(settings, "codec_name");
     bool has_explicit_codec = explicit_codec && *explicit_codec && strcmp(explicit_codec, "auto") != 0;

@@ -12,6 +12,7 @@ bool obs_android_multistream_start_target_ex(
     const char *id, const char *server, const char *key, int bitrate_kbps,
     bool use_vertical, int vert_w, int vert_h, const char *vert_scene, int fit_mode);
 bool obs_android_multistream_stop_target(const char *id);
+void obs_android_multistream_stop_all();
 bool obs_android_multistream_is_active(const char *id);
 bool obs_android_multistream_is_reconnecting(const char *id);
 void obs_android_multistream_set_target_label(const char *id, const char *label);

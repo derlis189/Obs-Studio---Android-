@@ -1513,6 +1513,19 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_s
     return true;
 }
 
+extern "C" __attribute__((visibility("default"))) void obs_android_multistream_stop_all()
+{
+    AndroidCallbackScope operation;
+    if (!operation) return;
+    {
+        std::lock_guard<std::mutex> lock(g_ms_mutex);
+        for (auto &kv : g_targets) release_multi_target(kv.second);
+        g_targets.clear();
+        maybe_teardown_vertical_canvas_locked();
+    }
+    obs_android_vertical_stop_stream();
+}
+
 extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_is_active(const char *id)
 {
     if (!id || !*id) return false;

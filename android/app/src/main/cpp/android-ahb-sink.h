@@ -23,8 +23,8 @@ void android_oes_shutdown();
 uint64_t android_ahb_cache_key(AHardwareBuffer *ahb);
 
 struct AndroidAhbSink {
-    // Larger than Camera2's readerMaxImages (8) so rotating BufferQueue slots hit cache without thrashing.
-    static constexpr size_t kMaxCachedImages = 12;
+    // Bounded to match typical ImageReader pool size so closing a reader never strands excess Gralloc buffers.
+    static constexpr size_t kMaxCachedImages = 4;
 
     struct CachedImage {
         uint64_t key{0};

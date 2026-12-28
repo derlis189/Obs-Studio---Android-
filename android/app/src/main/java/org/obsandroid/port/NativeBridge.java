@@ -170,5 +170,6 @@ final class NativeBridge {
     static native int rustParseHexColor(byte[] hexBytes, int fallbackArgb);
     static native void setScreenTouchCursor(float normX, float normY, boolean pressed);
     static native String remuxRecordingFd(int inFd, int outFd, String extHint);
+    static native String remuxRecordingToPath(int inFd, String outPath, String extHint);
     private NativeBridge() {}
 }

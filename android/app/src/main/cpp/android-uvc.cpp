@@ -435,6 +435,7 @@ struct UvcSession {
     uint64_t last_frame_ns{0};
     bool frame_has_pts{false};
     uint32_t frame_pts{0};
+    bool same_batch_hint{false};
     AndroidUvcClock clock;
 #ifdef OBS_RUST_CORE
     ObsRustUvcSmoother ts_smoother{};
@@ -629,6 +630,8 @@ struct UvcSession {
                 size_t out_len = 0;
                 uint8_t *buf = AMediaCodec_getOutputBuffer(hw_dec, size_t(out_idx), &out_len);
                 if (buf && info.size > 0 && hw_width > 0 && hw_height > 0) {
+                    const uint64_t out_ts = info.presentationTimeUs > 0
+                        ? uint64_t(info.presentationTimeUs) * 1000ULL : ts;
                     const uint8_t *base = buf + info.offset;
                     const size_t avail = size_t(info.size);
                     const int stride = std::max(hw_stride, hw_width);
@@ -642,7 +645,7 @@ struct UvcSession {
                         const uint8_t *v = base + size_t(stride) * slice + size_t(cs) * ch + size_t(hw_crop_top / 2) * cs + (hw_crop_left / 2);
                         last_frame_ns = now_ns();
                         android_uvc_deliver_i420(y, u, v, uint32_t(stride), uint32_t(cs), uint32_t(cs),
-                                                 uint32_t(hw_width), uint32_t(hw_height), ts);
+                                                 uint32_t(hw_width), uint32_t(hw_height), out_ts);
                         note_delivered_frame();
                         if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
                             UVC_LOGI("UVC HW %s delivered I420 frame #%llu (%dx%d)",
@@ -661,21 +664,21 @@ struct UvcSession {
                                     nv12_buf.data() + y_bytes, uint32_t(hw_width))) {
                                 last_frame_ns = now_ns();
                                 android_uvc_deliver_nv12(nv12_buf.data(), nv12_buf.data() + y_bytes,
-                                                         uint32_t(hw_width), uint32_t(hw_width), uint32_t(hw_height), ts);
+                                                         uint32_t(hw_width), uint32_t(hw_width), uint32_t(hw_height), out_ts);
                                 note_delivered_frame();
                             }
                         } else {
                             const uint8_t *y = base;
                             const uint8_t *uv = base + size_t(stride) * slice;
                             last_frame_ns = now_ns();
-                            android_uvc_deliver_nv12(y, uv, uint32_t(stride), uint32_t(hw_width), uint32_t(hw_height), ts);
+                            android_uvc_deliver_nv12(y, uv, uint32_t(stride), uint32_t(hw_width), uint32_t(hw_height), out_ts);
                             note_delivered_frame();
                         }
 #else
                         const uint8_t *y = base + size_t(hw_crop_top) * stride + hw_crop_left;
                         const uint8_t *uv = base + size_t(stride) * slice + size_t(hw_crop_top / 2) * stride + (hw_crop_left & ~1);
                         last_frame_ns = now_ns();
-                        android_uvc_deliver_nv12(y, uv, uint32_t(stride), uint32_t(hw_width), uint32_t(hw_height), ts);
+                        android_uvc_deliver_nv12(y, uv, uint32_t(stride), uint32_t(hw_width), uint32_t(hw_height), out_ts);
                         note_delivered_frame();
 #endif
                         if (++decoded_frames == 1 || (decoded_frames % 150) == 0) {
@@ -719,14 +722,18 @@ struct UvcSession {
     void decode_and_deliver(const std::vector<uint8_t> &frame_data) {
         if (frame_data.size() < 16) return;
         const uint64_t arrival_ns = now_ns();
+        last_frame_ns = arrival_ns;
         const bool had_pts = frame_has_pts;
         const uint32_t dev_pts = frame_pts;
+        const bool batch_hint = same_batch_hint;
         frame_has_pts = false;
 #ifdef OBS_RUST_CORE
+        const bool is_interframe = (cfg.frame.pix_fmt == UvcPixFmt::H264 || cfg.frame.pix_fmt == UvcPixFmt::HEVC);
         bool drop_excess = false;
         uint64_t ts = obs_rust_uvc_smoother_step(
-            &ts_smoother, arrival_ns, had_pts, dev_pts, cfg.clock_frequency, false, true, &drop_excess);
-        if (drop_excess) {
+            &ts_smoother, arrival_ns, had_pts, dev_pts, cfg.clock_frequency, batch_hint, true,
+            is_interframe ? nullptr : &drop_excess);
+        if (!is_interframe && drop_excess) {
             return;
         }
 #else
@@ -862,6 +869,7 @@ struct UvcSession {
         if (!h.valid) return;
         if (h.err) {
             accum.clear();
+            frame_has_pts = false;
             obs_rust_uvc_smoother_mark_discontinuity(&ts_smoother);
             return;
         }
@@ -875,7 +883,6 @@ struct UvcSession {
         if (h.has_pts) {
             frame_has_pts = true;
             frame_pts = h.pts;
-            frame_timestamp = clock.timestamp(h.pts, cfg.clock_frequency, now_ns());
         }
         if (h.payload_len > 0) {
             const size_t limit = max_frame_limit();
@@ -958,6 +965,7 @@ struct UvcSession {
             if (h.err) {
                 bulk_payload_err = true;
                 bulk_payload_eof = false;
+                frame_has_pts = false;
                 accum.clear();
                 obs_rust_uvc_smoother_mark_discontinuity(&ts_smoother);
             } else {
@@ -973,7 +981,6 @@ struct UvcSession {
                 if (h.has_pts) {
                     frame_has_pts = true;
                     frame_pts = h.pts;
-                    frame_timestamp = clock.timestamp(h.pts, cfg.clock_frequency, now_ns());
                 }
                 if (h.payload_len > 0) {
                     if (accum.size() + h.payload_len <= limit) {
@@ -1271,12 +1278,23 @@ struct UvcSession {
                 }
                 if (!owned) continue;
                 auto *base = static_cast<const uint8_t *>(reaped->buffer);
+                const uint64_t frames_before_urb = decoded_frames;
                 for (int p = 0; p < reaped->number_of_packets; ++p) {
                     const auto &d = reaped->iso_frame_desc[p];
                     if (d.status == 0 && d.actual_length > 0) {
+                        same_batch_hint = (decoded_frames > frames_before_urb);
                         process_iso_payload(base + size_t(p) * pkt_sz, d.actual_length, accum, last_fid);
                     }
                 }
+                same_batch_hint = false;
+#ifdef OBS_RUST_CORE
+                if (running.load() && obs_rust_uvc_smoother_check_stall(&ts_smoother, now_ns(), kWatchdogStallNs)) {
+                    UVC_LOGW("UVC ISO Rust stall watchdog triggered (>4.5s); restarting stream");
+                    obs_rust_uvc_smoother_mark_discontinuity(&ts_smoother);
+                    stalled_restart = true;
+                    break;
+                }
+#endif
                 if (running.load()) {
                     for (int p = 0; p < reaped->number_of_packets; ++p) {
                         reaped->iso_frame_desc[p].length = unsigned(pkt_sz);

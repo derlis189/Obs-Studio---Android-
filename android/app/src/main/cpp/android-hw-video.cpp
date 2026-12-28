@@ -183,7 +183,7 @@ struct HwVideoSource {
         AHardwareBuffer *ahb{nullptr};
         EGLImageKHR img{EGL_NO_IMAGE_KHR};
     };
-    static constexpr size_t kHwMaxCachedImages = 12;
+    static constexpr size_t kHwMaxCachedImages = 4;
     std::list<HwCachedImage> img_lru;
     std::unordered_map<uint64_t, std::list<HwCachedImage>::iterator> img_index;
 
@@ -593,6 +593,10 @@ void hw_video_render(void *data, gs_effect_t *effect)
 {
     auto *self = static_cast<HwVideoSource *>(data);
     if (!self) return;
+
+    if (self->cache_purge_needed.exchange(false, std::memory_order_acq_rel)) {
+        self->clear_img_cache();
+    }
 
     // Prevent reader deletion until the acquired image has finished its GPU copy.
     std::unique_lock<std::mutex> frame_lock(self->frame_mutex);

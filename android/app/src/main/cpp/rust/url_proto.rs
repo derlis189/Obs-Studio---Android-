@@ -384,6 +384,16 @@ pub unsafe extern "C" fn obs_rust_validate_stream_endpoint(
     platform_len: usize,
     allow_srt_and_whip: bool,
 ) -> i32 {
+    let plat = if platform.is_null() || platform_len == 0 {
+        &[][..]
+    } else {
+        trim_bytes(slice::from_raw_parts(platform, platform_len))
+    };
+
+    if eq_ci(plat, b"hls_lan") {
+        return 0;
+    }
+
     let srv = if server.is_null() || server_len == 0 {
         &[][..]
     } else {
@@ -393,14 +403,28 @@ pub unsafe extern "C" fn obs_rust_validate_stream_endpoint(
         return 1;
     }
 
+    if starts_with_ci(srv, b"hls://") {
+        return 0;
+    }
+
+    let has_ci_sub = |hay: &[u8], needle: &[u8]| -> bool {
+        if needle.is_empty() || hay.len() < needle.len() {
+            return false;
+        }
+        hay.windows(needle.len()).any(|w| eq_ci(w, needle))
+    };
+    let ends_with_ci = |hay: &[u8], suffix: &[u8]| -> bool {
+        hay.len() >= suffix.len() && eq_ci(&hay[hay.len() - suffix.len()..], suffix)
+    };
+
     let is_rtmp = starts_with_ci(srv, b"rtmp://") || starts_with_ci(srv, b"rtmps://");
     let is_rist = starts_with_ci(srv, b"rist://");
     let is_srt = starts_with_ci(srv, b"srt://");
-    let is_whip = starts_with_ci(srv, b"whip://")
-        || starts_with_ci(srv, b"https://")
-        || starts_with_ci(srv, b"http://");
+    let is_http = starts_with_ci(srv, b"https://") || starts_with_ci(srv, b"http://");
+    let is_remote_hls = is_http && (has_ci_sub(srv, b"http_upload_hls") || ends_with_ci(srv, b".m3u8"));
+    let is_whip = starts_with_ci(srv, b"whip://") || is_http;
 
-    let scheme_ok = is_rtmp || is_rist || (allow_srt_and_whip && (is_srt || is_whip));
+    let scheme_ok = is_rtmp || is_rist || is_remote_hls || (allow_srt_and_whip && (is_srt || is_whip));
     if !scheme_ok {
         return 2;
     }
@@ -426,11 +450,6 @@ pub unsafe extern "C" fn obs_rust_validate_stream_endpoint(
     };
 
     if is_rtmp && ky.is_empty() {
-        let plat = if platform.is_null() || platform_len == 0 {
-            &[][..]
-        } else {
-            trim_bytes(slice::from_raw_parts(platform, platform_len))
-        };
         let known_plat = eq_ci(plat, b"youtube")
             || eq_ci(plat, b"facebook")
             || eq_ci(plat, b"twitch")

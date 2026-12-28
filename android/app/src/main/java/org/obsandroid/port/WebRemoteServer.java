@@ -53,11 +53,12 @@ public final class WebRemoteServer {
     private static ExecutorService sLoopbackWorkers;
     private static final java.util.Set<Socket> sActiveClients = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static volatile boolean sRunning = false;
-    private static int sPort = DEFAULT_PORT;
+    private static volatile boolean sHlsLanEnabled = false;
+    private static volatile int sPort = DEFAULT_PORT;
     private static volatile String sToken = "";
     private static final String LOCAL_TOKEN = generateToken();
     private static final java.util.regex.Pattern IPV4_PATTERN =
-        java.util.regex.Pattern.compile("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$");
+        java.util.regex.Pattern.compile("^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$");
 
     static String getLocalToken() {
         return LOCAL_TOKEN;
@@ -219,6 +220,13 @@ public final class WebRemoteServer {
 
     public static String getHlsBaseUrl() {
         return "http://" + getLanIpAddress() + ":" + sPort + "/hls/";
+    }
+
+    public static void setHlsLanEnabled(Context ctx, boolean enabled) {
+        sHlsLanEnabled = enabled;
+        if (enabled && ctx != null) {
+            ensureStarted(ctx, true);
+        }
     }
 
     public static void showQrDialog(Activity activity) {
@@ -445,27 +453,56 @@ public final class WebRemoteServer {
             boolean isLoopback = s.getInetAddress() != null && s.getInetAddress().isLoopbackAddress();
 
             // Local LAN HLS live playlist & segment serving (/hls/live.m3u8, /hls/master.m3u8, /hls/*.ts)
-            if ("GET".equals(method) && path.startsWith("/hls/")) {
+            if (path.startsWith("/hls/")) {
+                if ("OPTIONS".equals(method)) {
+                    String optHdrs = "HTTP/1.1 204 No Content\r\n"
+                        + "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n"
+                        + "Access-Control-Allow-Headers: X-OBS-Token, Range\r\n"
+                        + "Connection: close\r\n\r\n";
+                    out.write(optHdrs.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    return;
+                }
+                if (!"GET".equals(method) && !"HEAD".equals(method)) {
+                    sendResponse(out, 405, "text/plain", "Method Not Allowed".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                String qToken = extractQueryParam(query, "token");
+                boolean hlsAuthed = sHlsLanEnabled || tokenMatches(sToken, authToken) || tokenMatches(sToken, qToken);
+                if (!hlsAuthed) {
+                    sendResponse(out, 403, "text/plain", "HLS LAN not active".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
                 String segName = path.substring(5);
-                if (segName.matches("[A-Za-z0-9._-]+") && !segName.contains("..")) {
+                if (segName.matches("[A-Za-z0-9._-]+\\.(m3u8|ts|m4s)") && !segName.contains("..")) {
                     Context ctx = sAppCtx;
                     if (ctx != null) {
                         java.io.File hlsFile = new java.io.File(new java.io.File(ctx.getFilesDir(), "hls"), segName);
-                        if (hlsFile.isFile() && hlsFile.length() > 0 && hlsFile.length() <= 32 * 1024 * 1024) {
-                            byte[] data = java.nio.file.Files.readAllBytes(hlsFile.toPath());
-                            String mime = segName.endsWith(".m3u8") ? "application/vnd.apple.mpegurl"
-                                : segName.endsWith(".ts") ? "video/mp2t"
-                                : segName.endsWith(".m4s") ? "video/iso.segment" : "application/octet-stream";
-                            String hdrs = "HTTP/1.1 200 OK\r\n"
-                                + "Content-Type: " + mime + "\r\n"
-                                + "Content-Length: " + data.length + "\r\n"
-                                + "Cache-Control: no-cache, no-store\r\n"
-                                + "Access-Control-Allow-Origin: *\r\n"
-                                + "Connection: close\r\n\r\n";
-                            out.write(hdrs.getBytes(StandardCharsets.UTF_8));
-                            out.write(data);
-                            out.flush();
-                            return;
+                        if (hlsFile.isFile()) {
+                            try (FileInputStream fis = new FileInputStream(hlsFile)) {
+                                long len = hlsFile.length();
+                                if (len > 0 && len <= 32L * 1024L * 1024L) {
+                                    String mime = segName.endsWith(".m3u8") ? "application/vnd.apple.mpegurl"
+                                        : segName.endsWith(".ts") ? "video/mp2t" : "video/iso.segment";
+                                    String hdrs = "HTTP/1.1 200 OK\r\n"
+                                        + "Content-Type: " + mime + "\r\n"
+                                        + "Content-Length: " + len + "\r\n"
+                                        + "Cache-Control: no-cache, no-store\r\n"
+                                        + "Connection: close\r\n\r\n";
+                                    out.write(hdrs.getBytes(StandardCharsets.UTF_8));
+                                    if ("GET".equals(method)) {
+                                        byte[] chunk = new byte[65536];
+                                        long remaining = len;
+                                        int n;
+                                        while (remaining > 0 && (n = fis.read(chunk, 0, (int) Math.min(chunk.length, remaining))) > 0) {
+                                            out.write(chunk, 0, n);
+                                            remaining -= n;
+                                        }
+                                    }
+                                    out.flush();
+                                    return;
+                                }
+                            } catch (java.io.FileNotFoundException ignored) {}
                         }
                     }
                 }

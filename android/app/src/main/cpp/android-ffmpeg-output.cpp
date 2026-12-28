@@ -8,6 +8,7 @@
 #include <util/platform-android.h>
 extern "C" {
 #include <libavformat/avformat.h>
+#include <libavcodec/bsf.h>
 #include <libavcodec/codec_desc.h>
 #include <libavutil/channel_layout.h>
 }
@@ -68,6 +69,24 @@ struct MuxFile {
             auto *info = video_output_get_info(output);
             target->time_base = {int(std::max<uint32_t>(1, info->fps_den)), int(std::max<uint32_t>(1, info->fps_num))};
             target->avg_frame_rate = {int(info->fps_num), int(info->fps_den)};
+            target->codecpar->color_range = (info->range == VIDEO_RANGE_FULL) ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+            if (info->colorspace == VIDEO_CS_2100_PQ) {
+                target->codecpar->color_primaries = AVCOL_PRI_BT2020;
+                target->codecpar->color_trc = AVCOL_TRC_SMPTE2084;
+                target->codecpar->color_space = AVCOL_SPC_BT2020_NCL;
+            } else if (info->colorspace == VIDEO_CS_2100_HLG) {
+                target->codecpar->color_primaries = AVCOL_PRI_BT2020;
+                target->codecpar->color_trc = AVCOL_TRC_ARIB_STD_B67;
+                target->codecpar->color_space = AVCOL_SPC_BT2020_NCL;
+            } else if (info->colorspace == VIDEO_CS_601) {
+                target->codecpar->color_primaries = AVCOL_PRI_SMPTE170M;
+                target->codecpar->color_trc = AVCOL_TRC_SMPTE170M;
+                target->codecpar->color_space = AVCOL_SPC_SMPTE170M;
+            } else {
+                target->codecpar->color_primaries = AVCOL_PRI_BT709;
+                target->codecpar->color_trc = AVCOL_TRC_BT709;
+                target->codecpar->color_space = AVCOL_SPC_BT709;
+            }
         } else {
             target->codecpar->sample_rate = int(obs_encoder_get_sample_rate(encoder));
             auto *info = audio_output_get_info(obs_encoder_audio(encoder));
@@ -103,15 +122,26 @@ struct MuxFile {
         }
         AVDictionary *options = nullptr;
         if (name == "hls") {
-            av_dict_set(&options, "hls_time", "2", 0);
+            obs_data_t *outSettings = obs_output_get_settings(output);
+            const bool hlsLive = outSettings && obs_data_get_bool(outSettings, "hls_live");
+            if (outSettings) obs_data_release(outSettings);
             if (isHttpHls) {
+                av_dict_set(&options, "hls_time", "2", 0);
                 av_dict_set(&options, "hls_list_size", "5", 0);
-                av_dict_set(&options, "hls_flags", "delete_segments+omit_endlist+independent_segments", 0);
+                av_dict_set(&options, "hls_flags", "omit_endlist+independent_segments", 0);
                 av_dict_set(&options, "method", "PUT", 0);
                 av_dict_set(&options, "http_persistent", "1", 0);
-            } else {
+            } else if (hlsLive) {
+                av_dict_set(&options, "hls_time", "2", 0);
                 av_dict_set(&options, "hls_list_size", "6", 0);
-                av_dict_set(&options, "hls_flags", "delete_segments+independent_segments", 0);
+                av_dict_set(&options, "hls_flags", "delete_segments+independent_segments+temp_file", 0);
+                av_dict_set(&options, "hls_segment_type", "mpegts", 0);
+            } else {
+                // Local VOD HLS recording: keep all segments and write ENDLIST on close.
+                av_dict_set(&options, "hls_time", "4", 0);
+                av_dict_set(&options, "hls_list_size", "0", 0);
+                av_dict_set(&options, "hls_playlist_type", "vod", 0);
+                av_dict_set(&options, "hls_flags", "independent_segments", 0);
                 av_dict_set(&options, "hls_segment_type", "mpegts", 0);
             }
         } else if (name == "mp4" || name == "mov") {
@@ -232,7 +262,8 @@ struct Output {
             MuxFile file; bool opened = false;
             for (;;) {
                 PacketRef packet;
-                { std::unique_lock<std::mutex> lock(mutex); ready.wait(lock, [&] { return stopping || !packets.empty(); });
+                { std::unique_lock<std::mutex> lock(mutex); ready.wait(lock, [&] { return stopping || failed || !packets.empty(); });
+                  if (failed) { ok = false; break; }
                   if (packets.empty() && stopping) break;
                   packet = std::move(packets.front()); packets.pop_front(); buffered -= packet->bytes.size(); }
                 if (!opened) {
@@ -426,17 +457,18 @@ int64_t remuxSeekFd(void *opaque, int64_t offset, int whence) {
 }
 } // namespace
 
-bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
-                             std::string &error_out, int64_t *out_packets,
-                             int64_t *out_duration_ms) {
+static bool android_ffmpeg_remux_impl(int in_fd, int out_fd, const char *out_path,
+                                      const char *in_ext_hint, std::string &error_out,
+                                      int64_t *out_packets, int64_t *out_duration_ms) {
     if (out_packets) *out_packets = 0;
     if (out_duration_ms) *out_duration_ms = 0;
-    if (in_fd < 0 || out_fd < 0) {
-        error_out = "Descriptores de archivo inválidos para Remux.";
+    const bool useRealFile = (out_path && *out_path);
+    if (in_fd < 0 || (!useRealFile && out_fd < 0)) {
+        error_out = "Descriptores o ruta de salida inválidos para Remux.";
         return false;
     }
-    lseek(in_fd, 0, SEEK_SET);
-    lseek(out_fd, 0, SEEK_SET);
+    const bool inSeekable = (lseek(in_fd, 0, SEEK_SET) >= 0);
+    if (!useRealFile) lseek(out_fd, 0, SEEK_SET);
 
     FdIo inIo{in_fd};
     FdIo outIo{out_fd};
@@ -445,9 +477,14 @@ bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
     AVFormatContext *outCtx = nullptr;
     AVIOContext *outAvio = nullptr;
     AVPacket *pkt = nullptr;
+    std::vector<AVBSFContext *> bsfs;
     bool ok = false;
 
     auto cleanup = [&]() {
+        for (AVBSFContext *b : bsfs) {
+            if (b) av_bsf_free(&b);
+        }
+        bsfs.clear();
         if (pkt) av_packet_free(&pkt);
         if (outAvio) {
             avio_flush(outAvio);
@@ -455,7 +492,11 @@ bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
             avio_context_free(&outAvio);
         }
         if (outCtx) {
-            outCtx->pb = nullptr;
+            if (useRealFile && outCtx->pb) {
+                avio_closep(&outCtx->pb);
+            } else {
+                outCtx->pb = nullptr;
+            }
             avformat_free_context(outCtx);
         }
         if (inCtx) {
@@ -470,7 +511,8 @@ bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
 
     auto *inBuf = static_cast<uint8_t *>(av_malloc(65536));
     if (!inBuf) { error_out = "Sin memoria para buffer de lectura."; cleanup(); return false; }
-    inAvio = avio_alloc_context(inBuf, 65536, 0, &inIo, remuxReadFd, nullptr, remuxSeekFd);
+    inAvio = avio_alloc_context(inBuf, 65536, 0, &inIo, remuxReadFd, nullptr,
+                                inSeekable ? remuxSeekFd : nullptr);
     if (!inAvio) { av_free(inBuf); error_out = "Error creando AVIO de entrada."; cleanup(); return false; }
 
     inCtx = avformat_alloc_context();
@@ -491,18 +533,29 @@ bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
         return false;
     }
 
-    if (avformat_alloc_output_context2(&outCtx, nullptr, "mp4", "output.mp4") < 0 || !outCtx) {
+    const char *targetUrl = useRealFile ? out_path : "output.mp4";
+    if (avformat_alloc_output_context2(&outCtx, nullptr, "mp4", targetUrl) < 0 || !outCtx) {
         error_out = "No se pudo crear el muxer MP4 de salida.";
         cleanup();
         return false;
     }
-    auto *outBuf = static_cast<uint8_t *>(av_malloc(65536));
-    if (!outBuf) { error_out = "Sin memoria para buffer de salida."; cleanup(); return false; }
-    outAvio = avio_alloc_context(outBuf, 65536, 1, &outIo, nullptr, remuxWriteFd, remuxSeekFd);
-    if (!outAvio) { av_free(outBuf); error_out = "Error creando AVIO de salida."; cleanup(); return false; }
-    outCtx->pb = outAvio;
-    outCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
+    if (useRealFile) {
+        if (avio_open(&outCtx->pb, out_path, AVIO_FLAG_WRITE) < 0) {
+            error_out = "No se pudo abrir el archivo MP4 temporal para escritura.";
+            cleanup();
+            return false;
+        }
+    } else {
+        auto *outBuf = static_cast<uint8_t *>(av_malloc(65536));
+        if (!outBuf) { error_out = "Sin memoria para buffer de salida."; cleanup(); return false; }
+        outAvio = avio_alloc_context(outBuf, 65536, 1, &outIo, nullptr, remuxWriteFd, remuxSeekFd);
+        if (!outAvio) { av_free(outBuf); error_out = "Error creando AVIO de salida."; cleanup(); return false; }
+        outCtx->pb = outAvio;
+        outCtx->flags |= AVFMT_FLAG_CUSTOM_IO;
+    }
 
+    const bool isMpegTsIn = (inCtx->iformat && inCtx->iformat->name &&
+                             std::strstr(inCtx->iformat->name, "mpegts") != nullptr);
     std::vector<int> streamMap(inCtx->nb_streams, -1);
     std::vector<int64_t> lastDts;
     int mappedCount = 0;
@@ -510,13 +563,37 @@ bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
         AVStream *inSt = inCtx->streams[i];
         const auto type = inSt->codecpar->codec_type;
         if (type != AVMEDIA_TYPE_VIDEO && type != AVMEDIA_TYPE_AUDIO) continue;
+        if (inSt->codecpar->codec_id == AV_CODEC_ID_NONE) continue;
         AVStream *outSt = avformat_new_stream(outCtx, nullptr);
-        if (!outSt) continue;
-        if (avcodec_parameters_copy(outSt->codecpar, inSt->codecpar) < 0) continue;
+        if (!outSt) {
+            error_out = "No se pudo asignar pista de salida MP4.";
+            cleanup();
+            return false;
+        }
+        if (avcodec_parameters_copy(outSt->codecpar, inSt->codecpar) < 0) {
+            error_out = "No se pudieron copiar parámetros del códec al contenedor MP4.";
+            cleanup();
+            return false;
+        }
         outSt->codecpar->codec_tag = 0;
         outSt->time_base = inSt->time_base;
         streamMap[i] = outSt->index;
         lastDts.push_back(AV_NOPTS_VALUE);
+        AVBSFContext *bsf = nullptr;
+        if (isMpegTsIn && type == AVMEDIA_TYPE_AUDIO && inSt->codecpar->codec_id == AV_CODEC_ID_AAC) {
+            const AVBitStreamFilter *filter = av_bsf_get_by_name("aac_adtstoasc");
+            if (filter && av_bsf_alloc(filter, &bsf) >= 0) {
+                if (avcodec_parameters_copy(bsf->par_in, inSt->codecpar) >= 0 &&
+                    av_bsf_init(bsf) >= 0) {
+                    avcodec_parameters_copy(outSt->codecpar, bsf->par_out);
+                    outSt->codecpar->codec_tag = 0;
+                } else {
+                    av_bsf_free(&bsf);
+                    bsf = nullptr;
+                }
+            }
+        }
+        bsfs.push_back(bsf);
         ++mappedCount;
     }
     if (mappedCount == 0) {
@@ -526,7 +603,8 @@ bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
     }
 
     AVDictionary *opts = nullptr;
-    av_dict_set(&opts, "movflags", "+faststart+write_colr", 0);
+    // +faststart requires reopening targetUrl on disk (only valid when useRealFile == true).
+    av_dict_set(&opts, "movflags", useRealFile ? "+faststart+write_colr" : "+write_colr", 0);
     int hdrRc = avformat_write_header(outCtx, &opts);
     av_dict_free(&opts);
     if (hdrRc < 0) {
@@ -538,6 +616,21 @@ bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
     pkt = av_packet_alloc();
     if (!pkt) { error_out = "Sin memoria para AVPacket."; cleanup(); return false; }
 
+    auto writePacket = [&](AVPacket *p, int outIdx, AVRational srcTb) -> bool {
+        AVStream *outSt = outCtx->streams[outIdx];
+        p->stream_index = outIdx;
+        av_packet_rescale_ts(p, srcTb, outSt->time_base);
+        p->pos = -1;
+        if (p->dts != AV_NOPTS_VALUE) {
+            if (lastDts[outIdx] != AV_NOPTS_VALUE && p->dts <= lastDts[outIdx]) {
+                p->dts = lastDts[outIdx] + 1;
+                if (p->pts != AV_NOPTS_VALUE && p->pts < p->dts) p->pts = p->dts;
+            }
+            lastDts[outIdx] = p->dts;
+        }
+        return av_interleaved_write_frame(outCtx, p) >= 0;
+    };
+
     int64_t pktCount = 0;
     while (av_read_frame(inCtx, pkt) >= 0) {
         const int inIdx = pkt->stream_index;
@@ -547,37 +640,51 @@ bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
         }
         const int outIdx = streamMap[inIdx];
         AVStream *inSt = inCtx->streams[inIdx];
-        AVStream *outSt = outCtx->streams[outIdx];
-        pkt->stream_index = outIdx;
-        av_packet_rescale_ts(pkt, inSt->time_base, outSt->time_base);
-        pkt->pos = -1;
-        if (pkt->dts != AV_NOPTS_VALUE) {
-            if (lastDts[outIdx] != AV_NOPTS_VALUE && pkt->dts <= lastDts[outIdx]) {
-                pkt->dts = lastDts[outIdx] + 1;
-                if (pkt->pts != AV_NOPTS_VALUE && pkt->pts < pkt->dts) pkt->pts = pkt->dts;
+        AVBSFContext *bsf = bsfs[outIdx];
+        if (bsf) {
+            if (av_bsf_send_packet(bsf, pkt) >= 0) {
+                while (av_bsf_receive_packet(bsf, pkt) == 0) {
+                    if (!writePacket(pkt, outIdx, bsf->time_base_out.den > 0 ? bsf->time_base_out : inSt->time_base)) {
+                        av_packet_unref(pkt);
+                        error_out = "Error escribiendo paquete AAC remuxeado a MP4.";
+                        cleanup();
+                        return false;
+                    }
+                    ++pktCount;
+                    av_packet_unref(pkt);
+                }
             }
-            lastDts[outIdx] = pkt->dts;
-        }
-        if (av_interleaved_write_frame(outCtx, pkt) < 0) {
             av_packet_unref(pkt);
-            error_out = "Error escribiendo paquete durante el remux MP4.";
-            cleanup();
-            return false;
+        } else {
+            if (!writePacket(pkt, outIdx, inSt->time_base)) {
+                av_packet_unref(pkt);
+                error_out = "Error escribiendo paquete durante el remux MP4.";
+                cleanup();
+                return false;
+            }
+            ++pktCount;
+            av_packet_unref(pkt);
         }
-        ++pktCount;
-        av_packet_unref(pkt);
     }
 
     if (av_write_trailer(outCtx) < 0) {
-        error_out = "Error finalizando el índice faststart del MP4.";
+        error_out = "Error finalizando el índice MP4.";
         cleanup();
         return false;
     }
-    avio_flush(outAvio);
-    if (outAvio->error < 0 || fsync(out_fd) != 0) {
-        error_out = "Error al volcar el archivo MP4 al almacenamiento.";
-        cleanup();
-        return false;
+    if (useRealFile) {
+        if (avio_closep(&outCtx->pb) < 0) {
+            error_out = "Error cerrando el archivo MP4 temporal.";
+            cleanup();
+            return false;
+        }
+    } else {
+        avio_flush(outAvio);
+        if (outAvio->error < 0 || fsync(out_fd) != 0) {
+            error_out = "Error al volcar el archivo MP4 al almacenamiento.";
+            cleanup();
+            return false;
+        }
     }
     if (out_packets) *out_packets = pktCount;
     if (out_duration_ms && inCtx->duration != AV_NOPTS_VALUE && inCtx->duration > 0) {
@@ -586,4 +693,16 @@ bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
     ok = true;
     cleanup();
     return ok;
+}
+
+bool android_ffmpeg_remux_fd(int in_fd, int out_fd, const char *in_ext_hint,
+                             std::string &error_out, int64_t *out_packets,
+                             int64_t *out_duration_ms) {
+    return android_ffmpeg_remux_impl(in_fd, out_fd, nullptr, in_ext_hint, error_out, out_packets, out_duration_ms);
+}
+
+bool android_ffmpeg_remux_to_file(int in_fd, const char *out_path, const char *in_ext_hint,
+                                  std::string &error_out, int64_t *out_packets,
+                                  int64_t *out_duration_ms) {
+    return android_ffmpeg_remux_impl(in_fd, -1, out_path, in_ext_hint, error_out, out_packets, out_duration_ms);
 }

@@ -660,7 +660,14 @@ public final class ObsHost {
         File[] files = directory.listFiles();
         if (files == null) return;
         for (File file : files) {
-            if (file.isFile() && file.getName().endsWith(".mp4") && completedMp4(file)) onRecordingFinished(file.getAbsolutePath());
+            if (!file.isFile() || file.length() < 4096) continue;
+            String low = file.getName().toLowerCase(Locale.US);
+            if (low.endsWith(".m3u8")) continue; // Keep HLS VOD playlists alongside their .ts segments
+            if ((low.endsWith(".mp4") || low.endsWith(".mov")) && completedMp4(file)) {
+                onRecordingFinished(file.getAbsolutePath());
+            } else if (low.endsWith(".mkv") || low.endsWith(".ts") || low.endsWith(".flv")) {
+                onRecordingFinished(file.getAbsolutePath());
+            }
         }
     }
 
@@ -707,10 +714,16 @@ public final class ObsHost {
             for (int i = 0; i < extractor.getTrackCount(); i++) {
                 android.media.MediaFormat format = extractor.getTrackFormat(i);
                 String mime = format.getString(android.media.MediaFormat.KEY_MIME);
-                if (mime != null && mime.startsWith("video/") && format.containsKey(android.media.MediaFormat.KEY_DURATION)
-                        && format.getLong(android.media.MediaFormat.KEY_DURATION) > 0) return true;
+                if (mime != null && mime.startsWith("video/")) {
+                    if (format.containsKey(android.media.MediaFormat.KEY_DURATION)
+                            && format.getLong(android.media.MediaFormat.KEY_DURATION) > 0) return true;
+                    // Crash-recovered fragmented Hybrid MP4/MOV (`empty_moov`) may report duration=0
+                    // while still containing playable video samples in `moof` fragments.
+                    extractor.selectTrack(i);
+                    if (extractor.getSampleTime() >= 0) return true;
+                }
             }
-        } catch (Exception error) { Log.w(TAG, "Incomplete MP4 retained: " + file.getName()); }
+        } catch (Exception error) { Log.w(TAG, "Incomplete MP4/MOV retained: " + file.getName()); }
         finally { extractor.release(); }
         return false;
     }
@@ -719,6 +732,8 @@ public final class ObsHost {
         String name = file.getName().toLowerCase(java.util.Locale.US);
         if (name.endsWith(".mkv")) return "video/x-matroska";
         if (name.endsWith(".flv")) return "video/x-flv";
+        if (name.endsWith(".mov")) return "video/quicktime";
+        if (name.endsWith(".ts")) return "video/mp2t";
         return "video/mp4";
     }
 

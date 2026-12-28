@@ -59,22 +59,31 @@ final class ObsQuickTiles {
                     st.optBoolean("recording", false),
                     st.optBoolean("replayActive", false)
                 );
+                WebRemoteServer.setHlsLanEnabled(ctx, st.optBoolean("hlsLanActive", false));
             } catch (Throwable ignored) {}
         });
     }
 
     static boolean executeOrLaunch(TileService tileService, String liveAction, String launchAction) {
         Context app = tileService.getApplicationContext();
-        if (FlutterStudioActivity.isEngineAlive()) {
-            Intent svc = new Intent(app, CaptureService.class).setAction(CaptureService.QUICK_ACTION)
-                .putExtra(EXTRA_QUICK_ACTION, liveAction);
-            try {
-                app.startService(svc);
-            } catch (Throwable t) {
+        boolean flutterAlive = FlutterStudioActivity.isEngineAlive();
+        boolean qtAlive = QtObsActivity.getActiveInstance() != null;
+        if (flutterAlive || qtAlive) {
+            EngineRuntime.EXECUTOR.execute(() -> {
                 try {
-                    app.startForegroundService(svc);
+                    if (ACTION_TOGGLE_STREAM.equals(liveAction) || ACTION_START_STREAM.equals(liveAction)
+                            || ACTION_TOGGLE_RECORD.equals(liveAction) || ACTION_START_RECORD.equals(liveAction)) {
+                        CaptureService.prepareOutput();
+                    }
+                    String payload = new JSONObject().put("action", liveAction).toString();
+                    if (flutterAlive) {
+                        NativeBridge.flutterExecuteAction(payload);
+                    } else {
+                        NativeBridge.remoteExecuteAction(payload);
+                    }
+                    syncFromNativeAsync(app);
                 } catch (Throwable ignored) {}
-            }
+            });
             return true;
         }
         Intent launch = new Intent(app, LauncherActivity.class)

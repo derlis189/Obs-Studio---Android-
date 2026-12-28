@@ -84,7 +84,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
   @override
   void initState() {
     super.initState();
-    _cfg = widget.initialSettings;
+    _cfg = ObsDirectSettings.fromJson(widget.initialSettings.toJson());
     _uiMode = widget.initialUiMode;
     _operatorDock = widget.operatorDockEnabled;
     _oneHand = widget.oneHandEnabled;
@@ -690,6 +690,38 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               ),
                             ),
                           ),
+                        if (_cfg.platform == 'hls_lan' && _hlsBaseUrl.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.panelRaised,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: const Color(0xFF14B8A6).withValues(alpha: .45),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.wifi_tethering_rounded,
+                                  size: 16,
+                                  color: Color(0xFF14B8A6),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'URL LAN en vivo (VLC/Safari): ${_hlsBaseUrl}live.m3u8',
+                                    style: const TextStyle(fontSize: 11.5),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 6),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
@@ -809,33 +841,55 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         if (_cfg.encoder == 'android_mediacodec_hevc' ||
                             _cfg.encoder == 'android_mediacodec_av1') ...[
                           const SizedBox(height: 8),
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('HDR 10-bit (Main10 · BT.2020)'),
-                            subtitle: const Text(
-                              'Codificación 10-bit PQ/HLG en dispositivos compatibles (fallback automático a 8-bit SDR)',
-                            ),
-                            value: _cfg.hdr10,
-                            onChanged: (v) => setState(() => _cfg.hdr10 = v),
+                          Builder(
+                            builder: (_) {
+                              final capKey = _cfg.encoder == 'android_mediacodec_av1'
+                                  ? 'av1'
+                                  : 'hevc';
+                              final capMap = _encoderCaps[capKey] is Map
+                                  ? _encoderCaps[capKey] as Map
+                                  : null;
+                              final hdrSupported =
+                                  capMap == null || capMap['hdr10'] == true;
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  SwitchListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: const Text('HDR 10-bit (Main10 · BT.2020)'),
+                                    subtitle: Text(
+                                      hdrSupported
+                                          ? 'Codificación 10-bit PQ/HLG en dispositivos compatibles (fallback automático a 8-bit SDR)'
+                                          : 'Este dispositivo no anuncia perfil 10-bit HDR hardware para ${capKey.toUpperCase()}',
+                                    ),
+                                    value: hdrSupported ? _cfg.hdr10 : false,
+                                    onChanged: hdrSupported
+                                        ? (v) => setState(() => _cfg.hdr10 = v)
+                                        : null,
+                                  ),
+                                  if (hdrSupported && _cfg.hdr10)
+                                    SegmentedButton<String>(
+                                      segments: const [
+                                        ButtonSegment(
+                                          value: 'pq',
+                                          label: Text('Rec.2100 PQ (ST.2084)'),
+                                        ),
+                                        ButtonSegment(
+                                          value: 'hlg',
+                                          label: Text('Rec.2100 HLG'),
+                                        ),
+                                      ],
+                                      selected: {
+                                        _cfg.hdrTransfer == 'hlg' ? 'hlg' : 'pq',
+                                      },
+                                      onSelectionChanged: (s) => setState(
+                                        () => _cfg.hdrTransfer = s.first,
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
                           ),
-                          if (_cfg.hdr10)
-                            SegmentedButton<String>(
-                              segments: const [
-                                ButtonSegment(
-                                  value: 'pq',
-                                  label: Text('Rec.2100 PQ (ST.2084)'),
-                                ),
-                                ButtonSegment(
-                                  value: 'hlg',
-                                  label: Text('Rec.2100 HLG'),
-                                ),
-                              ],
-                              selected: {
-                                _cfg.hdrTransfer == 'hlg' ? 'hlg' : 'pq',
-                              },
-                              onSelectionChanged: (s) =>
-                                  setState(() => _cfg.hdrTransfer = s.first),
-                            ),
                         ],
                         const SizedBox(height: 8),
                         SwitchListTile(

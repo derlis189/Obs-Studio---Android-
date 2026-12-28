@@ -18,8 +18,7 @@ public final class StreamQuickTileService extends TileService {
     public void onClick() {
         super.onClick();
         if (ObsQuickTiles.executeOrLaunch(this, ObsQuickTiles.ACTION_TOGGLE_STREAM, ObsQuickTiles.ACTION_START_STREAM)) {
-            ObsQuickTiles.sStreamingActive = !ObsQuickTiles.sStreamingActive;
-            renderTile();
+            ObsQuickTiles.syncFromNativeAsync(this);
         }
     }
 

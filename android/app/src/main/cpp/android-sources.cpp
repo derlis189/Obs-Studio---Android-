@@ -983,7 +983,9 @@ uint32_t gpu_source_get_height(void *data)
 bool blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, int h, int kind)
 {
     if (!ahb || w <= 0 || h <= 0) return false;
-    const bool transient_img = (kind == 2); // Fresh EGLImage per screen frame avoids stale Adreno UBWC metadata & pinned BufferQueue slots
+    // Fresh transient EGLImage per frame for Camera2 (kind==0) & Screen (kind==2) prevents
+    // pinning AHardwareBuffer refs across ImageReader close/reconfigure (zero abandonLocked storms & GL mtrack leaks).
+    const bool transient_img = (kind == 0 || kind == 2);
     const bool copied = gpu.blit(ahb, uint32_t(w), uint32_t(h), AndroidOesBlitMode::OpaqueLinear, transient_img);
     if (copied && !gpu.logged_active) {
         gpu.logged_active = true;
@@ -1070,7 +1072,9 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
     if (inst->kind == 2 && inst->show_touch_cursor.load(std::memory_order_relaxed)) {
         const uint64_t last_ns = g_touch_cursor_ns.load(std::memory_order_relaxed);
         const uint64_t now_t = os_gettime_ns();
-        const bool pressed = g_touch_cursor_pressed.load(std::memory_order_relaxed);
+        const bool raw_pressed = g_touch_cursor_pressed.load(std::memory_order_relaxed);
+        // Hard 5s staleness cap prevents a missed ACTION_UP on app switch from freezing the dot on stream.
+        const bool pressed = raw_pressed && last_ns > 0 && now_t >= last_ns && (now_t - last_ns) < 5000000000ULL;
         if (last_ns > 0 && now_t >= last_ns && (pressed || (now_t - last_ns) < 1800000000ULL)) {
             const float fade = pressed ? 1.0f : std::max(0.0f, 1.0f - float(now_t - last_ns) / 1800000000.0f);
             const float cx = std::clamp(g_touch_cursor_x.load(std::memory_order_relaxed), 0.0f, 1.0f) * float(gpu.tex_w);
@@ -1080,9 +1084,10 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
             const float inner_r = base_r * 0.42f;
             gs_effect_t *solid = obs_get_base_effect(OBS_EFFECT_SOLID);
             if (solid) {
+                gs_enable_framebuffer_srgb(false);
                 gs_blend_state_push();
                 gs_enable_blending(true);
-                gs_blend_function(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA);
+                gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
                 gs_eparam_t *cparam = gs_effect_get_param_by_name(solid, "color");
                 struct vec4 outer_col{};
                 vec4_set(&outer_col, 0.15f, 0.78f, 1.0f, 0.35f * fade);
@@ -1113,6 +1118,7 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
                     gs_render_stop(GS_TRIS);
                 }
                 gs_blend_state_pop();
+                gs_enable_framebuffer_srgb(linear_srgb);
             }
         }
     }
