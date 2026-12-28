@@ -194,6 +194,8 @@ std::string build_multistream_state_json()
         std::string id = t.value("id", "");
         bool active = !id.empty() && obs_android_multistream_is_active(id.c_str());
         bool reconn = !id.empty() && obs_android_multistream_is_reconnecting(id.c_str());
+        char errBuf[512] = {};
+        if (!id.empty()) obs_android_multistream_get_last_error(id.c_str(), errBuf, sizeof(errBuf));
         if (active) ++extraActive;
         outTargets.push_back({
             {"id", id},
@@ -203,20 +205,66 @@ std::string build_multistream_state_json()
             {"bitrate", t.value("bitrate", 4000)},
             {"vertical", t.value("vertical", false)},
             {"active", active},
-            {"reconnecting", reconn}
+            {"reconnecting", reconn},
+            {"lastError", std::string(errBuf)}
         });
     }
     const auto &vc = cfg["vertical"];
     bool vertActive = obs_android_vertical_is_streaming();
     bool vertReconn = obs_android_vertical_is_reconnecting();
+    char vertErrBuf[512] = {};
+    obs_android_vertical_get_last_error(vertErrBuf, sizeof(vertErrBuf));
     if (vertActive || vertReconn) ++extraActive;
     if (obs_android_vertical_is_recording()) ++extraActive;
     if (obs_android_vertical_is_backtrack_active()) ++extraActive;
     auto vertical = flutter_vertical::state(vc);
     vertical["active"] = vertActive;
     vertical["reconnecting"] = vertReconn;
+    vertical["lastError"] = std::string(vertErrBuf);
     json resp = {{"targets", outTargets}, {"vertical", vertical}, {"extraActiveCount", extraActive}};
     return resp.dump();
+}
+
+bool validate_ms_rtmp_endpoint(const std::string &server, const std::string &key,
+                               const std::string &label, std::string &errOut)
+{
+    if (server.empty()) {
+        errOut = label + ": Falta configurar la URL del servidor.";
+        return false;
+    }
+    const bool okScheme = (server.rfind("rtmp://", 0) == 0 ||
+                           server.rfind("rtmps://", 0) == 0 ||
+                           server.rfind("rist://", 0) == 0);
+    if (!okScheme) {
+        errOut = label + ": La URL debe comenzar con rtmp://, rtmps:// o rist://.";
+        return false;
+    }
+    const size_t schemePos = server.find("://");
+    const std::string rest = (schemePos != std::string::npos) ? server.substr(schemePos + 3) : std::string{};
+    const size_t slashPos = rest.find('/');
+    const std::string host = (slashPos == std::string::npos) ? rest : rest.substr(0, slashPos);
+    if (host.empty() || host.find_first_of(" \t\r\n") != std::string::npos) {
+        errOut = label + ": La URL del servidor está incompleta.";
+        return false;
+    }
+    const bool isRtmp = (server.rfind("rtmp://", 0) == 0 || server.rfind("rtmps://", 0) == 0);
+    if (isRtmp && key.empty()) {
+        int segments = 0;
+        if (slashPos != std::string::npos) {
+            size_t i = slashPos + 1;
+            while (i < rest.size()) {
+                while (i < rest.size() && rest[i] == '/') ++i;
+                if (i >= rest.size()) break;
+                ++segments;
+                while (i < rest.size() && rest[i] != '/') ++i;
+            }
+        }
+        if ((!server.empty() && server.back() == '/') || segments < 2) {
+            errOut = label + ": Falta la clave de transmisión (Stream Key).";
+            return false;
+        }
+    }
+    return true;
 }
 
 // Resolve a source or filter on a source; caller MUST obs_source_release the returned pointer!
@@ -452,12 +500,22 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
         }
     } else if (act == "start_target") {
         std::string id = req.value("id", "");
+        bool found = false;
         for (const auto &t : cfg["targets"]) {
             if (t.is_object() && t.value("id", "") == id) {
+                found = true;
                 if (obs_android_multistream_is_active(id.c_str())) {
                     ok = true;
                     break;
                 }
+                const std::string tName = t.value("name", id);
+                const std::string tSrv = t.value("server", "");
+                const std::string tKey = t.value("key", "");
+                if (!validate_ms_rtmp_endpoint(tSrv, tKey, tName, err)) {
+                    obs_flutter_report_stream_error(err);
+                    break;
+                }
+                obs_android_multistream_set_target_label(id.c_str(), tName.c_str());
                 const auto &vc = cfg["vertical"];
                 int vw = vc.value("res", 0) == 1 ? 1080 : 720;
                 int vh = vc.value("res", 0) == 1 ? 1920 : 1280;
@@ -466,16 +524,24 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
                 std::string curScene = resolve_scene(vc);
                 ok = obs_android_multistream_start_target_ex(
                     id.c_str(),
-                    t.value("server", "").c_str(),
-                    t.value("key", "").c_str(),
+                    tSrv.c_str(),
+                    tKey.c_str(),
                     t.value("bitrate", 4000),
                     t.value("vertical", false),
                     vw, vh, curScene.c_str(), fit);
-                if (!ok) err = "No se pudo conectar con " + t.value("name", id);
+                if (!ok) {
+                    char errBuf[512] = {};
+                    obs_android_multistream_get_last_error(id.c_str(), errBuf, sizeof(errBuf));
+                    err = errBuf[0]
+                        ? (tName + ": " + std::string(errBuf))
+                        : ("No se pudo conectar con " + tName + ". Verifica servidor, clave y conexión.");
+                    obs_flutter_report_stream_error(err);
+                }
                 android_sync_broadcast_keepalive();
                 break;
             }
         }
+        if (!found && err.empty()) err = "Destino multistream no encontrado.";
     } else if (act == "stop_target") {
         std::string id = req.value("id", "");
         if (!id.empty()) {
@@ -510,8 +576,8 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
         const auto &vc = cfg["vertical"];
         std::string srv = vc.value("server", "");
         std::string key = vc.value("key", "");
-        if (srv.empty()) {
-            err = "Configura el servidor de Vertical 9:16 primero.";
+        if (!validate_ms_rtmp_endpoint(srv, key, "Salida Vertical 9:16", err)) {
+            obs_flutter_report_stream_error(err);
         } else if (obs_android_vertical_is_streaming()) {
             ok = true;
         } else {
@@ -522,7 +588,14 @@ Java_org_obsandroid_port_NativeBridge_flutterMultistreamAction(JNIEnv *env, jcla
             push_vertical_params_from_cfg(vc);
             std::string sc = resolve_scene(vc);
             ok = obs_android_vertical_start_stream(srv.c_str(), key.c_str(), vw, vh, br, sc.c_str(), fit);
-            if (!ok) err = "No se pudo iniciar la transmisión Vertical 9:16.";
+            if (!ok) {
+                char vertErrBuf[512] = {};
+                obs_android_vertical_get_last_error(vertErrBuf, sizeof(vertErrBuf));
+                err = vertErrBuf[0]
+                    ? ("Salida Vertical 9:16: " + std::string(vertErrBuf))
+                    : "No se pudo iniciar la transmisión Vertical 9:16. Verifica servidor, clave y conexión.";
+                obs_flutter_report_stream_error(err);
+            }
             android_sync_broadcast_keepalive();
         }
     } else if (act == "stop_vertical") {
@@ -905,6 +978,11 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
                         tf.bounds_alignment = OBS_ALIGN_CENTER;
                         tf.bounds_type = OBS_BOUNDS_SCALE_INNER;
                         obs_sceneitem_set_info2(item, &tf);
+                        const char *sid = obs_source_get_id(newSrc);
+                        if (sid && (std::strcmp(sid, "android_camera") == 0 ||
+                                    std::strcmp(sid, "android_usb_camera") == 0)) {
+                            obs_sceneitem_set_scale_filter(item, OBS_SCALE_BICUBIC);
+                        }
                     }
                     createdName = nm;
                     obs_flutter_save_collection_merged();
@@ -967,6 +1045,13 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
                 tf.bounds_alignment = OBS_ALIGN_CENTER;
                 tf.bounds_type = OBS_BOUNDS_SCALE_INNER;
                 obs_sceneitem_set_info2(it, &tf);
+                obs_source_t *src = obs_sceneitem_get_source(it);
+                const char *sid = src ? obs_source_get_id(src) : nullptr;
+                if (sid && (std::strcmp(sid, "android_camera") == 0 ||
+                            std::strcmp(sid, "android_usb_camera") == 0) &&
+                    obs_sceneitem_get_scale_filter(it) == OBS_SCALE_DISABLE) {
+                    obs_sceneitem_set_scale_filter(it, OBS_SCALE_BICUBIC);
+                }
                 obs_flutter_save_collection_merged();
                 ok = true;
             }

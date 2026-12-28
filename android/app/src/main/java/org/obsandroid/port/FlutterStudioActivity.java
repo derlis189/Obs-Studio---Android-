@@ -631,6 +631,27 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 break;
             }
 
+            case "uiPrefs": {
+                SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                String tcThemeArg = call.argument("tcTheme");
+                Boolean dockArg = call.argument("operatorDock");
+                if (tcThemeArg != null || dockArg != null) {
+                    SharedPreferences.Editor ed = prefs.edit();
+                    if (tcThemeArg != null && !tcThemeArg.isEmpty()) {
+                        ed.putString("tc_ui_theme", tcThemeArg);
+                    }
+                    if (dockArg != null) {
+                        ed.putBoolean("tc_operator_dock", dockArg);
+                    }
+                    ed.apply();
+                }
+                Map<String, Object> out = new HashMap<>();
+                out.put("tcTheme", prefs.getString("tc_ui_theme", "dark"));
+                out.put("operatorDock", prefs.getBoolean("tc_operator_dock", true));
+                result.success(out);
+                break;
+            }
+
             case "openWebRemoteQr":
                 WebRemoteServer.showQrDialog(FlutterStudioActivity.this);
                 result.success(null);

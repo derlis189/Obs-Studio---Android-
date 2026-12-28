@@ -11,8 +11,13 @@ import '../theme/obs_theme.dart';
 /// Flutter controls for the graphics rendered by LiveGraphicsManager.
 class LiveGraphicsPanel extends StatefulWidget {
   final ObsThemePalette palette;
+  final int? singleSectionIndex;
 
-  const LiveGraphicsPanel({super.key, required this.palette});
+  const LiveGraphicsPanel({
+    super.key,
+    required this.palette,
+    this.singleSectionIndex,
+  });
 
   @override
   State<LiveGraphicsPanel> createState() => _LiveGraphicsPanelState();
@@ -1199,6 +1204,31 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
   Widget build(BuildContext context) {
     if (_loading) {
       return Center(child: CircularProgressIndicator(color: _p.primaryLight));
+    }
+    final single = widget.singleSectionIndex;
+    if (single != null) {
+      final child = switch (single.clamp(0, 4)) {
+        0 => _scoreboardPanel(),
+        1 => _lowerThirdPanel(),
+        2 => _timerPanel(),
+        3 => _biblePanel(),
+        _ => _advancedTitlePanel(),
+      };
+      return Column(
+        children: [
+          if (_error.isNotEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              color: _p.liveRed.withValues(alpha: .12),
+              child: Text(
+                _error,
+                style: TextStyle(color: _p.liveRed, fontSize: 11),
+              ),
+            ),
+          Expanded(child: child),
+        ],
+      );
     }
     return Column(
       children: [

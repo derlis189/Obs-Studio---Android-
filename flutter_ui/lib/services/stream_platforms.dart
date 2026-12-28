@@ -17,6 +17,15 @@ class StreamPlatformPreset {
     required this.accent,
     required this.icon,
   });
+
+  /// True when the platform has a fixed/official ingest URL that the user can
+  /// load with one tap (e.g. YouTube, Facebook, Twitch, Kick).
+  bool get hasOfficialServer =>
+      defaultServer.isNotEmpty &&
+      defaultServer != 'rtmp://' &&
+      defaultServer != 'srt://' &&
+      defaultServer != 'rist://' &&
+      defaultServer != 'https://';
 }
 
 const List<StreamPlatformPreset> kStreamPlatforms = [
@@ -63,15 +72,15 @@ const List<StreamPlatformPreset> kStreamPlatforms = [
   StreamPlatformPreset(
     id: 'custom_rtmp',
     label: 'RTMP / RTMPS',
-    defaultServer: 'rtmp://',
-    serverHint: 'rtmp:// o rtmps://...',
+    defaultServer: '',
+    serverHint: 'rtmp:// o rtmps://servidor/app',
     accent: Color(0xFF38BDF8),
     icon: Icons.dns_rounded,
   ),
   StreamPlatformPreset(
     id: 'srt',
     label: 'SRT',
-    defaultServer: 'srt://',
+    defaultServer: '',
     serverHint: 'srt://host:puerto',
     accent: Color(0xFFF59E0B),
     icon: Icons.router_rounded,
@@ -79,7 +88,7 @@ const List<StreamPlatformPreset> kStreamPlatforms = [
   StreamPlatformPreset(
     id: 'rist',
     label: 'RIST',
-    defaultServer: 'rist://',
+    defaultServer: '',
     serverHint: 'rist://host:puerto?buffer=500',
     accent: Color(0xFF10B981),
     icon: Icons.settings_input_antenna_rounded,
@@ -87,7 +96,7 @@ const List<StreamPlatformPreset> kStreamPlatforms = [
   StreamPlatformPreset(
     id: 'whip',
     label: 'WHIP (WebRTC)',
-    defaultServer: 'https://',
+    defaultServer: '',
     serverHint: 'https://servidor/whip (Bearer Token en Clave)',
     accent: Color(0xFF06B6D4),
     icon: Icons.speed_rounded,
@@ -102,18 +111,20 @@ StreamPlatformPreset presetForId(String id) {
 }
 
 /// Repairs legacy/invalid preset URLs (e.g. YouTube RTMPS hostname mismatch on
-/// `a.rtmp.youtube.com` instead of `a.rtmps.youtube.com:443`) and fills the
-/// verified default URL when a known platform is selected with an empty server.
-String normalizeStreamServer(String raw, {String? platformId}) {
+/// `a.rtmp.youtube.com` instead of `a.rtmps.youtube.com:443`).
+///
+/// By default (`fillDefault: false`) empty strings remain empty so platforms
+/// start blank the first time until the user loads or enters a server.
+String normalizeStreamServer(
+  String raw, {
+  String? platformId,
+  bool fillDefault = false,
+}) {
   final s = raw.trim();
   if (s.isEmpty) {
-    if (platformId != null) {
+    if (fillDefault && platformId != null) {
       final p = presetForId(platformId);
-      if (p.defaultServer.isNotEmpty &&
-          p.defaultServer != 'rtmp://' &&
-          p.defaultServer != 'srt://' &&
-          p.defaultServer != 'rist://' &&
-          p.defaultServer != 'https://') {
+      if (p.hasOfficialServer) {
         return p.defaultServer;
       }
     }
@@ -139,4 +150,141 @@ String normalizeStreamServer(String raw, {String? platformId}) {
     return 'rtmps://fa723fc1b171.global-contribute.live-video.net:443/app';
   }
   return s;
+}
+
+/// Validates a streaming destination before invoking native libobs so the user
+/// immediately receives a clear Spanish reason instead of silent failure.
+String? validateStreamEndpoint({
+  required String server,
+  required String key,
+  String platformId = 'custom_rtmp',
+  bool allowSrtAndWhip = true,
+}) {
+  final srv = server.trim();
+  final ky = key.trim();
+  if (srv.isEmpty) {
+    return 'Falta configurar el servidor de transmisión. Ingresa la URL y la clave antes de transmitir.';
+  }
+  final lower = srv.toLowerCase();
+  final isRtmp = lower.startsWith('rtmp://') || lower.startsWith('rtmps://');
+  final isRist = lower.startsWith('rist://');
+  final isSrt = lower.startsWith('srt://');
+  final isWhip =
+      lower.startsWith('whip://') ||
+      lower.startsWith('https://') ||
+      lower.startsWith('http://');
+
+  final schemeOk =
+      isRtmp || isRist || (allowSrtAndWhip && (isSrt || isWhip));
+  if (!schemeOk) {
+    return allowSrtAndWhip
+        ? 'La URL del servidor no es válida. Debe empezar con rtmp://, rtmps://, srt://, rist:// o https://.'
+        : 'La URL del servidor no es válida. Debe empezar con rtmp://, rtmps:// o rist://.';
+  }
+
+  final schemeIdx = srv.indexOf('://');
+  final rest = schemeIdx >= 0 ? srv.substring(schemeIdx + 3) : '';
+  final slashIdx = rest.indexOf('/');
+  final host = slashIdx >= 0 ? rest.substring(0, slashIdx) : rest;
+  if (host.isEmpty || RegExp(r'\s').hasMatch(host)) {
+    return 'La URL del servidor está incompleta. Escribe la dirección completa (ej. rtmps://servidor/app).';
+  }
+
+  if (isRtmp && ky.isEmpty) {
+    const knownKeyPlatforms = {
+      'youtube',
+      'facebook',
+      'twitch',
+      'kick',
+      'tiktok',
+    };
+    final segments = slashIdx >= 0
+        ? rest
+              .substring(slashIdx + 1)
+              .split('/')
+              .where((seg) => seg.isNotEmpty)
+              .length
+        : 0;
+    if (knownKeyPlatforms.contains(platformId) ||
+        srv.endsWith('/') ||
+        segments < 2) {
+      return 'Falta la clave de transmisión (Stream Key). Ingresa tu clave antes de transmitir.';
+    }
+  }
+  return null;
+}
+
+/// Formats raw libobs / librtmp / validator errors into clear Spanish user copy
+/// with actionable troubleshooting advice.
+({String title, String message, String hint}) formatStreamError(
+  String rawError,
+) {
+  final msg = rawError.trim();
+  final lower = msg.toLowerCase();
+
+  if (lower.contains('falta la clave') || lower.contains('stream key')) {
+    return (
+      title: 'Falta la clave de transmisión',
+      message: msg,
+      hint: 'Abre Emisión, pega la clave (Stream Key) de tu plataforma y vuelve a intentar.',
+    );
+  }
+  if (lower.contains('falta configurar') ||
+      lower.contains('sin servidor') ||
+      lower.contains('url del servidor') ||
+      lower.contains('bad path') ||
+      lower.contains('invalid path')) {
+    return (
+      title: 'Servidor de transmisión inválido',
+      message: msg.isNotEmpty
+          ? msg
+          : 'La dirección del servidor de transmisión es inválida o está incompleta.',
+      hint: 'Revisa que la URL comience con rtmps:// o rtmp:// y no tenga espacios extra.',
+    );
+  }
+  if (lower.contains('invalid stream') ||
+      lower.contains('rechazó la transmisión') ||
+      lower.contains('unauthorized') ||
+      lower.contains('403') ||
+      lower.contains('401') ||
+      lower.contains('publish') && lower.contains('reject')) {
+    return (
+      title: 'Clave o canal rechazado por el servidor',
+      message: msg,
+      hint: 'Verifica que la clave de emisión sea correcta, no haya expirado y que tu cuenta tenga habilitadas las transmisiones en vivo.',
+    );
+  }
+  if (lower.contains('codificador') ||
+      lower.contains('encoder') ||
+      lower.contains('mediacodec')) {
+    return (
+      title: 'Error del codificador de video/audio',
+      message: msg,
+      hint: 'Prueba usar H.264 (MediaCodec GPU), bajar el bitrate o usar 1080p/720p a 30 FPS.',
+    );
+  }
+  if (lower.contains('connect') ||
+      lower.contains('conectar') ||
+      lower.contains('timeout') ||
+      lower.contains('timed out') ||
+      lower.contains('dns') ||
+      lower.contains('host') ||
+      lower.contains('socket') ||
+      lower.contains('tls') ||
+      lower.contains('ssl') ||
+      lower.contains('disconnected') ||
+      lower.contains('perdió la conexión')) {
+    return (
+      title: 'No se pudo conectar al servidor',
+      message: msg,
+      hint: 'Comprueba tu conexión a internet (Wi-Fi / datos), la URL del servidor y que tu clave de stream esté vigente.',
+    );
+  }
+  return (
+    title: 'Problema al transmitir',
+    message: msg.isNotEmpty
+        ? msg
+        : 'La transmisión se detuvo de forma inesperada.',
+    hint: 'Verifica el servidor, la clave de transmisión y tu conexión a internet.',
+  );
 }

@@ -111,12 +111,14 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
 
   Future<void> _edit() async {
     final current = await widget.bridge.getMultistream();
+    final cfg = await widget.bridge.getSettings();
     if (!mounted) return;
     await showEditVerticalDialog(
       context: context,
       bridge: widget.bridge,
       palette: widget.palette,
       vert: current.vertical,
+      cfg: cfg,
     );
     if (mounted) await _reload();
   }
@@ -557,6 +559,24 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
           v.reconnecting
               ? 'Reconectando…'
               : 'En vivo · ${v.stats["stream_frames"]} cuadros · ${v.stats["stream_dropped"]} perdidos',
+        ),
+      if (v.lastError.trim().isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Container(
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: widget.palette.liveRed.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(
+                color: widget.palette.liveRed.withValues(alpha: 0.7),
+              ),
+            ),
+            child: Text(
+              v.lastError.trim(),
+              style: TextStyle(fontSize: 11.5, color: widget.palette.liveRed),
+            ),
+          ),
         ),
       if (v.recording) Text('Grabando · ${v.stats["rec_frames"]} cuadros'),
       SwitchListTile(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-multistream.h"
+#include "obs-flutter-engine.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
 #endif
@@ -43,6 +44,7 @@ struct MultiTarget {
     obs_encoder_t *v_enc{};
     obs_encoder_t *a_enc{};
     obs_output_t *output{};
+    std::string *stop_tag{};
     bool uses_vertical{false};
 };
 
@@ -108,8 +110,53 @@ struct BacktrackHolder {
 };
 
 std::mutex g_ms_mutex;
+std::mutex g_ms_error_mutex;
+std::map<std::string, std::string> g_ms_target_errors;
+std::map<std::string, std::string> g_ms_target_labels;
+std::string g_vert_stream_error;
 std::mutex g_active_bt_mutex;
 std::shared_ptr<BacktrackState> g_active_bt;
+
+void ms_target_stop_cb(void *param, calldata_t *cd)
+{
+    auto *idPtr = static_cast<std::string *>(param);
+    if (!idPtr) return;
+    const int64_t code = calldata_int(cd, "code");
+    const char *rawErr = calldata_string(cd, "last_error");
+    if (code != OBS_OUTPUT_SUCCESS) {
+        const std::string detail = (rawErr && *rawErr)
+            ? std::string(rawErr)
+            : obs_flutter_describe_stream_stop_code(code);
+        std::string label;
+        {
+            std::lock_guard<std::mutex> lock(g_ms_error_mutex);
+            g_ms_target_errors[*idPtr] = detail;
+            auto it = g_ms_target_labels.find(*idPtr);
+            label = (it != g_ms_target_labels.end() && !it->second.empty()) ? it->second : *idPtr;
+        }
+        obs_flutter_report_stream_error(label + ": " + detail);
+        blog(LOG_ERROR, "[android-multistream] Target '%s' stopped with code=%lld error='%s'",
+             idPtr->c_str(), (long long)code, detail.c_str());
+    }
+}
+
+void vert_stream_stop_cb(void *, calldata_t *cd)
+{
+    const int64_t code = calldata_int(cd, "code");
+    const char *rawErr = calldata_string(cd, "last_error");
+    if (code != OBS_OUTPUT_SUCCESS) {
+        const std::string detail = (rawErr && *rawErr)
+            ? std::string(rawErr)
+            : obs_flutter_describe_stream_stop_code(code);
+        {
+            std::lock_guard<std::mutex> lock(g_ms_error_mutex);
+            g_vert_stream_error = detail;
+        }
+        obs_flutter_report_stream_error("Salida Vertical 9:16: " + detail);
+        blog(LOG_ERROR, "[android-vertical] Vertical stream stopped with code=%lld error='%s'",
+             (long long)code, detail.c_str());
+    }
+}
 
 // Split concatenated Annex-B SPS+PPS (if present) so AMediaMuxer gets clean csd-0 / csd-1
 void split_annexb_csd(const std::vector<uint8_t> &csd, std::vector<uint8_t> &sps, std::vector<uint8_t> &pps)
@@ -489,10 +536,15 @@ void stop_and_wait_output(obs_output_t *out, int max_wait_ms = 1200) {
 void release_multi_target(MultiTarget &t)
 {
     if (t.output) {
+        if (t.stop_tag) {
+            signal_handler_disconnect(obs_output_get_signal_handler(t.output), "stop", ms_target_stop_cb, t.stop_tag);
+        }
         stop_and_wait_output(t.output, 600);
         obs_output_release(t.output);
         t.output = nullptr;
     }
+    delete t.stop_tag;
+    t.stop_tag = nullptr;
     if (t.v_enc) { obs_encoder_release(t.v_enc); t.v_enc = nullptr; }
     if (t.a_enc) { obs_encoder_release(t.a_enc); t.a_enc = nullptr; }
     if (t.service) { obs_service_release(t.service); t.service = nullptr; }
@@ -1362,6 +1414,10 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_s
     std::string norm_server = normalize_ms_server(server);
     if (!id || !*id || norm_server.empty() || !obs_initialized()) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
+    {
+        std::lock_guard<std::mutex> elock(g_ms_error_mutex);
+        g_ms_target_errors.erase(id);
+    }
 
     auto &t = g_targets[id];
     release_multi_target(t);
@@ -1411,6 +1467,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_s
         return false;
     }
 
+    t.stop_tag = new std::string(id);
+    signal_handler_connect(obs_output_get_signal_handler(t.output), "stop", ms_target_stop_cb, t.stop_tag);
     obs_output_set_video_encoder(t.output, t.v_enc);
     obs_output_set_audio_encoder(t.output, t.a_enc, 0);
     obs_output_set_service(t.output, t.service);
@@ -1419,6 +1477,14 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_s
     bool ok = obs_output_start(t.output);
     blog(LOG_INFO, "[android-multistream] Target '%s' (%s, vertical=%d) start=%d", id, server, use_vertical, ok);
     if (!ok) {
+        const char *rawErr = obs_output_get_last_error(t.output);
+        const std::string detail = (rawErr && *rawErr)
+            ? std::string(rawErr)
+            : std::string("No se pudo iniciar la conexión con el servidor. Verifica URL, clave e internet.");
+        {
+            std::lock_guard<std::mutex> elock(g_ms_error_mutex);
+            g_ms_target_errors[id] = detail;
+        }
         release_multi_target(t);
         g_targets.erase(id);
         maybe_teardown_vertical_canvas_locked();
@@ -1477,6 +1543,28 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_i
     return it != g_targets.end() && it->second.output && obs_output_reconnecting(it->second.output);
 }
 
+extern "C" __attribute__((visibility("default"))) void obs_android_multistream_set_target_label(
+    const char *id, const char *label)
+{
+    if (!id || !*id) return;
+    std::lock_guard<std::mutex> lock(g_ms_error_mutex);
+    g_ms_target_labels[id] = (label && *label) ? std::string(label) : std::string(id);
+}
+
+extern "C" __attribute__((visibility("default"))) bool obs_android_multistream_get_last_error(
+    const char *id, char *out_buf, size_t out_cap)
+{
+    if (!id || !*id || !out_buf || out_cap == 0) return false;
+    out_buf[0] = '\0';
+    std::lock_guard<std::mutex> lock(g_ms_error_mutex);
+    auto it = g_ms_target_errors.find(id);
+    if (it == g_ms_target_errors.end() || it->second.empty()) return false;
+    const size_t n = std::min(it->second.size(), out_cap - 1);
+    std::memcpy(out_buf, it->second.data(), n);
+    out_buf[n] = '\0';
+    return true;
+}
+
 extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_start_stream(
     const char *server, const char *key, int width, int height, int bitrate_kbps,
     const char *scene_name, int fit_mode)
@@ -1488,9 +1576,17 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
     std::lock_guard<std::mutex> lock(g_ms_mutex);
 
     if (g_vert.stream_out && obs_output_active(g_vert.stream_out)) return true;
+    {
+        std::lock_guard<std::mutex> elock(g_ms_error_mutex);
+        g_vert_stream_error.clear();
+    }
     if (!ensure_vertical_canvas_locked(width, height, scene_name, fit_mode)) return false;
 
-    if (g_vert.stream_out) { obs_output_release(g_vert.stream_out); g_vert.stream_out = nullptr; }
+    if (g_vert.stream_out) {
+        signal_handler_disconnect(obs_output_get_signal_handler(g_vert.stream_out), "stop", vert_stream_stop_cb, nullptr);
+        obs_output_release(g_vert.stream_out);
+        g_vert.stream_out = nullptr;
+    }
     if (g_vert.stream_venc) { obs_encoder_release(g_vert.stream_venc); g_vert.stream_venc = nullptr; }
     if (g_vert.stream_aenc) { obs_encoder_release(g_vert.stream_aenc); g_vert.stream_aenc = nullptr; }
     if (g_vert.stream_service) { obs_service_release(g_vert.stream_service); g_vert.stream_service = nullptr; }
@@ -1512,6 +1608,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
         maybe_teardown_vertical_canvas_locked();
         return false;
     }
+    signal_handler_connect(obs_output_get_signal_handler(g_vert.stream_out), "stop", vert_stream_stop_cb, nullptr);
     obs_output_set_video_encoder(g_vert.stream_out, g_vert.stream_venc);
     obs_output_set_audio_encoder(g_vert.stream_out, g_vert.stream_aenc, 0);
     obs_output_set_service(g_vert.stream_out, g_vert.stream_service);
@@ -1521,6 +1618,15 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_star
     blog(LOG_INFO, "[android-vertical] Vertical 9:16 stream (%dx%d -> %s) start=%d",
          g_vert.width, g_vert.height, server, ok);
     if (!ok) {
+        const char *rawErr = obs_output_get_last_error(g_vert.stream_out);
+        const std::string detail = (rawErr && *rawErr)
+            ? std::string(rawErr)
+            : std::string("No se pudo iniciar la transmisión vertical. Verifica servidor, clave e internet.");
+        {
+            std::lock_guard<std::mutex> elock(g_ms_error_mutex);
+            g_vert_stream_error = detail;
+        }
+        signal_handler_disconnect(obs_output_get_signal_handler(g_vert.stream_out), "stop", vert_stream_stop_cb, nullptr);
         obs_output_release(g_vert.stream_out); g_vert.stream_out = nullptr;
         obs_encoder_release(g_vert.stream_venc); g_vert.stream_venc = nullptr;
         obs_encoder_release(g_vert.stream_aenc); g_vert.stream_aenc = nullptr;
@@ -1536,6 +1642,7 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_stop
     if (!operation) return false;
     std::lock_guard<std::mutex> lock(g_ms_mutex);
     if (g_vert.stream_out) {
+        signal_handler_disconnect(obs_output_get_signal_handler(g_vert.stream_out), "stop", vert_stream_stop_cb, nullptr);
         stop_and_wait_output(g_vert.stream_out, 800);
         obs_output_release(g_vert.stream_out);
         g_vert.stream_out = nullptr;
@@ -1557,6 +1664,19 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_is_r
 {
     std::lock_guard<std::mutex> lock(g_ms_mutex);
     return g_vert.stream_out && obs_output_reconnecting(g_vert.stream_out);
+}
+
+extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_get_last_error(
+    char *out_buf, size_t out_cap)
+{
+    if (!out_buf || out_cap == 0) return false;
+    out_buf[0] = '\0';
+    std::lock_guard<std::mutex> lock(g_ms_error_mutex);
+    if (g_vert_stream_error.empty()) return false;
+    const size_t n = std::min(g_vert_stream_error.size(), out_cap - 1);
+    std::memcpy(out_buf, g_vert_stream_error.data(), n);
+    out_buf[n] = '\0';
+    return true;
 }
 
 extern "C" __attribute__((visibility("default"))) bool obs_android_vertical_start_record(
@@ -1870,6 +1990,7 @@ void android_multistream_shutdown()
     for (auto &kv : g_targets) release_multi_target(kv.second);
     g_targets.clear();
     if (g_vert.stream_out) {
+        signal_handler_disconnect(obs_output_get_signal_handler(g_vert.stream_out), "stop", vert_stream_stop_cb, nullptr);
         stop_and_wait_output(g_vert.stream_out, 500);
         obs_output_release(g_vert.stream_out); g_vert.stream_out = nullptr;
     }

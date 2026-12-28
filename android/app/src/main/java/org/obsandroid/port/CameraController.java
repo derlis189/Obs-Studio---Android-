@@ -56,8 +56,9 @@ final class CameraController {
     private final OrientationEventListener orientationListener;
     private String requestedDeviceId;
     private String physicalCameraId;
-    private int requestedHeight = 720;
+    private int requestedHeight = 1080;
     private int requestedFps = 30;
+    private int activeImageFormat = ImageFormat.YUV_420_888;
     private int activeFps = 30;
     private Range<Integer> normalRate, idleRate, liveRate;
     private long nextRateCheck;
@@ -157,7 +158,7 @@ final class CameraController {
     private volatile boolean faceDetectActive;
     private volatile float targetZoom = 1.0f;
     private volatile int targetExposure = 0;
-    private volatile boolean targetStabilization = true;
+    private volatile boolean targetStabilization = false;
     private volatile boolean targetAeLock = false;
     private volatile boolean targetTorch = false;
     private boolean realtime;
@@ -331,29 +332,42 @@ final class CameraController {
             request.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION,
                 Math.max(aeRange.getLower(), Math.min(targetExposure, aeRange.getUpper())));
         }
-        // Video stabilization (EIS preferred, OIS fallback)
-        boolean eisSupported = false;
-        int[] videoStab = characteristics.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
-        if (videoStab != null) {
-            for (int m : videoStab) {
-                if (m == CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) { eisSupported = true; break; }
-            }
-        }
-        if (eisSupported) {
-            request.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE,
-                targetStabilization ? CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON
-                                    : CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
-        }
+        // Always enable hardware OIS when exposed (zero crop / zero sharpness loss).
+        // Only enable digital EIS when the user explicitly turns on stabilization,
+        // preferring PREVIEW_STABILIZATION (API 33+) over legacy VDIS crop.
+        boolean oisSupported = false;
         int[] oisModes = characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
         if (oisModes != null) {
             for (int m : oisModes) {
-                if (m == CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) {
-                    request.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
-                        targetStabilization && !eisSupported ? CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON
-                                            : CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF);
-                    break;
+                if (m == CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON) { oisSupported = true; break; }
+            }
+        }
+        boolean eisSupported = false;
+        boolean previewEisSupported = false;
+        int[] videoStab = characteristics.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+        if (videoStab != null) {
+            for (int m : videoStab) {
+                if (m == CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON) eisSupported = true;
+                if (Build.VERSION.SDK_INT >= 33
+                        && m == CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION) {
+                    previewEisSupported = true;
                 }
             }
+        }
+        if (oisSupported) {
+            request.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_ON);
+        }
+        if (eisSupported || previewEisSupported) {
+            int eisMode = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF;
+            if (targetStabilization && !oisSupported) {
+                if (Build.VERSION.SDK_INT >= 33 && previewEisSupported) {
+                    eisMode = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION;
+                } else if (eisSupported) {
+                    eisMode = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_ON;
+                }
+            }
+            request.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, eisMode);
         }
         applyManualControls();
         // AE Lock
@@ -530,7 +544,21 @@ final class CameraController {
             front = lensFacing != null && lensFacing == CameraCharacteristics.LENS_FACING_FRONT;
             StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             if (map == null) throw new IllegalStateException("Camera output formats unavailable");
-            Size[] sizes = map.getOutputSizes(ImageFormat.YUV_420_888);
+            final boolean wantFace = VtuberSourceManager.isFaceTrackingNeeded();
+            cpuReadEnabled = front && wantFace;
+            // Use ImageFormat.PRIVATE on API 29+ when CPU YUV planes are not required:
+            // on Samsung/Qualcomm Camera2 HALs this activates the full hardware video ISP
+            // (MFNR denoise, HDR tone mapping, sharpening) instead of the legacy YUV path.
+            Size[] privateSizes = (Build.VERSION.SDK_INT >= 29 && !cpuReadEnabled)
+                ? map.getOutputSizes(ImageFormat.PRIVATE) : null;
+            int selectedFormat = (privateSizes != null && privateSizes.length > 0)
+                ? ImageFormat.PRIVATE : ImageFormat.YUV_420_888;
+            Size[] sizes = (selectedFormat == ImageFormat.PRIVATE)
+                ? privateSizes : map.getOutputSizes(ImageFormat.YUV_420_888);
+            if ((sizes == null || sizes.length == 0) && selectedFormat != ImageFormat.YUV_420_888) {
+                selectedFormat = ImageFormat.YUV_420_888;
+                sizes = map.getOutputSizes(ImageFormat.YUV_420_888);
+            }
             final boolean eco = ThermalController.isEcoMode();
             final int effectiveHeight = eco || concurrent ? Math.min(requestedHeight, 720) : requestedHeight;
             final int targetFps = eco || concurrent ? 30 : requestedFps;
@@ -539,7 +567,7 @@ final class CameraController {
             final int maxW = tgtH >= 1440 ? 3840 : (tgtH >= 1080 ? 1920 : (tgtH >= 720 ? 1280 : 960));
             final int maxH = tgtH >= 1440 ? 2160 : (tgtH >= 1080 ? 1080 : (tgtH >= 720 ? 720 : 540));
             if (sizes == null || sizes.length == 0)
-                throw new IllegalStateException("Camera has no YUV output sizes");
+                throw new IllegalStateException("Camera has no supported output sizes");
             Range<Integer>[] ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
             final boolean supportsHighRate = targetFps > 30 && ranges != null &&
                 Arrays.stream(ranges).anyMatch(range -> range.contains(targetFps));
@@ -550,8 +578,13 @@ final class CameraController {
                 .filter(size -> size.getWidth() <= maxW && size.getHeight() <= maxH)
                 .sorted(byRequestedSize)
                 .toArray(Size[]::new);
+            final int queryFormat = selectedFormat;
+            final int minHighRateH = Math.round(tgtH * 0.85f);
+            // Never silently downgrade a requested higher resolution (e.g. 4K -> 1080p)
+            // just because 60 FPS is only advertised at lower sizes.
             Size highRateSize = supportsHighRate ? Arrays.stream(candidates).filter(size -> {
-                long duration = map.getOutputMinFrameDuration(ImageFormat.YUV_420_888, size);
+                if (size.getHeight() < minHighRateH) return false;
+                long duration = map.getOutputMinFrameDuration(queryFormat, size);
                 // Allow rounding and nominal rates such as 59.94 FPS.
                 return duration > 0 && duration <= 1_001_000_020L / targetFps;
             }).findFirst().orElse(null) : null;
@@ -559,32 +592,42 @@ final class CameraController {
             Size size = highRateSize != null ? highRateSize
                 : candidates.length > 0 ? candidates[0] : Arrays.stream(sizes).min(byRequestedSize).orElseThrow();
             if (targetFps != effectiveFps)
-                Log.i("ObsCamera", "Falling back to 30 FPS: YUV output does not advertise " + targetFps + " FPS");
+                Log.i("ObsCamera", "Keeping requested resolution " + size + " at 30 FPS (sensor does not advertise " + targetFps + " FPS at this size)");
             Integer timestampSource = characteristics.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
             realtime = timestampSource != null && timestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
             Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             rotation = orientation == null ? 0 : orientation;
             reader = null;
-            final boolean wantFace = VtuberSourceManager.isFaceTrackingNeeded();
-            cpuReadEnabled = front && wantFace;
+            activeImageFormat = selectedFormat;
             if (Build.VERSION.SDK_INT >= 29) {
                 long usage = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
                     | (cpuReadEnabled ? android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN : 0L);
                 try {
                     readerMaxImages = GPU_READER_MAX_IMAGES;
-                    reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, readerMaxImages, usage);
+                    reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), selectedFormat, readerMaxImages, usage);
                 } catch (Exception ignored) {
                     reader = null;
                 }
+                if (reader == null && selectedFormat == ImageFormat.PRIVATE) {
+                    activeImageFormat = ImageFormat.YUV_420_888;
+                    try {
+                        reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, readerMaxImages, usage);
+                    } catch (Exception ignored) {
+                        reader = null;
+                    }
+                }
             }
             if (reader == null) {
+                activeImageFormat = ImageFormat.YUV_420_888;
                 readerMaxImages = 5;
                 reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, readerMaxImages);
                 cpuReadEnabled = front;
             }
             reader.setOnImageAvailableListener(this::frame, handler);
             if (front || sFaceCamera == null) sFaceCamera = this;
-            Log.i("ObsCamera", "Opening camera=" + selected + " size=" + size + " front=" + front + " concurrent=" + concurrent + " zoom=" + targetZoom
+            Log.i("ObsCamera", "Opening camera=" + selected + " size=" + size
+                + " format=" + (activeImageFormat == ImageFormat.PRIVATE ? "PRIVATE_GPU" : "YUV_420_888")
+                + " front=" + front + " concurrent=" + concurrent + " zoom=" + targetZoom
                 + " sensorRotation=" + rotation + " zeroCopyGpu=" + (Build.VERSION.SDK_INT >= 29)
                 + " faceDetect=" + wantFace + " cpuRead=" + cpuReadEnabled);
             openRequested = true;
@@ -614,24 +657,92 @@ final class CameraController {
         }
     }
 
+    private static void setFirstSupported(
+            CaptureRequest.Builder builder,
+            CaptureRequest.Key<Integer> key,
+            int[] supported,
+            int... preferred) {
+        if (supported == null) return;
+        for (int candidate : preferred) {
+            if (contains(supported, candidate)) {
+                builder.set(key, candidate);
+                return;
+            }
+        }
+    }
+
+    private void applyQualityCaptureDefaults() {
+        if (request == null || characteristics == null) return;
+        setFirstSupported(request, CaptureRequest.CONTROL_AF_MODE,
+            characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES),
+            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
+            CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE,
+            CaptureRequest.CONTROL_AF_MODE_AUTO);
+        setFirstSupported(request, CaptureRequest.CONTROL_AE_MODE,
+            characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES),
+            CaptureRequest.CONTROL_AE_MODE_ON);
+        setFirstSupported(request, CaptureRequest.CONTROL_AWB_MODE,
+            characteristics.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES),
+            CaptureRequest.CONTROL_AWB_MODE_AUTO);
+        setFirstSupported(request, CaptureRequest.EDGE_MODE,
+            characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES),
+            CaptureRequest.EDGE_MODE_HIGH_QUALITY,
+            CaptureRequest.EDGE_MODE_FAST);
+        setFirstSupported(request, CaptureRequest.NOISE_REDUCTION_MODE,
+            characteristics.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
+            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY,
+            CaptureRequest.NOISE_REDUCTION_MODE_FAST);
+        setFirstSupported(request, CaptureRequest.HOT_PIXEL_MODE,
+            characteristics.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES),
+            CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY,
+            CaptureRequest.HOT_PIXEL_MODE_FAST);
+        setFirstSupported(request, CaptureRequest.SHADING_MODE,
+            characteristics.get(CameraCharacteristics.SHADING_AVAILABLE_MODES),
+            CaptureRequest.SHADING_MODE_HIGH_QUALITY,
+            CaptureRequest.SHADING_MODE_FAST);
+        setFirstSupported(request, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+            characteristics.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES),
+            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY,
+            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_FAST);
+        setFirstSupported(request, CaptureRequest.TONEMAP_MODE,
+            characteristics.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES),
+            CaptureRequest.TONEMAP_MODE_HIGH_QUALITY,
+            CaptureRequest.TONEMAP_MODE_FAST);
+    }
+
     private void configureSession(Range<Integer>[] ranges, int effectiveFps) {
         try {
             request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             request.addTarget(reader.getSurface());
             request.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
-            int[] modes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
-            if (modes != null && Arrays.stream(modes).anyMatch(mode -> mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO))
-                request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+            applyQualityCaptureDefaults();
             if (ranges != null) {
                 final int wantFps = effectiveFps;
-                Arrays.stream(ranges).filter(range -> range.contains(wantFps))
-                    .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - wantFps) * 100 + Math.abs(wantFps - range.getLower())))
-                    .or(() -> Arrays.stream(ranges).filter(range -> range.contains(30))
-                        .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - 30) * 100 + 30 - range.getLower())))
-                    .ifPresent(range -> {
-                        request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range);
-                        Log.i("ObsCamera", "Selected AE FPS range: " + range + " (requested=" + wantFps + ")");
-                    });
+                // Prefer a dynamic AE range ending at target FPS (e.g. [24, 30] or [15, 30])
+                // matching TC Studio so indoor low-light scenes keep lower ISO and cleaner detail.
+                Range<Integer> dynamicBest = null;
+                for (Range<Integer> r : ranges) {
+                    if (r.getUpper() == wantFps && r.getLower() < wantFps) {
+                        if (r.getLower() >= 24 && (dynamicBest == null || dynamicBest.getLower() < 24 || r.getLower() < dynamicBest.getLower())) {
+                            dynamicBest = r;
+                        } else if (dynamicBest == null || (dynamicBest.getLower() < 24 && r.getLower() > dynamicBest.getLower())) {
+                            dynamicBest = r;
+                        }
+                    }
+                }
+                if (dynamicBest != null) {
+                    request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, dynamicBest);
+                    Log.i("ObsCamera", "Selected dynamic AE FPS range: " + dynamicBest + " (requested=" + wantFps + ")");
+                } else {
+                    Arrays.stream(ranges).filter(range -> range.contains(wantFps))
+                        .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - wantFps) * 100 + Math.abs(wantFps - range.getLower())))
+                        .or(() -> Arrays.stream(ranges).filter(range -> range.contains(30))
+                            .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - 30) * 100 + 30 - range.getLower())))
+                        .ifPresent(range -> {
+                            request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range);
+                            Log.i("ObsCamera", "Selected AE FPS range: " + range + " (requested=" + wantFps + ")");
+                        });
+                }
             }
             activeFps = effectiveFps;
             normalRate = request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
@@ -665,6 +776,30 @@ final class CameraController {
             };
             OutputConfiguration output = new OutputConfiguration(reader.getSurface());
             if (physicalCameraId != null) output.setPhysicalCameraId(physicalCameraId);
+            if (Build.VERSION.SDK_INT >= 33 && characteristics != null) {
+                long[] useCases = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES);
+                if (useCases != null && useCases.length > 0) {
+                    long chosenUseCase = -1L;
+                    long[] preferredUseCases = new long[] {
+                        android.hardware.camera2.CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW_VIDEO_STILL,
+                        android.hardware.camera2.CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW,
+                        android.hardware.camera2.CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD
+                    };
+                    outer:
+                    for (long pref : preferredUseCases) {
+                        for (long avail : useCases) {
+                            if (avail == pref) {
+                                chosenUseCase = pref;
+                                break outer;
+                            }
+                        }
+                    }
+                    if (chosenUseCase >= 0L) {
+                        output.setStreamUseCase(chosenUseCase);
+                        Log.i("ObsCamera", "Configured streamUseCase=" + chosenUseCase + " digitalEis=" + targetStabilization);
+                    }
+                }
+            }
             camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                 Arrays.asList(output), command -> handler.post(command), sessionCallback));
         } catch (Exception error) { failed(error); }
@@ -746,7 +881,7 @@ final class CameraController {
                     }
                 }
             }
-            if (!deliveredZeroCopy) {
+            if (!deliveredZeroCopy && activeImageFormat != ImageFormat.PRIVATE) {
                 Image.Plane[] plane = image.getPlanes();
                 boolean full = true, rec709 = false;
                 if (Build.VERSION.SDK_INT >= 33) {

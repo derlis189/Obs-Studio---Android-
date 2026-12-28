@@ -408,7 +408,8 @@ public final class WebRemoteServer {
                 String v = l.substring(colon + 1).trim();
                 if ("content-length".equals(k)) {
                     try { contentLength = Integer.parseInt(v); } catch (NumberFormatException ignored) {}
-                } else if ("x-obs-token".equals(k) && (authToken == null || authToken.isEmpty())) {
+                } else if (("x-obs-token".equals(k) || "x-tcstudio-token".equals(k))
+                        && (authToken == null || authToken.isEmpty())) {
                     authToken = v;
                 } else if ("host".equals(k)) {
                     hostHeader = v.toLowerCase(Locale.US);
@@ -506,23 +507,47 @@ public final class WebRemoteServer {
                 return;
             }
 
-            if ("/".equals(path) || "/index.html".equals(path)) {
-                serveAsset("web-remote/index.html", "text/html; charset=utf-8", out);
-                return;
-            }
-            if ("/logo.png".equals(path) || "/favicon.ico".equals(path)) {
-                serveAsset("web-remote/logo.png", "image/png", out);
-                return;
+            if ("GET".equals(method) && !path.startsWith("/api/")) {
+                if ("/".equals(path) || "/index.html".equals(path)) {
+                    if (!serveWebRemoteAsset("index.html", out, false)) {
+                        serveAsset("web-remote/legacy.html", "text/html; charset=utf-8", out);
+                    }
+                    return;
+                }
+                if ("/legacy".equals(path) || "/legacy.html".equals(path)) {
+                    serveAsset("web-remote/legacy.html", "text/html; charset=utf-8", out);
+                    return;
+                }
+                if ("/logo.png".equals(path) || "/favicon.ico".equals(path)) {
+                    if (!serveWebRemoteAsset("favicon.png", out, true)) {
+                        serveAsset("web-remote/logo.png", "image/png", out);
+                    }
+                    return;
+                }
+                String relAsset = path.startsWith("/") ? path.substring(1) : path;
+                if (!relAsset.isEmpty() && serveWebRemoteAsset(relAsset, out, true)) {
+                    return;
+                }
             }
 
-            if (!tokenMatches(sToken, authToken)) {
+            String effectiveToken = authToken;
+            if (effectiveToken == null || effectiveToken.isEmpty()) {
+                String qTok = extractQueryParam(query, "token");
+                if (!qTok.isEmpty()) {
+                    try { effectiveToken = URLDecoder.decode(qTok, "UTF-8"); }
+                    catch (Throwable ignored) { effectiveToken = qTok; }
+                }
+            }
+
+            if (!tokenMatches(sToken, effectiveToken)) {
                 sendResponse(out, 401, "application/json; charset=utf-8",
                     "{\"error\":\"Token inválido\"}".getBytes(StandardCharsets.UTF_8));
                 return;
             }
 
-            if ("/api/program.jpg".equals(path) && "GET".equals(method)) {
-                byte[] jpg = captureProgramJpeg();
+            if (("/api/program.jpg".equals(path) || "/api/frame/program".equals(path)) && "GET".equals(method)) {
+                String quality = extractQueryParam(query, "quality");
+                byte[] jpg = captureProgramJpeg(quality);
                 if (jpg != null && jpg.length > 0) {
                     sendResponse(out, 200, "image/jpeg", jpg);
                 } else {
@@ -538,9 +563,55 @@ public final class WebRemoteServer {
                 return;
             }
 
+            if ("/api/audio-levels".equals(path) && "GET".equals(method)) {
+                String json = "{}";
+                try {
+                    String raw = NativeBridge.flutterGetAudioLevels();
+                    if (raw != null && !raw.isEmpty()) json = raw;
+                } catch (Throwable ignored) {}
+                sendResponse(out, 200, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
             if ("/api/action".equals(path) && "POST".equals(method)) {
                 String res = NativeBridge.remoteExecuteAction(body);
                 if (res == null || res.isEmpty()) res = "{\"ok\":false}";
+                sendResponse(out, 200, "application/json; charset=utf-8", res.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if ("/api/scene-source".equals(path) && "POST".equals(method)) {
+                String res = "{\"ok\":false}";
+                try {
+                    String r = NativeBridge.flutterSceneSourceAction(body);
+                    if (r != null && !r.isEmpty()) res = r;
+                } catch (Throwable ignored) {}
+                sendResponse(out, 200, "application/json; charset=utf-8", res.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if ("/api/multistream".equals(path) && "GET".equals(method)) {
+                String json = "{}";
+                try {
+                    String r = NativeBridge.flutterGetMultistream();
+                    if (r != null && !r.isEmpty()) json = r;
+                } catch (Throwable ignored) {}
+                sendResponse(out, 200, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if ("/api/multistream".equals(path) && "POST".equals(method)) {
+                String res = "{\"ok\":false}";
+                try {
+                    String r = NativeBridge.flutterMultistreamAction(body);
+                    if (r != null && !r.isEmpty()) res = r;
+                } catch (Throwable ignored) {}
+                sendResponse(out, 200, "application/json; charset=utf-8", res.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if ("/api/vtuber".equals(path) && "POST".equals(method)) {
+                String res = handleVtuberRemoteAction(body);
                 sendResponse(out, 200, "application/json; charset=utf-8", res.getBytes(StandardCharsets.UTF_8));
                 return;
             }
@@ -565,6 +636,22 @@ public final class WebRemoteServer {
             if ("/api/bible/books".equals(path) && "GET".equals(method)) {
                 sendResponse(out, 200, "application/json; charset=utf-8",
                     LiveGraphicsManager.getBibleBooksJson().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if ("/api/bible/chapters".equals(path) && "GET".equals(method)) {
+                int book = parseIntSafe(extractQueryParam(query, "book"), 0);
+                int count = Math.max(1, BibleDatabase.getChapterCount(sAppCtx, book));
+                String json = "{\"book\":" + book + ",\"chapters\":" + count + "}";
+                sendResponse(out, 200, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if ("/api/bible/verses".equals(path) && "GET".equals(method)) {
+                int book = parseIntSafe(extractQueryParam(query, "book"), 0);
+                int chapter = Math.max(1, parseIntSafe(extractQueryParam(query, "chapter"), 1));
+                String json = buildBibleChapterVersesJson(book, chapter);
+                sendResponse(out, 200, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
                 return;
             }
 
@@ -722,6 +809,97 @@ public final class WebRemoteServer {
         out.flush();
     }
 
+    private static boolean serveWebRemoteAsset(String relPath, OutputStream out, boolean allowCache)
+        throws IOException {
+        if (sAppCtx == null || relPath == null || relPath.isEmpty()) return false;
+        String clean = relPath;
+        if (clean.contains("..") || clean.contains("\\") || clean.startsWith("/")) return false;
+        try {
+            clean = URLDecoder.decode(clean.replace("+", "%2B"), "UTF-8");
+        } catch (Throwable ignored) {}
+        if (clean.contains("..") || clean.contains("\\") || clean.startsWith("/")) return false;
+        InputStream asset;
+        try {
+            asset = sAppCtx.getAssets().open("web-remote/" + clean);
+        } catch (IOException missing) {
+            return false;
+        }
+        try (InputStream in = asset; ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[32768];
+            int count;
+            while ((count = in.read(buffer)) != -1) bytes.write(buffer, 0, count);
+            byte[] payload = bytes.toByteArray();
+            boolean cacheable = allowCache
+                && !clean.endsWith(".html")
+                && !clean.equals("flutter_bootstrap.js")
+                && !clean.equals("manifest.json");
+            String hdr = "HTTP/1.1 200 OK\r\n"
+                + "Content-Type: " + guessMime(clean) + "\r\n"
+                + "Content-Length: " + payload.length + "\r\n"
+                + "X-Content-Type-Options: nosniff\r\n"
+                + "X-Frame-Options: SAMEORIGIN\r\n"
+                + "Cache-Control: " + (cacheable ? "public, max-age=3600" : "no-cache") + "\r\n"
+                + "Connection: close\r\n\r\n";
+            out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+            if (payload.length > 0) out.write(payload);
+            out.flush();
+            return true;
+        }
+    }
+
+    private static int parseIntSafe(String raw, int fallback) {
+        if (raw == null || raw.isEmpty()) return fallback;
+        try { return Integer.parseInt(raw.trim()); }
+        catch (NumberFormatException ignored) { return fallback; }
+    }
+
+    private static String buildBibleChapterVersesJson(int book, int chapter) {
+        org.json.JSONArray arr = new org.json.JSONArray();
+        try {
+            int count = BibleDatabase.getVerseCount(sAppCtx, book, chapter);
+            for (int v = 1; v <= count; v++) {
+                String text = BibleDatabase.getRangeText(sAppCtx, book, chapter, v, v);
+                org.json.JSONObject item = new org.json.JSONObject();
+                item.put("book", book);
+                item.put("chapter", chapter);
+                item.put("verse", v);
+                item.put("ref", BibleDatabase.formatRef(book, chapter, v, v));
+                item.put("text", text != null ? text : "");
+                arr.put(item);
+            }
+        } catch (Throwable ignored) {}
+        return arr.toString();
+    }
+
+    private static String handleVtuberRemoteAction(String body) {
+        try {
+            org.json.JSONObject req = new org.json.JSONObject(body != null && !body.isEmpty() ? body : "{}");
+            String op = req.optString("action", "");
+            if ("gesture".equals(op)) {
+                String gesture = req.optString("gesture", "reset");
+                int durationMs = Math.max(300, Math.min(15000, req.optInt("durationMs", 4500)));
+                VtuberSourceManager.triggerQuickGesture(gesture, durationMs);
+                return "{\"ok\":true}";
+            }
+            if ("expression".equals(op)) {
+                String expr = req.optString("expression", "");
+                boolean active = req.optBoolean("active", false);
+                if (!expr.isEmpty()) {
+                    VtuberSourceManager.triggerLive2dExpression(expr, active);
+                    return "{\"ok\":true}";
+                }
+            }
+            if ("framing".equals(op)) {
+                String framing = req.optString("framing", "portrait");
+                NativeBridge.setVtuberFraming(framing);
+                return "{\"ok\":true}";
+            }
+        } catch (Throwable t) {
+            return "{\"ok\":false,\"error\":\"" + t.getMessage() + "\"}";
+        }
+        return "{\"ok\":false,\"error\":\"Acción VTuber desconocida\"}";
+    }
+
     private static String guessMime(String name) {
         String l = name.toLowerCase(Locale.US);
         if (l.endsWith(".html") || l.endsWith(".htm")) return "text/html; charset=utf-8";
@@ -731,6 +909,12 @@ public final class WebRemoteServer {
         if (l.endsWith(".png")) return "image/png";
         if (l.endsWith(".jpg") || l.endsWith(".jpeg")) return "image/jpeg";
         if (l.endsWith(".webp")) return "image/webp";
+        if (l.endsWith(".svg")) return "image/svg+xml";
+        if (l.endsWith(".ico")) return "image/x-icon";
+        if (l.endsWith(".ttf")) return "font/ttf";
+        if (l.endsWith(".otf")) return "font/otf";
+        if (l.endsWith(".woff")) return "font/woff";
+        if (l.endsWith(".woff2")) return "font/woff2";
         if (l.endsWith(".wasm")) return "application/wasm";
         return "application/octet-stream";
     }
@@ -765,10 +949,22 @@ public final class WebRemoteServer {
     private static Bitmap sProgramBitmap;
     private static final Object sProgJpgLock = new Object();
 
-    private static byte[] captureProgramJpeg() {
+    private static byte[] captureProgramJpeg(String qualityMode) {
+        final int jpegQ;
+        final long minIntervalMs;
+        if ("high".equalsIgnoreCase(qualityMode)) {
+            jpegQ = 84;
+            minIntervalMs = 90L;
+        } else if ("low".equalsIgnoreCase(qualityMode)) {
+            jpegQ = 55;
+            minIntervalMs = 220L;
+        } else {
+            jpegQ = 72;
+            minIntervalMs = 140L;
+        }
         synchronized (sProgJpgLock) {
             long now = android.os.SystemClock.elapsedRealtime();
-            if (sLastProgJpg != null && (now - sLastProgJpgMs) < 180L) return sLastProgJpg;
+            if (sLastProgJpg != null && (now - sLastProgJpgMs) < minIntervalMs) return sLastProgJpg;
             try {
                 int[] dims = new int[2];
                 byte[] rgba = NativeBridge.captureProgramRgba(dims);
@@ -781,7 +977,7 @@ public final class WebRemoteServer {
                 }
                 sProgramBitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(rgba, 0, w * h * 4));
                 ByteArrayOutputStream out = new ByteArrayOutputStream(24576);
-                if (!sProgramBitmap.compress(Bitmap.CompressFormat.JPEG, 72, out)) return null;
+                if (!sProgramBitmap.compress(Bitmap.CompressFormat.JPEG, jpegQ, out)) return null;
                 sLastProgJpg = out.toByteArray();
                 sLastProgJpgMs = now;
                 return sLastProgJpg;

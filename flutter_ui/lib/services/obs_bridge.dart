@@ -130,11 +130,29 @@ class ObsAudioLevel {
 typedef ObsSceneCollection = ({String id, String name});
 typedef ObsSceneTemplate = ({String id, String name, String description});
 
+class ObsSavedStreamProfile {
+  final String server;
+  final String key;
+
+  const ObsSavedStreamProfile({this.server = '', this.key = ''});
+
+  bool get hasData => server.trim().isNotEmpty || key.trim().isNotEmpty;
+
+  factory ObsSavedStreamProfile.fromJson(Map<String, dynamic> j) =>
+      ObsSavedStreamProfile(
+        server: (j['server'] as String?)?.trim() ?? '',
+        key: (j['key'] as String?)?.trim() ?? '',
+      );
+
+  Map<String, dynamic> toJson() => {'server': server, 'key': key};
+}
+
 class ObsDirectSettings {
   String platform;
   String server;
   String key;
   bool reconnect;
+  Map<String, ObsSavedStreamProfile> streamProfiles;
   int vBitrate;
   int aBitrate;
   String encoder;
@@ -158,6 +176,7 @@ class ObsDirectSettings {
     this.server = '',
     this.key = '',
     this.reconnect = true,
+    Map<String, ObsSavedStreamProfile>? streamProfiles,
     this.vBitrate = 6000,
     this.aBitrate = 160,
     this.encoder = 'android_mediacodec_h264',
@@ -175,43 +194,95 @@ class ObsDirectSettings {
     this.graphicsRenderer = '',
     this.profile = '',
     this.profiles = const [],
-  });
+  }) : streamProfiles = Map<String, ObsSavedStreamProfile>.from(
+         streamProfiles ?? const {},
+       );
 
-  factory ObsDirectSettings.fromJson(Map<String, dynamic> j) =>
-      ObsDirectSettings(
-        platform: (j['platform'] as String?) ?? 'custom_rtmp',
-        server: (j['server'] as String?) ?? '',
-        key: (j['key'] as String?) ?? '',
-        reconnect: (j['reconnect'] as bool?) ?? true,
-        vBitrate: (j['vBitrate'] as num?)?.toInt() ?? 6000,
-        aBitrate: (j['aBitrate'] as num?)?.toInt() ?? 160,
-        encoder: (j['encoder'] as String?) ?? 'android_mediacodec_h264',
-        recFormat: (j['recFormat'] as String?) ?? 'mp4',
-        recPath:
-            (j['recPath'] as String?) ??
-            '/storage/emulated/0/Movies/OBS Studio',
-        recTracks: (j['recTracks'] as num?)?.toInt() ?? 1,
-        baseW: (j['baseW'] as num?)?.toInt() ?? 1280,
-        baseH: (j['baseH'] as num?)?.toInt() ?? 720,
-        outW: (j['outW'] as num?)?.toInt() ?? 1280,
-        outH: (j['outH'] as num?)?.toInt() ?? 720,
-        fps: (j['fps'] as num?)?.toInt() ?? 30,
-        sampleRate: (j['sampleRate'] as num?)?.toInt() ?? 48000,
-        channels: (j['channels'] as String?) ?? 'Stereo',
-        theme: (j['theme'] as String?) ?? 'com.obsproject.Yami.Default',
-        graphicsRenderer: (j['graphicsRenderer'] as String?) ?? '',
-        profile: (j['profile'] as String?) ?? '',
-        profiles: ((j['profiles'] as List?) ?? const [])
-            .map((e) => e.toString())
-            .where((e) => e.isNotEmpty)
-            .toList(),
+  ObsSavedStreamProfile profileFor(String platformId) {
+    return streamProfiles[platformId] ?? const ObsSavedStreamProfile();
+  }
+
+  bool hasSavedProfile(String platformId) {
+    return streamProfiles[platformId]?.hasData ?? false;
+  }
+
+  void setProfile(
+    String platformId, {
+    required String server,
+    required String key,
+  }) {
+    final s = server.trim();
+    final k = key.trim();
+    if (s.isEmpty && k.isEmpty) {
+      streamProfiles.remove(platformId);
+    } else {
+      streamProfiles[platformId] = ObsSavedStreamProfile(server: s, key: k);
+    }
+  }
+
+  factory ObsDirectSettings.fromJson(Map<String, dynamic> j) {
+    final parsedProfiles = <String, ObsSavedStreamProfile>{};
+    final rawProfiles = j['streamProfiles'];
+    if (rawProfiles is Map) {
+      for (final entry in rawProfiles.entries) {
+        final pid = entry.key.toString();
+        final val = entry.value;
+        if (pid.isEmpty || val is! Map) continue;
+        final p = ObsSavedStreamProfile.fromJson(
+          Map<String, dynamic>.from(val),
+        );
+        if (p.hasData) parsedProfiles[pid] = p;
+      }
+    }
+    final activePlatform = (j['platform'] as String?) ?? 'custom_rtmp';
+    final activeServer = (j['server'] as String?) ?? '';
+    final activeKey = (j['key'] as String?) ?? '';
+    if ((activeServer.trim().isNotEmpty || activeKey.trim().isNotEmpty) &&
+        !parsedProfiles.containsKey(activePlatform)) {
+      parsedProfiles[activePlatform] = ObsSavedStreamProfile(
+        server: activeServer.trim(),
+        key: activeKey.trim(),
       );
+    }
+    return ObsDirectSettings(
+      platform: activePlatform,
+      server: activeServer,
+      key: activeKey,
+      reconnect: (j['reconnect'] as bool?) ?? true,
+      streamProfiles: parsedProfiles,
+      vBitrate: (j['vBitrate'] as num?)?.toInt() ?? 6000,
+      aBitrate: (j['aBitrate'] as num?)?.toInt() ?? 160,
+      encoder: (j['encoder'] as String?) ?? 'android_mediacodec_h264',
+      recFormat: (j['recFormat'] as String?) ?? 'mp4',
+      recPath:
+          (j['recPath'] as String?) ?? '/storage/emulated/0/Movies/OBS Studio',
+      recTracks: (j['recTracks'] as num?)?.toInt() ?? 1,
+      baseW: (j['baseW'] as num?)?.toInt() ?? 1280,
+      baseH: (j['baseH'] as num?)?.toInt() ?? 720,
+      outW: (j['outW'] as num?)?.toInt() ?? 1280,
+      outH: (j['outH'] as num?)?.toInt() ?? 720,
+      fps: (j['fps'] as num?)?.toInt() ?? 30,
+      sampleRate: (j['sampleRate'] as num?)?.toInt() ?? 48000,
+      channels: (j['channels'] as String?) ?? 'Stereo',
+      theme: (j['theme'] as String?) ?? 'com.obsproject.Yami.Default',
+      graphicsRenderer: (j['graphicsRenderer'] as String?) ?? '',
+      profile: (j['profile'] as String?) ?? '',
+      profiles: ((j['profiles'] as List?) ?? const [])
+          .map((e) => e.toString())
+          .where((e) => e.isNotEmpty)
+          .toList(),
+    );
+  }
 
   Map<String, dynamic> toJson() => {
     'platform': platform,
     'server': server,
     'key': key,
     'reconnect': reconnect,
+    'streamProfiles': {
+      for (final entry in streamProfiles.entries)
+        if (entry.value.hasData) entry.key: entry.value.toJson(),
+    },
     'vBitrate': vBitrate,
     'aBitrate': aBitrate,
     'encoder': encoder,
@@ -299,6 +370,7 @@ class ObsStudioState {
   final String platform;
   final String server;
   final String streamError;
+  final int streamErrorSeq;
   final String recError;
   final double fps;
   final double renderMs;
@@ -360,6 +432,7 @@ class ObsStudioState {
     this.platform = 'custom_rtmp',
     this.server = '',
     this.streamError = '',
+    this.streamErrorSeq = 0,
     this.recError = '',
     this.fps = 0.0,
     this.renderMs = 0.0,
@@ -424,6 +497,7 @@ class ObsStudioState {
     platform,
     server,
     streamError,
+    streamErrorSeq,
     recError,
     baseW,
     baseH,
@@ -512,6 +586,7 @@ class ObsStudioState {
       platform: (j['platform'] as String?) ?? 'custom_rtmp',
       server: (j['server'] as String?) ?? '',
       streamError: (j['streamError'] as String?) ?? '',
+      streamErrorSeq: (j['streamErrorSeq'] as num?)?.toInt() ?? 0,
       recError: (j['recError'] as String?) ?? '',
       fps: (j['fps'] as num?)?.toDouble() ?? 0.0,
       renderMs: (j['render_ms'] as num?)?.toDouble() ?? 0.0,
@@ -633,6 +708,7 @@ class ObsMultistreamTarget {
   bool vertical;
   bool active;
   bool reconnecting;
+  String lastError;
 
   ObsMultistreamTarget({
     required this.id,
@@ -643,6 +719,7 @@ class ObsMultistreamTarget {
     required this.vertical,
     this.active = false,
     this.reconnecting = false,
+    this.lastError = '',
   });
 
   factory ObsMultistreamTarget.fromJson(Map<String, dynamic> j) =>
@@ -655,6 +732,7 @@ class ObsMultistreamTarget {
         vertical: (j['vertical'] as bool?) ?? false,
         active: (j['active'] as bool?) ?? false,
         reconnecting: (j['reconnecting'] as bool?) ?? false,
+        lastError: (j['lastError'] as String?) ?? '',
       );
 }
 
@@ -681,6 +759,7 @@ class ObsVerticalStreamState {
   bool get linked => fit == 4;
   final bool active;
   final bool reconnecting;
+  final String lastError;
 
   const ObsVerticalStreamState({
     this.configured = false,
@@ -702,6 +781,7 @@ class ObsVerticalStreamState {
     this.stats = const {},
     this.active = false,
     this.reconnecting = false,
+    this.lastError = '',
   });
 
   factory ObsVerticalStreamState.fromJson(
@@ -742,6 +822,7 @@ class ObsVerticalStreamState {
         (j['sceneChoices'] as List?)?.whereType<String>().toList() ?? const [],
     active: (j['active'] as bool?) ?? false,
     reconnecting: (j['reconnecting'] as bool?) ?? false,
+    lastError: (j['lastError'] as String?) ?? '',
   );
 }
 
@@ -1081,6 +1162,25 @@ class ObsBridge {
     try {
       await _channel.invokeMethod<void>('setDefaultUiMode', {'mode': mode});
     } catch (_) {}
+  }
+
+  Future<({String tcTheme, bool operatorDock})> uiPrefs({
+    String? tcTheme,
+    bool? operatorDock,
+  }) async {
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>('uiPrefs', {
+        'tcTheme': ?tcTheme,
+        'operatorDock': ?operatorDock,
+      });
+      if (raw != null) {
+        return (
+          tcTheme: (raw['tcTheme'] as String?) ?? 'dark',
+          operatorDock: (raw['operatorDock'] as bool?) ?? true,
+        );
+      }
+    } catch (_) {}
+    return (tcTheme: tcTheme ?? 'dark', operatorDock: operatorDock ?? true);
   }
 
   Future<void> requestScreenCapture() async {

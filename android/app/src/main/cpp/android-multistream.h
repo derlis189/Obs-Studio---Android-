@@ -14,6 +14,8 @@ bool obs_android_multistream_start_target_ex(
 bool obs_android_multistream_stop_target(const char *id);
 bool obs_android_multistream_is_active(const char *id);
 bool obs_android_multistream_is_reconnecting(const char *id);
+void obs_android_multistream_set_target_label(const char *id, const char *label);
+bool obs_android_multistream_get_last_error(const char *id, char *out_buf, size_t out_cap);
 int obs_android_multistream_active_count();
 
 bool obs_android_vertical_start_stream(
@@ -22,6 +24,7 @@ bool obs_android_vertical_start_stream(
 bool obs_android_vertical_stop_stream();
 bool obs_android_vertical_is_streaming();
 bool obs_android_vertical_is_reconnecting();
+bool obs_android_vertical_get_last_error(char *out_buf, size_t out_cap);
 
 bool obs_android_vertical_start_record(
     const char *output_file_path, int width, int height, int bitrate_kbps,

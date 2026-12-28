@@ -18,8 +18,10 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -129,9 +131,13 @@ obs_encoder_t *g_stream_aenc = nullptr;
 // Network callbacks must never acquire g_fe_mutex: stop/release can wait for them.
 std::mutex g_stream_error_mutex;
 std::string g_stream_error;
+std::atomic<uint64_t> g_stream_error_seq{0};
 void set_stream_error(const std::string &error) {
     std::lock_guard<std::mutex> lock(g_stream_error_mutex);
     g_stream_error = error;
+    if (!error.empty()) {
+        g_stream_error_seq.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 std::string get_stream_error() {
     std::lock_guard<std::mutex> lock(g_stream_error_mutex);
@@ -362,11 +368,17 @@ static void compute_sceneitem_visual_rect(obs_sceneitem_t *item, float &outX, fl
 }
 
 // Profile settings mirror (kept synced with basic.ini + service.json)
+struct SavedStreamProfile {
+    std::string server;
+    std::string key;
+};
+
 struct DirectSettings {
     std::string platform = "custom_rtmp";
     std::string server;
     std::string key;
     bool reconnect = true;
+    std::map<std::string, SavedStreamProfile> streamProfiles;
 
     int vBitrate = 6000;
     int aBitrate = 160;
@@ -416,6 +428,20 @@ std::string obs_config_root()
 std::string profile_dir_path()
 {
     return obs_config_root() + "/basic/profiles/" + g_profile_dir_name;
+}
+
+std::string stream_profiles_file_path()
+{
+    return obs_config_root() + "/android-stream-profiles.json";
+}
+
+std::string trim_whitespace(const std::string &raw)
+{
+    size_t start = 0;
+    while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
+    size_t end = raw.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+    return raw.substr(start, end - start);
 }
 
 std::string scene_file_path()
@@ -642,7 +668,27 @@ void load_profile_and_service_config()
         config_close(basicCfg);
     }
 
-    // 3. Read service.json for streaming platform/server/key
+    // 3. Load saved per-platform stream servers & keys (empty on first use)
+    g_cfg.streamProfiles.clear();
+    if (obs_data_t *profJson = obs_data_create_from_json_file_safe(stream_profiles_file_path().c_str(), "bak")) {
+        const char *raw = obs_data_get_json(profJson);
+        if (raw && *raw) {
+            auto parsed = nlohmann::json::parse(raw, nullptr, false);
+            if (parsed.is_object()) {
+                for (auto it = parsed.begin(); it != parsed.end(); ++it) {
+                    if (!it.value().is_object()) continue;
+                    std::string srv = normalize_stream_server(it.value().value("server", std::string{}));
+                    std::string ky = trim_whitespace(it.value().value("key", std::string{}));
+                    if (!srv.empty() || !ky.empty()) {
+                        g_cfg.streamProfiles[it.key()] = {srv, ky};
+                    }
+                }
+            }
+        }
+        obs_data_release(profJson);
+    }
+
+    // 4. Read service.json for active streaming platform/server/key
     std::string svcPath = profile_dir_path() + "/service.json";
     obs_data_t *svcJson = obs_data_create_from_json_file_safe(svcPath.c_str(), "bak");
     if (svcJson) {
@@ -652,14 +698,41 @@ void load_profile_and_service_config()
             const char *key = obs_data_get_string(s, "key");
             if (!key || !*key) key = obs_data_get_string(s, "bearer_token");
             const char *svcName = obs_data_get_string(s, "service");
+            const char *savedPlat = obs_data_get_string(s, "platform");
             const char *svcType = obs_data_get_string(svcJson, "type");
-            if (srv) g_cfg.server = normalize_stream_server(srv);
-            if (key) g_cfg.key = key;
-            g_cfg.platform = infer_platform_from_server(
-                g_cfg.server, (svcName && *svcName) ? svcName : (svcType ? svcType : ""));
+            g_cfg.server = srv ? normalize_stream_server(srv) : std::string{};
+            g_cfg.key = key ? trim_whitespace(key) : std::string{};
+            if (savedPlat && *savedPlat) {
+                g_cfg.platform = savedPlat;
+            } else {
+                g_cfg.platform = infer_platform_from_server(
+                    g_cfg.server, (svcName && *svcName) ? svcName : (svcType ? svcType : ""));
+            }
+            if ((!g_cfg.server.empty() || !g_cfg.key.empty()) &&
+                g_cfg.streamProfiles.find(g_cfg.platform) == g_cfg.streamProfiles.end()) {
+                g_cfg.streamProfiles[g_cfg.platform] = {g_cfg.server, g_cfg.key};
+            }
             obs_data_release(s);
         }
         obs_data_release(svcJson);
+    }
+}
+
+void save_stream_profiles_config()
+{
+    ensure_dir_recursive(obs_config_root());
+    nlohmann::json root = nlohmann::json::object();
+    for (const auto &kv : g_cfg.streamProfiles) {
+        const std::string srv = normalize_stream_server(kv.second.server);
+        const std::string ky = trim_whitespace(kv.second.key);
+        if (kv.first.empty() || (srv.empty() && ky.empty())) continue;
+        root[kv.first] = {{"server", srv}, {"key", ky}};
+    }
+    const std::string dump = root.dump();
+    obs_data_t *data = obs_data_create_from_json(dump.c_str());
+    if (data) {
+        obs_data_save_json_safe(data, stream_profiles_file_path().c_str(), "tmp", "bak");
+        obs_data_release(data);
     }
 }
 
@@ -766,8 +839,10 @@ void save_profile_and_service_config()
     const std::string desiredType = isWhipServer ? "whip_custom" : "rtmp_custom";
     const char *existingType = obs_data_get_string(svcJson, "type");
     const char *existingKey = isWhipServer ? obs_data_get_string(s, "bearer_token") : obs_data_get_string(s, "key");
+    const char *existingPlat = obs_data_get_string(s, "platform");
     const bool changed = newService || g_cfg.server != obs_data_get_string(s, "server")
         || g_cfg.key != (existingKey ? existingKey : "")
+        || g_cfg.platform != (existingPlat ? existingPlat : "")
         || (!existingType || desiredType != existingType);
     if (!changed) {
         obs_data_release(s);
@@ -776,6 +851,7 @@ void save_profile_and_service_config()
     }
     obs_data_set_string(svcJson, "type", desiredType.c_str());
     obs_data_set_string(s, "server", g_cfg.server.c_str());
+    obs_data_set_string(s, "platform", g_cfg.platform.c_str());
     if (isWhipServer) {
         obs_data_set_string(s, "bearer_token", g_cfg.key.c_str());
     } else {
@@ -1194,7 +1270,19 @@ void load_scene_collection_from_disk()
         if (s1) {
             obs_source_t *cam = obs_source_create("android_camera", "Cámara (Android)", nullptr, nullptr);
             if (cam) {
-                obs_scene_add(s1, cam);
+                obs_sceneitem_t *camItem = obs_scene_add(s1, cam);
+                obs_video_info ovi{};
+                if (camItem && obs_get_video_info(&ovi) && ovi.base_width > 0 && ovi.base_height > 0) {
+                    obs_transform_info tf{};
+                    vec2_set(&tf.pos, 0.0f, 0.0f);
+                    vec2_set(&tf.scale, 1.0f, 1.0f);
+                    vec2_set(&tf.bounds, float(ovi.base_width), float(ovi.base_height));
+                    tf.alignment = OBS_ALIGN_TOP | OBS_ALIGN_LEFT;
+                    tf.bounds_alignment = OBS_ALIGN_CENTER;
+                    tf.bounds_type = OBS_BOUNDS_SCALE_INNER;
+                    obs_sceneitem_set_info2(camItem, &tf);
+                    obs_sceneitem_set_scale_filter(camItem, OBS_SCALE_BICUBIC);
+                }
                 obs_source_release(cam);
             }
             sceneNames.emplace_back("Escena 1");
@@ -1652,12 +1740,67 @@ bool fe_stop_record_locked()
     return success;
 }
 
+bool validate_stream_endpoint(const std::string &server, const std::string &key,
+                              const std::string &platform, std::string &errOut)
+{
+    if (server.empty()) {
+        errOut = "Falta configurar el servidor de transmisión. Configura el servidor y la clave en Emisión antes de transmitir.";
+        return false;
+    }
+    const bool isSrt = (server.rfind("srt://", 0) == 0);
+    const bool isRist = (server.rfind("rist://", 0) == 0);
+    const bool isWhip = (server.rfind("whip://", 0) == 0 ||
+                         server.rfind("https://", 0) == 0 ||
+                         server.rfind("http://", 0) == 0);
+    const bool isRtmp = (server.rfind("rtmp://", 0) == 0 || server.rfind("rtmps://", 0) == 0);
+    if (!isSrt && !isRist && !isWhip && !isRtmp) {
+        errOut = "La URL del servidor no es válida. Debe iniciar con rtmp://, rtmps://, srt://, rist:// o https:// (WHIP).";
+        return false;
+    }
+    const size_t schemePos = server.find("://");
+    const std::string rest = (schemePos != std::string::npos) ? server.substr(schemePos + 3) : std::string{};
+    const size_t slashPos = rest.find('/');
+    const std::string host = (slashPos == std::string::npos) ? rest : rest.substr(0, slashPos);
+    if (host.empty() || host.find_first_of(" \t\r\n") != std::string::npos) {
+        errOut = "La URL del servidor está incompleta. Escribe la dirección completa (ej. rtmps://servidor/app).";
+        return false;
+    }
+    if (isRtmp && key.empty()) {
+        const bool knownKeyRequiredPlatform =
+            (platform == "youtube" || platform == "facebook" || platform == "twitch" ||
+             platform == "kick" || platform == "tiktok");
+        // Count non-empty path segments after host (e.g. /live2 -> 1 segment, /live2/mykey -> 2 segments)
+        int segments = 0;
+        if (slashPos != std::string::npos) {
+            size_t i = slashPos + 1;
+            while (i < rest.size()) {
+                while (i < rest.size() && rest[i] == '/') ++i;
+                if (i >= rest.size()) break;
+                ++segments;
+                while (i < rest.size() && rest[i] != '/') ++i;
+            }
+        }
+        const bool endsWithSlash = (!server.empty() && server.back() == '/');
+        if (knownKeyRequiredPlatform || endsWithSlash || segments < 2) {
+            errOut = "Falta la clave de transmisión (Stream Key). Ingresa tu clave en Emisión antes de transmitir.";
+            return false;
+        }
+    }
+    return true;
+}
+
 void fe_stream_stop_cb(void *, calldata_t *cd)
 {
     int64_t code = calldata_int(cd, "code");
     const char *err = calldata_string(cd, "last_error");
-    if (code != 0 && err && *err) {
-        set_stream_error(err);
+    if (code != OBS_OUTPUT_SUCCESS) {
+        if (err && *err) {
+            set_stream_error(err);
+        } else {
+            set_stream_error(obs_flutter_describe_stream_stop_code(code));
+        }
+        blog(LOG_ERROR, "[obs-direct] Stream stopped with code=%lld error='%s'",
+             (long long)code, (err && *err) ? err : obs_flutter_describe_stream_stop_code(code).c_str());
     }
     g_stream_stopping.store(true);
 }
@@ -1672,12 +1815,17 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
 
     if (!overrideServer.empty()) g_cfg.server = normalize_stream_server(overrideServer);
     else g_cfg.server = normalize_stream_server(g_cfg.server);
-    if (!overrideKey.empty() || !overrideServer.empty()) g_cfg.key = overrideKey;
+    if (!overrideKey.empty() || !overrideServer.empty()) g_cfg.key = trim_whitespace(overrideKey);
     if (!overridePlatform.empty()) g_cfg.platform = overridePlatform;
+    if (!g_cfg.server.empty() || !g_cfg.key.empty()) {
+        g_cfg.streamProfiles[g_cfg.platform] = {g_cfg.server, g_cfg.key};
+        save_stream_profiles_config();
+    }
     save_profile_and_service_config();
 
-    if (g_cfg.server.empty()) {
-        set_stream_error("Configura el servidor y clave en Emisión antes de transmitir.");
+    std::string validationErr;
+    if (!validate_stream_endpoint(g_cfg.server, g_cfg.key, g_cfg.platform, validationErr)) {
+        set_stream_error(validationErr);
         return false;
     }
 
@@ -1687,11 +1835,6 @@ bool fe_start_stream_locked(const std::string &overrideServer, const std::string
                          g_cfg.server.rfind("https://", 0) == 0 ||
                          g_cfg.server.rfind("http://", 0) == 0 ||
                          g_cfg.platform == "whip");
-    const bool isRtmp = (g_cfg.server.rfind("rtmp://", 0) == 0 || g_cfg.server.rfind("rtmps://", 0) == 0);
-    if (!isSrt && !isRist && !isWhip && !isRtmp) {
-        set_stream_error("El servidor debe iniciar con rtmp://, rtmps://, srt://, rist:// o https:// (WHIP)");
-        return false;
-    }
 
     obs_data_t *vSet = obs_data_create();
     obs_data_set_int(vSet, "bitrate", std::clamp(g_cfg.vBitrate, 500, 25000));
@@ -1963,6 +2106,17 @@ std::string build_direct_settings_json_locked()
     obs_data_set_int(j, "sampleRate", g_cfg.sampleRate);
     obs_data_set_string(j, "channels", g_cfg.channels.c_str());
     obs_data_set_string(j, "theme", g_cfg.themeId.c_str());
+    obs_data_t *profilesObj = obs_data_create();
+    for (const auto &kv : g_cfg.streamProfiles) {
+        if (kv.first.empty() || (kv.second.server.empty() && kv.second.key.empty())) continue;
+        obs_data_t *entry = obs_data_create();
+        obs_data_set_string(entry, "server", kv.second.server.c_str());
+        obs_data_set_string(entry, "key", kv.second.key.c_str());
+        obs_data_set_obj(profilesObj, kv.first.c_str(), entry);
+        obs_data_release(entry);
+    }
+    obs_data_set_obj(j, "streamProfiles", profilesObj);
+    obs_data_release(profilesObj);
     if (g_fe_active && !g_fe_reconfiguring) {
         obs_enter_graphics();
         const char *renderer = gs_get_renderer();
@@ -2071,6 +2225,7 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
     obs_data_set_string(j, "server", g_cfg.server.c_str());
     obs_data_set_bool(j, "hasStreamConfig", !g_cfg.server.empty());
     obs_data_set_string(j, "streamError", get_stream_error().c_str());
+    obs_data_set_int(j, "streamErrorSeq", int64_t(g_stream_error_seq.load(std::memory_order_relaxed)));
     obs_data_set_string(j, "recError", g_rec_error.c_str());
     if (s_cached_free_disk_mb >= 0) {
         obs_data_set_int(j, "freeDiskMb", s_cached_free_disk_mb);
@@ -2480,6 +2635,9 @@ std::string execute_direct_action_locked(const std::string &raw)
     } else if (act == "stop_stream") {
         fe_stop_stream_locked();
         ok = true;
+    } else if (act == "clear_stream_error") {
+        clear_stream_error();
+        ok = true;
     } else if (act == "toggle_stream") {
         if (g_stream_out && obs_output_active(g_stream_out)) {
             fe_stop_stream_locked();
@@ -2790,8 +2948,31 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, j
     bool videoChanged = false;
     if (obs_data_has_user_value(req, "platform")) g_cfg.platform = obs_data_get_string(req, "platform");
     if (obs_data_has_user_value(req, "server")) g_cfg.server = normalize_stream_server(obs_data_get_string(req, "server"));
-    if (obs_data_has_user_value(req, "key")) g_cfg.key = obs_data_get_string(req, "key");
+    if (obs_data_has_user_value(req, "key")) g_cfg.key = trim_whitespace(obs_data_get_string(req, "key"));
     if (obs_data_has_user_value(req, "reconnect")) g_cfg.reconnect = obs_data_get_bool(req, "reconnect");
+    {
+        auto parsedReq = nlohmann::json::parse(raw, nullptr, false);
+        if (parsedReq.is_object() && parsedReq.contains("streamProfiles") && parsedReq["streamProfiles"].is_object()) {
+            std::map<std::string, SavedStreamProfile> nextProfiles;
+            const auto &sp = parsedReq["streamProfiles"];
+            for (auto it = sp.begin(); it != sp.end(); ++it) {
+                if (!it.value().is_object() || it.key().empty()) continue;
+                std::string srv = normalize_stream_server(it.value().value("server", std::string{}));
+                std::string ky = trim_whitespace(it.value().value("key", std::string{}));
+                if (!srv.empty() || !ky.empty()) {
+                    nextProfiles[it.key()] = {srv, ky};
+                }
+            }
+            g_cfg.streamProfiles = std::move(nextProfiles);
+        }
+        if (!g_cfg.platform.empty()) {
+            if (!g_cfg.server.empty() || !g_cfg.key.empty()) {
+                g_cfg.streamProfiles[g_cfg.platform] = {g_cfg.server, g_cfg.key};
+            } else {
+                g_cfg.streamProfiles.erase(g_cfg.platform);
+            }
+        }
+    }
     if (obs_data_has_user_value(req, "vBitrate")) g_cfg.vBitrate = int(std::clamp<int64_t>(obs_data_get_int(req, "vBitrate"), 500, 25000));
     if (obs_data_has_user_value(req, "aBitrate")) g_cfg.aBitrate = int(std::clamp<int64_t>(obs_data_get_int(req, "aBitrate"), 64, 320));
     if (obs_data_has_user_value(req, "encoder")) g_cfg.encoder = obs_data_get_string(req, "encoder");
@@ -2866,6 +3047,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, j
     ensure_dir_recursive(profile_dir_path());
     save_basic_config(previousConfig);
     if (g_cfg.themeId != previousConfig.themeId) save_theme_config();
+    save_stream_profiles_config();
     save_profile_and_service_config();
 
     return env->NewStringUTF("{\"ok\":true}");
@@ -2971,6 +3153,36 @@ bool obs_flutter_is_main_stream_active()
 {
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
     return g_stream_out && obs_output_active(g_stream_out);
+}
+
+std::string obs_flutter_describe_stream_stop_code(int64_t code)
+{
+    switch (code) {
+        case OBS_OUTPUT_BAD_PATH:
+            return "URL del servidor o ruta de transmisión inválida. Verifica el servidor y la clave en Emisión.";
+        case OBS_OUTPUT_CONNECT_FAILED:
+            return "No se pudo conectar con el servidor de transmisión. Verifica tu conexión a internet, la URL del servidor y la clave.";
+        case OBS_OUTPUT_INVALID_STREAM:
+            return "El servidor rechazó la transmisión. Verifica que tu clave de stream sea correcta, esté vigente y que tu canal esté habilitado para transmitir en vivo.";
+        case OBS_OUTPUT_DISCONNECTED:
+            return "Se perdió la conexión con el servidor de transmisión.";
+        case OBS_OUTPUT_UNSUPPORTED:
+            return "El servidor o codificador no admite el formato configurado (prueba H.264 con audio AAC).";
+        case OBS_OUTPUT_NO_SPACE:
+            return "Espacio insuficiente en el dispositivo.";
+        case OBS_OUTPUT_ENCODE_ERROR:
+            return "Error en el codificador de video o audio. Prueba bajar el bitrate/resolución o cambiar de codificador.";
+        case OBS_OUTPUT_HDR_DISABLED:
+            return "El servidor o códec seleccionado no soporta transmisión HDR.";
+        case OBS_OUTPUT_ERROR:
+        default:
+            return "Error al iniciar o mantener la transmisión (código " + std::to_string(code) + "). Verifica servidor, clave y conexión.";
+    }
+}
+
+void obs_flutter_report_stream_error(const std::string &error)
+{
+    set_stream_error(error);
 }
 
 void obs_flutter_collect_scene_items(obs_scene_t *scene, obs_data_array_t *srcArr)

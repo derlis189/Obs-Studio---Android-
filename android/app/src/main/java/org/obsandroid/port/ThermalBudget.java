@@ -4,7 +4,7 @@ package org.obsandroid.port;
 /** Limits auxiliary work only; output/encoder resolution and FPS are independent. */
 final class ThermalBudget {
     enum StudioMode { INTERACTIVE, MONITOR, IDLE }
-    static final int IDLE_FPS = 5;
+    static final int IDLE_FPS = 15;
 
     static StudioMode unattendedMode(boolean busy, boolean overlayExpanded, boolean usbCamera) {
         if (overlayExpanded || usbCamera) return StudioMode.INTERACTIVE;

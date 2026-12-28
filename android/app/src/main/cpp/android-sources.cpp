@@ -328,14 +328,27 @@ bool auto_fit_enum_items(obs_scene_t *, obs_sceneitem_t *item, void *param)
     auto *ctx = static_cast<AutoFitCtx *>(param);
     if (!ctx || !item || obs_sceneitem_get_source(item) != ctx->target) return true;
 
-    // Preserve any custom position, scale, or bounds the user manually set (e.g. PiP camera)
+    // Preserve any custom position, scale, or bounds the user manually set (e.g. PiP camera),
+    // but repair stale full-frame 720p->1080p/4K overflow (pos=(0,0), no bounds, uniform scale >=1
+    // causing the source to extend past the canvas after a resolution upgrade).
     vec2 curPos{}, curScale{}, curBounds{};
     obs_sceneitem_get_pos(item, &curPos);
     obs_sceneitem_get_scale(item, &curScale);
     obs_sceneitem_get_bounds(item, &curBounds);
     obs_bounds_type curBt = obs_sceneitem_get_bounds_type(item);
+    const uint32_t srcW = obs_source_get_width(ctx->target);
+    const uint32_t srcH = obs_source_get_height(ctx->target);
     bool userMoved = (std::fabs(curPos.x) > 2.0f || std::fabs(curPos.y) > 2.0f);
-    bool userScaled = (std::fabs(curScale.x - 1.0f) > 0.02f || std::fabs(curScale.y - 1.0f) > 0.02f);
+    bool staleResolutionOverflow =
+        curBt == OBS_BOUNDS_NONE &&
+        !userMoved &&
+        srcW > 0 && srcH > 0 &&
+        std::fabs(curScale.x - curScale.y) < 0.02f &&
+        curScale.x >= 0.99f &&
+        (float(srcW) * curScale.x > float(ctx->base_w) + 16.0f ||
+         float(srcH) * curScale.y > float(ctx->base_h) + 16.0f);
+    bool userScaled = !staleResolutionOverflow &&
+        (std::fabs(curScale.x - 1.0f) > 0.02f || std::fabs(curScale.y - 1.0f) > 0.02f);
     bool userBounded = (curBt != OBS_BOUNDS_NONE &&
         (std::fabs(curBounds.x - float(ctx->base_w)) > 4.0f || std::fabs(curBounds.y - float(ctx->base_h)) > 4.0f));
     if (userMoved || userScaled || userBounded) {
@@ -344,13 +357,18 @@ bool auto_fit_enum_items(obs_scene_t *, obs_sceneitem_t *item, void *param)
     }
 
     vec2 pos{0.0f, 0.0f};
+    vec2 one{1.0f, 1.0f};
     vec2 bounds{float(ctx->base_w), float(ctx->base_h)};
     obs_sceneitem_set_alignment(item, OBS_ALIGN_TOP | OBS_ALIGN_LEFT);
     obs_sceneitem_set_pos(item, &pos);
+    obs_sceneitem_set_scale(item, &one);
     obs_sceneitem_set_rot(item, 0.0f);
     obs_sceneitem_set_bounds_type(item, ctx->fit_mode == 1 ? OBS_BOUNDS_SCALE_OUTER : OBS_BOUNDS_SCALE_INNER);
     obs_sceneitem_set_bounds_alignment(item, OBS_ALIGN_CENTER);
     obs_sceneitem_set_bounds(item, &bounds);
+    if (obs_sceneitem_get_scale_filter(item) == OBS_SCALE_DISABLE) {
+        obs_sceneitem_set_scale_filter(item, OBS_SCALE_BICUBIC);
+    }
     return true;
 }
 
@@ -487,20 +505,20 @@ void source_defaults(void *type_data, obs_data_t *settings)
     }
     obs_data_set_default_double(settings, "zoom", 1.0);
     obs_data_set_default_int(settings, "exposure", 0);
-    obs_data_set_default_int(settings, "cam_quality", 720);
+    obs_data_set_default_int(settings, "cam_quality", kind == 0 ? 1080 : 720);
     obs_data_set_default_int(settings, "cam_fps", 30);
     obs_data_set_default_double(settings, "cam_focus_diopters", -1.0);
     obs_data_set_default_bool(settings, "cam_manual_exposure", false);
     obs_data_set_default_int(settings, "cam_exposure_us", 8000);
     obs_data_set_default_int(settings, "cam_iso", 200);
     obs_data_set_default_int(settings, "cam_awb", 1);
-    obs_data_set_default_bool(settings, "cam_stab", true);
+    obs_data_set_default_bool(settings, "cam_stab", false);
     obs_data_set_default_bool(settings, "cam_ae_lock", false);
     obs_data_set_default_bool(settings, "cam_torch", false);
     obs_data_set_default_int(settings, "screen_max_res", 1920);
     obs_data_set_default_bool(settings, "capture_audio", true);
     if (kind == 2) obs_data_set_default_bool(settings, "keep_projection", true);
-    obs_data_set_default_bool(settings, "auto_fit", kind == 2);
+    obs_data_set_default_bool(settings, "auto_fit", kind == 0 || kind == 2);
     obs_data_set_default_int(settings, "fit_mode", 0);
 }
 
@@ -566,8 +584,8 @@ obs_properties_t *source_properties2(void *data, void *type_data)
     if (kind == 0 || kind == 4) {
         obs_property_t *q = obs_properties_add_list(props, "cam_quality", "Calidad / Resolucion de camara", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
         obs_property_list_add_int(q, "480p (SD - Menor CPU / USB)", 480);
-        obs_property_list_add_int(q, "720p (HD - Recomendada)", 720);
-        obs_property_list_add_int(q, "1080p (Full HD)", 1080);
+        obs_property_list_add_int(q, "720p (HD · Menor consumo)", 720);
+        obs_property_list_add_int(q, "1080p (Full HD · Recomendada)", 1080);
         if (kind == 0) {
             obs_property_list_add_int(q, "1440p / 4K (Maxima disponible)", 2160);
         }
@@ -579,7 +597,7 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         obs_property_list_add_int(fps, "60 fps (Fluido · si el sensor soporta)", 60);
         auto *orientation = obs_properties_add_bool(props, "cam_follow_orientation", "Seguir orientación del teléfono");
         obs_property_set_long_description(orientation, "Gira la imagen de la cámara al girar el teléfono. Desactívalo para mantenerla horizontal.");
-        obs_properties_add_bool(props, "cam_stab", "Estabilizacion de video (EIS / OIS)");
+        obs_properties_add_bool(props, "cam_stab", "Estabilización digital (EIS · puede recortar imagen)");
         obs_properties_add_bool(props, "cam_ae_lock", "Bloquear exposicion automatica (AE Lock)");
         obs_properties_add_bool(props, "cam_torch", "Linterna / Flash continuo (camara trasera)");
         obs_properties_add_float_slider(props, "zoom", "Zoom", 0.6, 10.0, 0.1);
@@ -616,7 +634,7 @@ std::string resolve_camera_device_id(obs_data_t *settings)
     if (dev && *dev && std::strcmp(dev, "default") != 0) base = dev;
     else if (obs_data_get_bool(settings, "front_camera")) base = "front";
     int q = int(obs_data_get_int(settings, "cam_quality"));
-    if (q <= 0) q = 720;
+    if (q <= 0) q = 1080;
     int fps = int(obs_data_get_int(settings, "cam_fps"));
     if (fps != 60) fps = 30;
     const auto spec = base + "@" + std::to_string(q) + ":" + std::to_string(fps);
@@ -634,7 +652,7 @@ std::string resolve_camera_device_id(obs_data_t *settings)
 int pack_camera_controls(obs_data_t *settings)
 {
     const int ev = std::clamp(int(obs_data_get_int(settings, "exposure")), -12, 12);
-    const bool stab = obs_data_has_user_value(settings, "cam_stab") ? obs_data_get_bool(settings, "cam_stab") : true;
+    const bool stab = obs_data_has_user_value(settings, "cam_stab") ? obs_data_get_bool(settings, "cam_stab") : false;
     const bool ae_lock = obs_data_get_bool(settings, "cam_ae_lock");
     const bool torch = obs_data_get_bool(settings, "cam_torch");
     return 0x1000 | ((ev + 64) & 0xFF) | (stab ? 0x100 : 0) | (ae_lock ? 0x200 : 0) | (torch ? 0x400 : 0);

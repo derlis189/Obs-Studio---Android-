@@ -213,6 +213,10 @@ class CanvasTransformOverlay extends StatefulWidget {
 
   final Future<void> Function(int id, double zoom, bool save)? onCameraZoom;
 
+  final ValueChanged<double?>? onZoomBadgeChanged;
+
+  final bool showInternalZoomBadge;
+
   const CanvasTransformOverlay({
     super.key,
 
@@ -229,6 +233,10 @@ class CanvasTransformOverlay extends StatefulWidget {
     required this.onTransformDelta,
 
     this.onCameraZoom,
+
+    this.onZoomBadgeChanged,
+
+    this.showInternalZoomBadge = true,
   });
 
   @override
@@ -476,6 +484,7 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                           _zoomBaseScale = 1.0;
                           _zoomLive = _zoomStart;
                           setState(() => _zoomBadgeValue = _zoomLive);
+                          widget.onZoomBadgeChanged?.call(_zoomLive);
                         }
                       }
                     },
@@ -529,6 +538,7 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                           _zoomLive = nextZoom;
                           _pendingCameraZoom = nextZoom;
                           setState(() => _zoomBadgeValue = nextZoom);
+                          widget.onZoomBadgeChanged?.call(nextZoom);
                           unawaited(_flushCameraZoom(save: false));
                         }
                       }
@@ -545,6 +555,7 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                           () {
                             if (mounted && _zoomCameraId == null) {
                               setState(() => _zoomBadgeValue = null);
+                              widget.onZoomBadgeChanged?.call(null);
                             }
                           },
                         );
@@ -570,9 +581,9 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                     : null,
               ),
             ),
-            if (_zoomBadgeValue != null)
+            if (widget.showInternalZoomBadge && _zoomBadgeValue != null)
               Positioned(
-                top: 12,
+                top: 40,
                 left: 0,
                 right: 0,
                 child: IgnorePointer(

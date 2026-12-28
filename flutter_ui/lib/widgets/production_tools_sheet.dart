@@ -10,6 +10,7 @@ Future<void> showProductionToolsSheet({
   required ObsThemePalette palette,
   required List<String> sceneSources,
   required VoidCallback onOpenWebRemoteQr,
+  int initialTab = 0,
 }) async {
   await showModalBottomSheet<void>(
     context: context,
@@ -21,34 +22,40 @@ Future<void> showProductionToolsSheet({
     ),
     builder: (ctx) => FractionallySizedBox(
       heightFactor: 0.88,
-      child: _ProductionToolsSheet(
+      child: ProductionToolsPanel(
         bridge: bridge,
         palette: palette,
         sceneSources: sceneSources,
         onOpenWebRemoteQr: onOpenWebRemoteQr,
+        initialTab: initialTab,
       ),
     ),
   );
 }
 
-class _ProductionToolsSheet extends StatefulWidget {
+class ProductionToolsPanel extends StatefulWidget {
   final ObsBridge bridge;
   final ObsThemePalette palette;
   final List<String> sceneSources;
   final VoidCallback onOpenWebRemoteQr;
+  final bool embedded;
+  final int initialTab;
 
-  const _ProductionToolsSheet({
+  const ProductionToolsPanel({
+    super.key,
     required this.bridge,
     required this.palette,
     required this.sceneSources,
     required this.onOpenWebRemoteQr,
+    this.embedded = false,
+    this.initialTab = 0,
   });
 
   @override
-  State<_ProductionToolsSheet> createState() => _ProductionToolsSheetState();
+  State<ProductionToolsPanel> createState() => _ProductionToolsPanelState();
 }
 
-class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
+class _ProductionToolsPanelState extends State<ProductionToolsPanel>
     with SingleTickerProviderStateMixin {
   late final TabController _tabs;
   Timer? _pollTimer;
@@ -88,7 +95,11 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 4, vsync: this);
+    _tabs = TabController(
+      length: 4,
+      vsync: this,
+      initialIndex: widget.initialTab.clamp(0, 3),
+    );
     _isoSelectedSources = widget.sceneSources.take(4).toSet();
     _refreshAll();
     _pollTimer = Timer.periodic(
@@ -1013,9 +1024,9 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      child: Column(
-        children: [
+    final content = Column(
+      children: [
+        if (!widget.embedded)
           Padding(
             padding: const EdgeInsets.fromLTRB(14, 10, 6, 4),
             child: Row(
@@ -1039,43 +1050,43 @@ class _ProductionToolsSheetState extends State<_ProductionToolsSheet>
               ],
             ),
           ),
-          TabBar(
+        TabBar(
+          controller: _tabs,
+          isScrollable: true,
+          tabAlignment: TabAlignment.start,
+          indicatorColor: _p.primaryLight,
+          labelColor: _p.text,
+          unselectedLabelColor: _p.textMuted,
+          tabs: const [
+            Tab(icon: Icon(Icons.monitor_heart_rounded, size: 16), text: 'Diagnóstico'),
+            Tab(icon: Icon(Icons.replay_rounded, size: 16), text: 'Replay / ISO'),
+            Tab(icon: Icon(Icons.podcasts_rounded, size: 16), text: 'SRT / NDI / HDMI'),
+            Tab(icon: Icon(Icons.control_camera_rounded, size: 16), text: 'PTZ'),
+          ],
+        ),
+        if (_notice.isNotEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            color: _p.primaryLight.withValues(alpha: 0.14),
+            child: Text(
+              _notice,
+              style: TextStyle(color: _p.text, fontSize: 11.5),
+            ),
+          ),
+        Expanded(
+          child: TabBarView(
             controller: _tabs,
-            isScrollable: true,
-            tabAlignment: TabAlignment.start,
-            indicatorColor: _p.primaryLight,
-            labelColor: _p.text,
-            unselectedLabelColor: _p.textMuted,
-            tabs: const [
-              Tab(icon: Icon(Icons.monitor_heart_rounded, size: 16), text: 'Diagnóstico'),
-              Tab(icon: Icon(Icons.replay_rounded, size: 16), text: 'Replay / ISO'),
-              Tab(icon: Icon(Icons.podcasts_rounded, size: 16), text: 'SRT / NDI / HDMI'),
-              Tab(icon: Icon(Icons.control_camera_rounded, size: 16), text: 'PTZ'),
+            children: [
+              _buildDiagnosticsTab(),
+              _buildReplayIsoTab(),
+              _buildOutputsTab(),
+              _buildPtzTab(),
             ],
           ),
-          if (_notice.isNotEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              color: _p.primaryLight.withValues(alpha: 0.14),
-              child: Text(
-                _notice,
-                style: TextStyle(color: _p.text, fontSize: 11.5),
-              ),
-            ),
-          Expanded(
-            child: TabBarView(
-              controller: _tabs,
-              children: [
-                _buildDiagnosticsTab(),
-                _buildReplayIsoTab(),
-                _buildOutputsTab(),
-                _buildPtzTab(),
-              ],
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
+    return widget.embedded ? content : SafeArea(child: content);
   }
 }

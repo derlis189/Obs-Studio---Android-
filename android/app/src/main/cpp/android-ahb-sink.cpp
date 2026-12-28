@@ -47,7 +47,7 @@ void main() {
 
 constexpr const char *kOesOpaqueFS = R"(#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
-precision mediump float;
+precision highp float;
 in vec2 v_uv;
 uniform samplerExternalOES u_tex;
 out vec4 fragColor;
@@ -58,7 +58,7 @@ void main() {
 
 constexpr const char *kOesAlphaFS = R"(#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
-precision mediump float;
+precision highp float;
 in vec2 v_uv;
 uniform samplerExternalOES u_tex;
 out vec4 fragColor;
@@ -69,7 +69,7 @@ void main() {
 
 constexpr const char *kOesAlphaPackFS = R"(#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
-precision mediump float;
+precision highp float;
 in vec2 v_uv;
 uniform samplerExternalOES u_tex;
 out vec4 fragColor;
@@ -84,7 +84,7 @@ void main() {
 
 constexpr const char *kOesVerticalDualBgFS = R"(#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
-precision mediump float;
+precision highp float;
 in vec2 v_uv;
 uniform samplerExternalOES u_tex;
 out vec4 fragColor;
@@ -102,7 +102,7 @@ void main() {
 
 constexpr const char *kOesChromaKeyFS = R"(#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
-precision mediump float;
+precision highp float;
 in vec2 v_uv;
 uniform samplerExternalOES u_tex;
 out vec4 fragColor;

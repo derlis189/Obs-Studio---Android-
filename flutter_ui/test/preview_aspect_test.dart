@@ -100,8 +100,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(attachCalls, isNotEmpty);
-    expect(attachCalls.last['width'], 1280);
-    expect(attachCalls.last['height'], 720);
+    expect(attachCalls.last['width'], 1920);
+    expect(attachCalls.last['height'], 1080);
 
     // Switch base canvas to vertical 1080x1920 + Studio Mode at runtime.
     baseW = 1080;
@@ -110,11 +110,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1100));
     await tester.pump(const Duration(milliseconds: 200));
 
-    expect(attachCalls.last['width'], 720);
-    expect(attachCalls.last['height'], 1280);
+    expect(attachCalls.last['width'], 1080);
+    expect(attachCalls.last['height'], 1920);
     expect(studioAttachCalls, isNotEmpty);
-    expect(studioAttachCalls.last['width'], 540);
-    expect(studioAttachCalls.last['height'], 960);
+    expect(studioAttachCalls.last['width'], 720);
+    expect(studioAttachCalls.last['height'], 1280);
     expect(tester.takeException(), isNull);
   });
 }

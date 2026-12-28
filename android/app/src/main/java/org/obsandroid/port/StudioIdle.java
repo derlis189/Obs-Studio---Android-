@@ -11,7 +11,7 @@ import org.obsandroid.port.ThermalBudget.StudioMode;
 final class StudioIdle {
     private static final Handler main = new Handler(Looper.getMainLooper());
     static final int PREVIEW_FPS = ThermalBudget.IDLE_FPS;
-    private static final long TIMEOUT = 12000;
+    private static final long TIMEOUT = 90000;
     private static boolean visible;
     private static volatile StudioMode mode = StudioMode.INTERACTIVE;
     private static long lastInput;

@@ -59,7 +59,8 @@ final class NativeBridge {
         if (actionJson != null) {
             try {
                 String action = new org.json.JSONObject(actionJson).optString("action");
-                if (("toggle_stream".equals(action) || "toggle_record".equals(action))
+                if (("toggle_stream".equals(action) || "start_stream".equals(action)
+                        || "toggle_record".equals(action) || "start_record".equals(action))
                         && !CaptureService.outputBusy()) CaptureService.prepareOutput();
             } catch (org.json.JSONException ignored) { /* Native action handler validates the request. */ }
         }

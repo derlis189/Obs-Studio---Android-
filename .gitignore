@@ -27,3 +27,5 @@
 /flutter_ui/.ios/
 /flutter_ui/.flutter-plugins
 /flutter_ui/.flutter-plugins-dependencies
+/flutter_ui/remote_web_project/build/
+/flutter_ui/remote_web_project/.dart_tool/

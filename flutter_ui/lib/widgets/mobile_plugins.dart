@@ -28,14 +28,93 @@ Future<void> showMobilePlugins(
   );
 }
 
+/// Embeddable mobile plugins & automation panel for the Producción drawer.
+class MobilePluginsPanel extends StatefulWidget {
+  const MobilePluginsPanel({
+    super.key,
+    required this.scenes,
+    required this.audio,
+  });
+
+  final List<String> scenes;
+  final List<String> audio;
+
+  @override
+  State<MobilePluginsPanel> createState() => _MobilePluginsPanelState();
+}
+
+class _MobilePluginsPanelState extends State<MobilePluginsPanel> {
+  Map<String, dynamic>? _state;
+  String? _loadError;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final state =
+          await _channel.invokeMapMethod<String, dynamic>(
+            'mobilePluginState',
+          ) ??
+          const <String, dynamic>{};
+      if (mounted) {
+        setState(() {
+          _state = state;
+          _loadError = null;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _state = const {'devices': <dynamic>[]};
+          _loadError = 'No se pudo cargar el estado de plugins locales.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = _state;
+    if (state == null) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    }
+    return Column(
+      children: [
+        if (_loadError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+            child: Text(
+              _loadError!,
+              style: const TextStyle(color: Colors.orangeAccent, fontSize: 12),
+            ),
+          ),
+        Expanded(
+          child: _Controls(
+            state: state,
+            scenes: widget.scenes,
+            audio: widget.audio,
+            embedded: true,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _Controls extends StatefulWidget {
   const _Controls({
     required this.state,
     required this.scenes,
     required this.audio,
+    this.embedded = false,
   });
   final Map<String, dynamic> state;
   final List<String> scenes, audio;
+  final bool embedded;
   @override
   State<_Controls> createState() => _ControlsState();
 }
@@ -45,12 +124,14 @@ class _ControlsState extends State<_Controls> {
     ..remove('devices')
     ..remove('connected');
   late final devices = {
-    for (final d in widget.state['devices'] as List)
-      d['key'] as String: d['label'] as String,
+    for (final d in (widget.state['devices'] as List? ?? const []))
+      if (d is Map && d['key'] is String && d['label'] is String)
+        d['key'] as String: d['label'] as String,
   };
   String get mode => values['mode'] ?? 'off';
   bool busy = false;
   String error = '';
+  String notice = '';
   Widget choice(
     String key,
     String label,
@@ -132,7 +213,15 @@ class _ControlsState extends State<_Controls> {
         throw 'Usa entre 3 y 3600 segundos.';
       }
       await _channel.invokeMethod('mobilePluginApply', {'config': values});
-      if (mounted) Navigator.pop(context);
+      if (!mounted) return;
+      if (widget.embedded) {
+        setState(() {
+          busy = false;
+          notice = 'Configuración aplicada a esta sesión.';
+        });
+      } else {
+        Navigator.pop(context);
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -153,27 +242,28 @@ class _ControlsState extends State<_Controls> {
     };
     return Padding(
       padding: EdgeInsets.fromLTRB(
-        18,
-        12,
-        18,
+        widget.embedded ? 12 : 18,
+        widget.embedded ? 8 : 12,
+        widget.embedded ? 12 : 18,
         MediaQuery.viewInsetsOf(context).bottom + 12,
       ),
       child: Column(
         children: [
-          Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Plugins y automatización',
-                  style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+          if (!widget.embedded)
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    'Plugins y automatización',
+                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+                  ),
                 ),
-              ),
-              IconButton(
-                onPressed: () => Navigator.pop(context),
-                icon: const Icon(Icons.close),
-              ),
-            ],
-          ),
+                IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
           Expanded(
             child: ListView(
               children: [
@@ -265,6 +355,8 @@ class _ControlsState extends State<_Controls> {
           ),
           if (error.isNotEmpty)
             Text(error, style: const TextStyle(color: Colors.orangeAccent)),
+          if (notice.isNotEmpty)
+            Text(notice, style: const TextStyle(color: Color(0xFF66BB6A))),
           SizedBox(
             width: double.infinity,
             child: FilledButton(

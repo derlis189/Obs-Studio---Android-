@@ -54,12 +54,17 @@ Future<void> showMultistreamGoLiveSheet({
   if (!context.mounted) return;
 
   var liveState = studioState;
-  bool checkMain = liveState.streaming || cfg.server.isNotEmpty;
+  bool checkMain =
+      liveState.streaming || (cfg.server.isNotEmpty && cfg.key.isNotEmpty);
   final Map<String, bool> checkTargets = {
-    for (final t in ms.targets) t.id: t.active || t.server.isNotEmpty,
+    for (final t in ms.targets)
+      t.id: t.active || (t.server.isNotEmpty && t.key.isNotEmpty),
   };
   bool checkVertical = ms.vertical.active;
   bool busy = false;
+  String? sheetError = liveState.streamError.trim().isNotEmpty
+      ? liveState.streamError.trim()
+      : null;
 
   await showModalBottomSheet<void>(
     context: context,
@@ -82,8 +87,11 @@ Future<void> showMultistreamGoLiveSheet({
             for (final t in ms.targets) {
               checkTargets.putIfAbsent(
                 t.id,
-                () => t.active || t.server.isNotEmpty,
+                () => t.active || (t.server.isNotEmpty && t.key.isNotEmpty),
               );
+            }
+            if (liveState.streamError.trim().isNotEmpty) {
+              sheetError = liveState.streamError.trim();
             }
             if (ctx.mounted) setSheet(() {});
           }
@@ -92,6 +100,16 @@ Future<void> showMultistreamGoLiveSheet({
               liveState.streaming ||
               ms.targets.any((t) => t.active) ||
               ms.vertical.active;
+          final String? mainValidation = validateStreamEndpoint(
+            server: cfg.server,
+            key: cfg.key,
+            platformId: cfg.platform,
+          );
+          final String mainSubtitle = cfg.server.isEmpty
+              ? 'Sin servidor configurado (toca editar para cargar)'
+              : (mainValidation != null
+                    ? 'Falta completar configuración (toca editar)'
+                    : '${cfg.server} · ${cfg.vBitrate} kbps');
 
           return keyboardSafeSheetFrame(
             ctx,
@@ -110,15 +128,19 @@ Future<void> showMultistreamGoLiveSheet({
                         size: 20,
                       ),
                       const SizedBox(width: 8),
-                      Text(
-                        'Transmitir / Multistreaming',
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w800,
-                          color: palette.text,
+                      Expanded(
+                        child: Text(
+                          'Transmitir / Multistreaming',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w800,
+                            color: palette.text,
+                          ),
                         ),
                       ),
-                      const Spacer(),
+                      const SizedBox(width: 6),
                       OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
                           padding: const EdgeInsets.symmetric(
@@ -134,6 +156,7 @@ Future<void> showMultistreamGoLiveSheet({
                                   context: ctx,
                                   bridge: bridge,
                                   palette: palette,
+                                  cfg: cfg,
                                   existing: null,
                                 );
                                 await reload();
@@ -159,6 +182,82 @@ Future<void> showMultistreamGoLiveSheet({
                     'Seleccioná una o varias plataformas para transmitir en simultáneo (sincronizado con Escritorio):',
                     style: TextStyle(fontSize: 11.5, color: palette.textMuted),
                   ),
+                  if (sheetError != null && sheetError!.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      key: const ValueKey('multistream-error-banner'),
+                      width: double.infinity,
+                      padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+                      decoration: BoxDecoration(
+                        color: palette.liveRed.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: palette.liveRed.withValues(alpha: 0.75),
+                        ),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.error_outline_rounded,
+                            color: palette.liveRed,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  formatStreamError(sheetError!).title,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w800,
+                                    color: palette.text,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  formatStreamError(sheetError!).message,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: palette.text,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  formatStreamError(sheetError!).hint,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: palette.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 26,
+                              minHeight: 26,
+                            ),
+                            onPressed: () {
+                              setSheet(() => sheetError = null);
+                              bridge.executeAction({
+                                'action': 'clear_stream_error',
+                              });
+                            },
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 16,
+                              color: palette.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 10),
 
                   // --- PRINCIPAL (service.json) ---
@@ -168,9 +267,10 @@ Future<void> showMultistreamGoLiveSheet({
                     active: liveState.streaming,
                     reconnecting: liveState.reconnecting,
                     title: 'Principal · ${_friendlyPlatform(cfg.platform)}',
-                    subtitle: cfg.server.isNotEmpty
-                        ? '${cfg.server} · ${cfg.vBitrate} kbps'
-                        : 'Sin servidor configurado (toca editar)',
+                    subtitle: mainSubtitle,
+                    errorText: liveState.streamError.trim().isNotEmpty
+                        ? liveState.streamError.trim()
+                        : null,
                     badge: '16:9',
                     onCheck: (v) => setSheet(() => checkMain = v),
                     onEdit: () async {
@@ -181,15 +281,29 @@ Future<void> showMultistreamGoLiveSheet({
                         cfg: cfg,
                       );
                       await reload();
+                      if (cfg.server.isNotEmpty && cfg.key.isNotEmpty) {
+                        setSheet(() {
+                          checkMain = true;
+                          sheetError = null;
+                        });
+                      }
                     },
                     onToggleSingle: busy
                         ? null
                         : () async {
-                            setSheet(() => busy = true);
+                            if (!liveState.streaming && mainValidation != null) {
+                              setSheet(() => sheetError = 'Principal: $mainValidation');
+                              onSnack(mainValidation, isError: true);
+                              return;
+                            }
+                            setSheet(() {
+                              busy = true;
+                              sheetError = null;
+                            });
+                            final starting = !liveState.streaming;
                             final res = await bridge.executeAction(
-                              liveState.streaming
-                                  ? {'action': 'stop_stream'}
-                                  : {
+                              starting
+                                  ? {
                                       'action': 'start_stream',
                                       'platform': cfg.platform,
                                       'server': normalizeStreamServer(
@@ -197,13 +311,30 @@ Future<void> showMultistreamGoLiveSheet({
                                         platformId: cfg.platform,
                                       ),
                                       'key': cfg.key,
-                                    },
+                                    }
+                                  : {'action': 'stop_stream'},
                             );
+                            if (starting && res.ok) {
+                              await Future<void>.delayed(
+                                const Duration(milliseconds: 650),
+                              );
+                            }
                             await onStateChanged();
                             await reload();
                             if (ctx.mounted) setSheet(() => busy = false);
-                            if (!res.ok && res.error.isNotEmpty) {
-                              onSnack(res.error, isError: true);
+                            if (!res.ok) {
+                              final msg = res.error.isNotEmpty
+                                  ? res.error
+                                  : 'No se pudo iniciar la transmisión principal.';
+                              if (ctx.mounted) setSheet(() => sheetError = msg);
+                              onSnack(msg, isError: true);
+                            } else if (starting &&
+                                liveState.streamError.trim().isNotEmpty) {
+                              if (ctx.mounted) {
+                                setSheet(
+                                  () => sheetError = liveState.streamError.trim(),
+                                );
+                              }
                             }
                           },
                   ),
@@ -216,7 +347,12 @@ Future<void> showMultistreamGoLiveSheet({
                       active: target.active,
                       reconnecting: target.reconnecting,
                       title: target.name,
-                      subtitle: '${target.server} · ${target.bitrate} kbps',
+                      subtitle: target.server.isNotEmpty
+                          ? '${target.server} · ${target.bitrate} kbps'
+                          : 'Sin servidor configurado (toca editar)',
+                      errorText: target.lastError.trim().isNotEmpty
+                          ? target.lastError.trim()
+                          : null,
                       badge: target.vertical ? '9:16' : '16:9',
                       onCheck: (v) =>
                           setSheet(() => checkTargets[target.id] = v),
@@ -225,6 +361,7 @@ Future<void> showMultistreamGoLiveSheet({
                           context: ctx,
                           bridge: bridge,
                           palette: palette,
+                          cfg: cfg,
                           existing: target,
                         );
                         await reload();
@@ -232,18 +369,45 @@ Future<void> showMultistreamGoLiveSheet({
                       onToggleSingle: busy
                           ? null
                           : () async {
-                              setSheet(() => busy = true);
+                              if (!target.active) {
+                                final vErr = validateStreamEndpoint(
+                                  server: target.server,
+                                  key: target.key,
+                                  allowSrtAndWhip: false,
+                                );
+                                if (vErr != null) {
+                                  setSheet(
+                                    () => sheetError = '${target.name}: $vErr',
+                                  );
+                                  onSnack('${target.name}: $vErr', isError: true);
+                                  return;
+                                }
+                              }
+                              setSheet(() {
+                                busy = true;
+                                sheetError = null;
+                              });
+                              final starting = !target.active;
                               final res = await bridge.multistreamAction({
-                                'action': target.active
-                                    ? 'stop_target'
-                                    : 'start_target',
+                                'action': starting
+                                    ? 'start_target'
+                                    : 'stop_target',
                                 'id': target.id,
                               });
+                              if (starting && res.ok) {
+                                await Future<void>.delayed(
+                                  const Duration(milliseconds: 650),
+                                );
+                              }
                               await onStateChanged();
                               await reload();
                               if (ctx.mounted) setSheet(() => busy = false);
-                              if (!res.ok && res.error.isNotEmpty) {
-                                onSnack(res.error, isError: true);
+                              if (!res.ok) {
+                                final msg = res.error.isNotEmpty
+                                    ? res.error
+                                    : 'No se pudo iniciar ${target.name}.';
+                                if (ctx.mounted) setSheet(() => sheetError = msg);
+                                onSnack(msg, isError: true);
                               }
                             },
                     ),
@@ -258,6 +422,9 @@ Future<void> showMultistreamGoLiveSheet({
                     subtitle: ms.vertical.configured
                         ? '${ms.vertical.server} · ${ms.vertical.bitrate} kbps'
                         : 'No configurada (toca editar para configurar)',
+                    errorText: ms.vertical.lastError.trim().isNotEmpty
+                        ? ms.vertical.lastError.trim()
+                        : null,
                     badge: '9:16',
                     onCheck: (v) => setSheet(() => checkVertical = v),
                     onEdit: () async {
@@ -266,23 +433,51 @@ Future<void> showMultistreamGoLiveSheet({
                         bridge: bridge,
                         palette: palette,
                         vert: ms.vertical,
+                        cfg: cfg,
                       );
                       await reload();
                     },
                     onToggleSingle: busy
                         ? null
                         : () async {
-                            setSheet(() => busy = true);
-                            final res = await bridge.multistreamAction({
-                              'action': ms.vertical.active
-                                  ? 'stop_vertical'
-                                  : 'start_vertical',
+                            if (!ms.vertical.active) {
+                              final vErr = validateStreamEndpoint(
+                                server: ms.vertical.server,
+                                key: ms.vertical.key,
+                                allowSrtAndWhip: false,
+                              );
+                              if (vErr != null) {
+                                setSheet(
+                                  () => sheetError = 'Vertical 9:16: $vErr',
+                                );
+                                onSnack('Vertical 9:16: $vErr', isError: true);
+                                return;
+                              }
+                            }
+                            setSheet(() {
+                              busy = true;
+                              sheetError = null;
                             });
+                            final starting = !ms.vertical.active;
+                            final res = await bridge.multistreamAction({
+                              'action': starting
+                                  ? 'start_vertical'
+                                  : 'stop_vertical',
+                            });
+                            if (starting && res.ok) {
+                              await Future<void>.delayed(
+                                const Duration(milliseconds: 650),
+                              );
+                            }
                             await onStateChanged();
                             await reload();
                             if (ctx.mounted) setSheet(() => busy = false);
-                            if (!res.ok && res.error.isNotEmpty) {
-                              onSnack(res.error, isError: true);
+                            if (!res.ok) {
+                              final msg = res.error.isNotEmpty
+                                  ? res.error
+                                  : 'No se pudo iniciar la salida Vertical.';
+                              if (ctx.mounted) setSheet(() => sheetError = msg);
+                              onSnack(msg, isError: true);
                             }
                           },
                   ),
@@ -325,6 +520,7 @@ Future<void> showMultistreamGoLiveSheet({
                       Expanded(
                         flex: 2,
                         child: FilledButton.icon(
+                          key: const ValueKey('multistream-start-selected'),
                           style: FilledButton.styleFrom(
                             backgroundColor: palette.liveRed,
                             foregroundColor: Colors.white,
@@ -332,64 +528,128 @@ Future<void> showMultistreamGoLiveSheet({
                           onPressed: busy
                               ? null
                               : () async {
-                                  setSheet(() => busy = true);
+                                  final bool wantMain =
+                                      checkMain && !liveState.streaming;
+                                  final selectedTargets = ms.targets
+                                      .where(
+                                        (t) =>
+                                            (checkTargets[t.id] ?? false) &&
+                                            !t.active,
+                                      )
+                                      .toList();
+                                  final bool wantVert =
+                                      checkVertical && !ms.vertical.active;
+
+                                  if (!wantMain &&
+                                      selectedTargets.isEmpty &&
+                                      !wantVert) {
+                                    final msg = mainValidation != null
+                                        ? 'Principal: $mainValidation'
+                                        : 'Marca al menos un destino inactivo (o configura Principal con el botón editar).';
+                                    setSheet(() => sheetError = msg);
+                                    onSnack(msg, isError: true);
+                                    return;
+                                  }
+
+                                  setSheet(() {
+                                    busy = true;
+                                    sheetError = null;
+                                  });
                                   final List<String> errors = [];
                                   int started = 0;
 
-                                  if (checkMain && !liveState.streaming) {
-                                    final r = await bridge.executeAction({
-                                      'action': 'start_stream',
-                                      'platform': cfg.platform,
-                                      'server': normalizeStreamServer(
-                                        cfg.server,
-                                        platformId: cfg.platform,
-                                      ),
-                                      'key': cfg.key,
-                                    });
-                                    if (r.ok) {
-                                      started++;
+                                  if (wantMain) {
+                                    if (mainValidation != null) {
+                                      errors.add('Principal: $mainValidation');
                                     } else {
-                                      errors.add('Principal: ${r.error}');
-                                    }
-                                  }
-                                  for (final t in ms.targets) {
-                                    if ((checkTargets[t.id] ?? false) &&
-                                        !t.active) {
-                                      final r = await bridge.multistreamAction({
-                                        'action': 'start_target',
-                                        'id': t.id,
+                                      final r = await bridge.executeAction({
+                                        'action': 'start_stream',
+                                        'platform': cfg.platform,
+                                        'server': normalizeStreamServer(
+                                          cfg.server,
+                                          platformId: cfg.platform,
+                                        ),
+                                        'key': cfg.key,
                                       });
                                       if (r.ok) {
                                         started++;
                                       } else {
-                                        errors.add('${t.name}: ${r.error}');
+                                        errors.add(
+                                          'Principal: ${r.error.isNotEmpty ? r.error : "No se pudo iniciar la transmisión."}',
+                                        );
                                       }
                                     }
                                   }
-                                  if (checkVertical && !ms.vertical.active) {
+                                  for (final t in selectedTargets) {
+                                    final vErr = validateStreamEndpoint(
+                                      server: t.server,
+                                      key: t.key,
+                                      allowSrtAndWhip: false,
+                                    );
+                                    if (vErr != null) {
+                                      errors.add('${t.name}: $vErr');
+                                      continue;
+                                    }
                                     final r = await bridge.multistreamAction({
-                                      'action': 'start_vertical',
+                                      'action': 'start_target',
+                                      'id': t.id,
                                     });
                                     if (r.ok) {
                                       started++;
                                     } else {
-                                      errors.add('Vertical: ${r.error}');
+                                      errors.add(
+                                        '${t.name}: ${r.error.isNotEmpty ? r.error : "No se pudo iniciar."}',
+                                      );
+                                    }
+                                  }
+                                  if (wantVert) {
+                                    final vErr = validateStreamEndpoint(
+                                      server: ms.vertical.server,
+                                      key: ms.vertical.key,
+                                      allowSrtAndWhip: false,
+                                    );
+                                    if (vErr != null) {
+                                      errors.add('Vertical: $vErr');
+                                    } else {
+                                      final r = await bridge.multistreamAction({
+                                        'action': 'start_vertical',
+                                      });
+                                      if (r.ok) {
+                                        started++;
+                                      } else {
+                                        errors.add(
+                                          'Vertical: ${r.error.isNotEmpty ? r.error : "No se pudo iniciar."}',
+                                        );
+                                      }
                                     }
                                   }
 
+                                  if (started > 0) {
+                                    await Future<void>.delayed(
+                                      const Duration(milliseconds: 650),
+                                    );
+                                  }
                                   await onStateChanged();
                                   await reload();
+                                  if (liveState.streamError.trim().isNotEmpty &&
+                                      !errors.any(
+                                        (e) => e.contains(
+                                          liveState.streamError.trim(),
+                                        ),
+                                      )) {
+                                    errors.add(liveState.streamError.trim());
+                                  }
                                   if (ctx.mounted) setSheet(() => busy = false);
                                   if (errors.isNotEmpty) {
-                                    onSnack(errors.join(' · '), isError: true);
+                                    final combined = errors.join('\n');
+                                    if (ctx.mounted) {
+                                      setSheet(() => sheetError = combined);
+                                    }
+                                    onSnack(errors.first, isError: true);
                                   } else if (started > 0) {
                                     if (ctx.mounted) Navigator.pop(ctx);
                                     onSnack(
-                                      'Transmitiendo en $started destino(s)',
-                                    );
-                                  } else {
-                                    onSnack(
-                                      'Selecciona al menos un destino inactivo',
+                                      'Conectando transmisión en $started destino(s)...',
                                     );
                                   }
                                 },
@@ -438,11 +698,13 @@ Widget _destinationCard({
   required bool reconnecting,
   required String title,
   required String subtitle,
+  String? errorText,
   required String badge,
   required ValueChanged<bool> onCheck,
   required VoidCallback onEdit,
   required VoidCallback? onToggleSingle,
 }) {
+  final hasError = errorText != null && errorText.isNotEmpty;
   return Container(
     margin: const EdgeInsets.only(bottom: 7),
     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
@@ -450,8 +712,12 @@ Widget _destinationCard({
       color: palette.bgButton,
       borderRadius: BorderRadius.circular(5),
       border: Border.all(
-        color: active ? palette.liveRed : palette.borderStrong,
-        width: active ? 1.5 : 1,
+        color: active
+            ? palette.liveRed
+            : (hasError
+                  ? palette.liveRed.withValues(alpha: 0.7)
+                  : palette.borderStrong),
+        width: active || hasError ? 1.5 : 1,
       ),
     ),
     child: Row(
@@ -525,6 +791,19 @@ Widget _destinationCard({
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 11, color: palette.textMuted),
               ),
+              if (hasError) ...[
+                const SizedBox(height: 3),
+                Text(
+                  errorText,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    color: palette.liveRed,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -556,103 +835,221 @@ Future<void> _showEditMainStreamDialog({
   required ObsDirectSettings cfg,
 }) async {
   String plat = cfg.platform;
+  final profiles = Map<String, ObsSavedStreamProfile>.from(cfg.streamProfiles);
   final initialSrv = normalizeStreamServer(cfg.server, platformId: plat);
-  final srvCtrl = TextEditingController(text: initialSrv);
-  final keyCtrl = TextEditingController(text: cfg.key);
+  final initialKey = cfg.key.trim();
+  if (initialSrv.isNotEmpty || initialKey.isNotEmpty) {
+    profiles[plat] = ObsSavedStreamProfile(server: initialSrv, key: initialKey);
+  }
+  final activeInitial = profiles[plat] ?? const ObsSavedStreamProfile();
+  final srvCtrl = TextEditingController(text: activeInitial.server);
+  final keyCtrl = TextEditingController(text: activeInitial.key);
   bool obscure = true;
+  String? dialogError;
+
+  void stashCurrent() {
+    final s = normalizeStreamServer(srvCtrl.text, platformId: plat);
+    final k = keyCtrl.text.trim();
+    if (s.isEmpty && k.isEmpty) {
+      profiles.remove(plat);
+    } else {
+      profiles[plat] = ObsSavedStreamProfile(server: s, key: k);
+    }
+  }
 
   await showDialog<void>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setD) => AlertDialog(
-        scrollable: true,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        title: const Text(
-          'Emisión principal',
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 5,
-              runSpacing: 5,
-              children: [
-                for (final p in kStreamPlatforms)
-                  ChoiceChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(p.label, style: const TextStyle(fontSize: 11)),
-                    selected: plat == p.id,
-                    onSelected: (_) => setD(() {
-                      plat = p.id;
+      builder: (ctx, setD) {
+        final preset = presetForId(plat);
+        return AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 12,
+          ),
+          title: const Text(
+            'Emisión principal',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 5,
+                runSpacing: 5,
+                children: [
+                  for (final p in kStreamPlatforms)
+                    Builder(
+                      builder: (_) {
+                        final selected = plat == p.id;
+                        final hasSaved = selected
+                            ? (srvCtrl.text.trim().isNotEmpty ||
+                                  keyCtrl.text.trim().isNotEmpty)
+                            : (profiles[p.id]?.hasData ?? false);
+                        return ChoiceChip(
+                          key: ValueKey('main-stream-platform-${p.id}'),
+                          visualDensity: VisualDensity.compact,
+                          avatar: hasSaved
+                              ? const Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 14,
+                                  color: Color(0xFF37D247),
+                                )
+                              : null,
+                          label: Text(
+                            p.label,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          selected: selected,
+                          onSelected: (_) => setD(() {
+                            stashCurrent();
+                            plat = p.id;
+                            final next =
+                                profiles[p.id] ??
+                                const ObsSavedStreamProfile();
+                            final nextSrv = normalizeStreamServer(
+                              next.server,
+                              platformId: p.id,
+                            );
+                            srvCtrl.value = TextEditingValue(
+                              text: nextSrv,
+                              selection: TextSelection.collapsed(
+                                offset: nextSrv.length,
+                              ),
+                            );
+                            keyCtrl.value = TextEditingValue(
+                              text: next.key,
+                              selection: TextSelection.collapsed(
+                                offset: next.key.length,
+                              ),
+                            );
+                            dialogError = null;
+                          }),
+                        );
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                'Cada plataforma aparece vacía la primera vez y se guarda automáticamente al cargar sus datos.',
+                style: TextStyle(fontSize: 10.5, color: palette.textMuted),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                key: const ValueKey('main-stream-server-field'),
+                controller: srvCtrl,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => setD(() => dialogError = null),
+                decoration: InputDecoration(
+                  labelText: 'Servidor RTMP / RTMPS / SRT',
+                  hintText: preset.serverHint,
+                ),
+              ),
+              if (srvCtrl.text.trim().isEmpty && preset.hasOfficialServer)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: const ValueKey('main-stream-fill-official'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                    ),
+                    onPressed: () => setD(() {
                       srvCtrl.value = TextEditingValue(
-                        text: p.defaultServer,
+                        text: preset.defaultServer,
                         selection: TextSelection.collapsed(
-                          offset: p.defaultServer.length,
+                          offset: preset.defaultServer.length,
                         ),
                       );
                     }),
+                    icon: const Icon(Icons.bolt_rounded, size: 14),
+                    label: Text(
+                      'Usar servidor oficial de ${preset.label}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: srvCtrl,
-              decoration: InputDecoration(
-                labelText: 'Servidor RTMP / RTMPS / SRT',
-                hintText: presetForId(plat).serverHint,
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: keyCtrl,
-              obscureText: obscure,
-              decoration: InputDecoration(
-                labelText: 'Clave de emisión',
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    obscure
-                        ? Icons.visibility_rounded
-                        : Icons.visibility_off_rounded,
-                    size: 18,
+                ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const ValueKey('main-stream-key-field'),
+                controller: keyCtrl,
+                obscureText: obscure,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => setD(() => dialogError = null),
+                decoration: InputDecoration(
+                  labelText: 'Clave de emisión',
+                  hintText: 'Pega tu clave de stream aquí',
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscure
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_rounded,
+                      size: 18,
+                    ),
+                    onPressed: () => setD(() => obscure = !obscure),
                   ),
-                  onPressed: () => setD(() => obscure = !obscure),
                 ),
               ),
+              if (dialogError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  dialogError!,
+                  style: TextStyle(fontSize: 11.5, color: palette.liveRed),
+                ),
+              ],
+            ],
+          ),
+          actions: [
+            if (srvCtrl.text.trim().isNotEmpty ||
+                keyCtrl.text.trim().isNotEmpty)
+              TextButton(
+                onPressed: () => setD(() {
+                  srvCtrl.clear();
+                  keyCtrl.clear();
+                  profiles.remove(plat);
+                  dialogError = null;
+                }),
+                child: const Text('Limpiar'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              key: const ValueKey('main-stream-save-btn'),
+              onPressed: () async {
+                stashCurrent();
+                cfg.platform = plat;
+                cfg.server = normalizeStreamServer(
+                  srvCtrl.text,
+                  platformId: plat,
+                );
+                cfg.key = keyCtrl.text.trim();
+                cfg.streamProfiles = profiles;
+                final ok = await bridge.saveSettings(cfg);
+                if (!ctx.mounted) return;
+                if (!ok) {
+                  setD(
+                    () => dialogError =
+                        'No se pudo guardar la configuración en el perfil OBS.',
+                  );
+                  return;
+                }
+                Navigator.pop(ctx);
+              },
+              child: const Text('Guardar'),
             ),
           ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              cfg.platform = plat;
-              cfg.server = normalizeStreamServer(
-                srvCtrl.text,
-                platformId: plat,
-              );
-              cfg.key = keyCtrl.text.trim();
-              final ok = await bridge.saveSettings(cfg);
-              if (!ctx.mounted) return;
-              if (!ok) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  const SnackBar(
-                    content: Text('No se pudo guardar la configuración.'),
-                    backgroundColor: Color(0xFFB91C1C),
-                  ),
-                );
-                return;
-              }
-              Navigator.pop(ctx);
-            },
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
+        );
+      },
     ),
   );
   _disposeAfterRoute([srvCtrl, keyCtrl]);
@@ -662,159 +1059,261 @@ Future<void> _showEditTargetDialog({
   required BuildContext context,
   required ObsBridge bridge,
   required ObsThemePalette palette,
+  required ObsDirectSettings cfg,
   required ObsMultistreamTarget? existing,
 }) async {
-  final nameCtrl = TextEditingController(
-    text: existing?.name ?? 'YouTube Live',
-  );
+  String? selectedPlatId;
+  final nameCtrl = TextEditingController(text: existing?.name ?? '');
   final srvCtrl = TextEditingController(
-    text: existing != null
-        ? normalizeStreamServer(existing.server)
-        : presetForId('youtube').defaultServer,
+    text: existing != null ? normalizeStreamServer(existing.server) : '',
   );
   final keyCtrl = TextEditingController(text: existing?.key ?? '');
   double bitrate = (existing?.bitrate ?? 4000).toDouble().clamp(1000, 12000);
   bool vertical = existing?.vertical ?? false;
   bool obscure = true;
+  String? dialogError;
 
   await showDialog<void>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setD) => AlertDialog(
-        scrollable: true,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        title: Text(
-          existing == null ? 'Agregar destino Multistream' : 'Editar destino',
-          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 5,
-              runSpacing: 5,
-              children: [
-                for (final p in kStreamPlatforms.where((e) => e.id != 'srt'))
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(p.label, style: const TextStyle(fontSize: 11)),
+      builder: (ctx, setD) {
+        final selectedPreset = selectedPlatId != null
+            ? presetForId(selectedPlatId!)
+            : null;
+        return AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 12,
+          ),
+          title: Text(
+            existing == null ? 'Agregar destino Multistream' : 'Editar destino',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 5,
+                runSpacing: 5,
+                children: [
+                  for (final p in kStreamPlatforms.where(
+                    (e) => e.id != 'srt' && e.id != 'whip',
+                  ))
+                    Builder(
+                      builder: (_) {
+                        final hasSaved = cfg.hasSavedProfile(p.id);
+                        return ChoiceChip(
+                          key: ValueKey('target-platform-${p.id}'),
+                          visualDensity: VisualDensity.compact,
+                          selected: selectedPlatId == p.id,
+                          avatar: hasSaved
+                              ? const Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 14,
+                                  color: Color(0xFF37D247),
+                                )
+                              : null,
+                          label: Text(
+                            p.label,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          onSelected: (_) => setD(() {
+                            selectedPlatId = p.id;
+                            nameCtrl.text = p.label;
+                            final saved = cfg.profileFor(p.id);
+                            final nextSrv = normalizeStreamServer(
+                              saved.server,
+                              platformId: p.id,
+                            );
+                            srvCtrl.value = TextEditingValue(
+                              text: nextSrv,
+                              selection: TextSelection.collapsed(
+                                offset: nextSrv.length,
+                              ),
+                            );
+                            keyCtrl.value = TextEditingValue(
+                              text: saved.key,
+                              selection: TextSelection.collapsed(
+                                offset: saved.key.length,
+                              ),
+                            );
+                            dialogError = null;
+                          }),
+                        );
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Nombre (ej. YouTube, Kick)',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const ValueKey('target-server-field'),
+                controller: srvCtrl,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => setD(() => dialogError = null),
+                decoration: InputDecoration(
+                  labelText: 'Servidor RTMP / RTMPS',
+                  hintText: selectedPreset?.serverHint ?? 'rtmps://...',
+                ),
+              ),
+              if (srvCtrl.text.trim().isEmpty &&
+                  selectedPreset != null &&
+                  selectedPreset.hasOfficialServer)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                    ),
                     onPressed: () => setD(() {
-                      nameCtrl.text = p.label;
                       srvCtrl.value = TextEditingValue(
-                        text: p.defaultServer,
+                        text: selectedPreset.defaultServer,
                         selection: TextSelection.collapsed(
-                          offset: p.defaultServer.length,
+                          offset: selectedPreset.defaultServer.length,
                         ),
                       );
                     }),
+                    icon: const Icon(Icons.bolt_rounded, size: 14),
+                    label: Text(
+                      'Usar servidor oficial de ${selectedPreset.label}',
+                      style: const TextStyle(fontSize: 11),
+                    ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Nombre (ej. YouTube, Kick)',
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: srvCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Servidor RTMP / RTMPS',
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: keyCtrl,
-              obscureText: obscure,
-              decoration: InputDecoration(
-                labelText: 'Clave de emisión',
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    obscure
-                        ? Icons.visibility_rounded
-                        : Icons.visibility_off_rounded,
-                    size: 18,
+                ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const ValueKey('target-key-field'),
+                controller: keyCtrl,
+                obscureText: obscure,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => setD(() => dialogError = null),
+                decoration: InputDecoration(
+                  labelText: 'Clave de emisión',
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscure
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_rounded,
+                      size: 18,
+                    ),
+                    onPressed: () => setD(() => obscure = !obscure),
                   ),
-                  onPressed: () => setD(() => obscure = !obscure),
                 ),
               ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Bitrate: ${bitrate.round()} kbps',
-              style: TextStyle(fontSize: 12, color: palette.text),
-            ),
-            Slider(
-              value: bitrate,
-              min: 1000,
-              max: 12000,
-              divisions: 22,
-              onChanged: (v) => setD(() => bitrate = v),
-            ),
-            SwitchListTile(
-              dense: true,
-              contentPadding: EdgeInsets.zero,
-              title: const Text(
-                'Formato Vertical 9:16',
-                style: TextStyle(fontSize: 12.5),
+              if (dialogError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  dialogError!,
+                  style: TextStyle(fontSize: 11.5, color: palette.liveRed),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                'Bitrate: ${bitrate.round()} kbps',
+                style: TextStyle(fontSize: 12, color: palette.text),
               ),
-              value: vertical,
-              onChanged: (v) => setD(() => vertical = v),
-            ),
-          ],
-        ),
-        actions: [
-          if (existing != null)
+              Slider(
+                value: bitrate,
+                min: 1000,
+                max: 12000,
+                divisions: 22,
+                onChanged: (v) => setD(() => bitrate = v),
+              ),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text(
+                  'Formato Vertical 9:16',
+                  style: TextStyle(fontSize: 12.5),
+                ),
+                value: vertical,
+                onChanged: (v) => setD(() => vertical = v),
+              ),
+            ],
+          ),
+          actions: [
+            if (existing != null)
+              TextButton(
+                onPressed: () async {
+                  await bridge.multistreamAction({
+                    'action': 'delete_target',
+                    'id': existing.id,
+                  });
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+                child: Text(
+                  'Eliminar',
+                  style: TextStyle(color: palette.liveRed),
+                ),
+              ),
             TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
               onPressed: () async {
-                await bridge.multistreamAction({
-                  'action': 'delete_target',
-                  'id': existing.id,
+                final normalizedSrv = normalizeStreamServer(srvCtrl.text);
+                final trimmedKey = keyCtrl.text.trim();
+                final vErr = validateStreamEndpoint(
+                  server: normalizedSrv,
+                  key: trimmedKey,
+                  platformId: selectedPlatId ?? 'custom_rtmp',
+                  allowSrtAndWhip: false,
+                );
+                if (vErr != null) {
+                  setD(() => dialogError = vErr);
+                  return;
+                }
+                final res = await bridge.multistreamAction({
+                  'action': 'save_target',
+                  if (existing != null) 'id': existing.id,
+                  'name': nameCtrl.text.trim().isEmpty
+                      ? 'Destino'
+                      : nameCtrl.text.trim(),
+                  'server': normalizedSrv,
+                  'key': trimmedKey,
+                  'bitrate': bitrate.round(),
+                  'vertical': vertical,
                 });
+                if (!ctx.mounted) return;
+                if (!res.ok) {
+                  setD(
+                    () => dialogError = res.error.isNotEmpty
+                        ? res.error
+                        : 'No se pudo guardar el destino.',
+                  );
+                  return;
+                }
+                if (selectedPlatId != null &&
+                    (normalizedSrv.isNotEmpty || trimmedKey.isNotEmpty)) {
+                  cfg.setProfile(
+                    selectedPlatId!,
+                    server: normalizedSrv,
+                    key: trimmedKey,
+                  );
+                  await bridge.saveSettings(cfg);
+                }
                 if (ctx.mounted) Navigator.pop(ctx);
               },
-              child: Text('Eliminar', style: TextStyle(color: palette.liveRed)),
+              child: const Text('Guardar'),
             ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final res = await bridge.multistreamAction({
-                'action': 'save_target',
-                if (existing != null) 'id': existing.id,
-                'name': nameCtrl.text.trim().isEmpty
-                    ? 'Destino'
-                    : nameCtrl.text.trim(),
-                'server': normalizeStreamServer(srvCtrl.text),
-                'key': keyCtrl.text.trim(),
-                'bitrate': bitrate.round(),
-                'vertical': vertical,
-              });
-              if (!ctx.mounted) return;
-              if (!res.ok) {
-                ScaffoldMessenger.of(ctx).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      res.error.isNotEmpty
-                          ? res.error
-                          : 'No se pudo guardar el destino.',
-                    ),
-                    backgroundColor: const Color(0xFFB91C1C),
-                  ),
-                );
-                return;
-              }
-              Navigator.pop(ctx);
-            },
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
+          ],
+        );
+      },
     ),
   );
   _disposeAfterRoute([nameCtrl, srvCtrl, keyCtrl]);
@@ -825,7 +1324,11 @@ Future<void> showEditVerticalDialog({
   required ObsBridge bridge,
   required ObsThemePalette palette,
   required ObsVerticalStreamState vert,
+  ObsDirectSettings? cfg,
 }) async {
+  final settings = cfg ?? await bridge.getSettings();
+  if (!context.mounted) return;
+  String? selectedPlatId;
   final srvCtrl = TextEditingController(
     text: normalizeStreamServer(vert.server),
   );
@@ -840,140 +1343,225 @@ Future<void> showEditVerticalDialog({
   await showDialog<void>(
     context: context,
     builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setD) => AlertDialog(
-        scrollable: true,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        title: const Text(
-          'Salida Vertical 9:16',
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Wrap(
-              spacing: 5,
-              runSpacing: 5,
-              children: [
-                for (final p in kStreamPlatforms.where((e) => e.id != 'srt'))
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(p.label, style: const TextStyle(fontSize: 11)),
+      builder: (ctx, setD) {
+        final selectedPreset = selectedPlatId != null
+            ? presetForId(selectedPlatId!)
+            : null;
+        return AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.symmetric(
+            horizontal: 20,
+            vertical: 12,
+          ),
+          title: const Text(
+            'Salida Vertical 9:16',
+            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Wrap(
+                spacing: 5,
+                runSpacing: 5,
+                children: [
+                  for (final p in kStreamPlatforms.where(
+                    (e) => e.id != 'srt' && e.id != 'whip',
+                  ))
+                    Builder(
+                      builder: (_) {
+                        final hasSaved = settings.hasSavedProfile(p.id);
+                        return ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          selected: selectedPlatId == p.id,
+                          avatar: hasSaved
+                              ? const Icon(
+                                  Icons.check_circle_rounded,
+                                  size: 14,
+                                  color: Color(0xFF37D247),
+                                )
+                              : null,
+                          label: Text(
+                            p.label,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          onSelected: (_) => setD(() {
+                            selectedPlatId = p.id;
+                            final saved = settings.profileFor(p.id);
+                            final nextSrv = normalizeStreamServer(
+                              saved.server,
+                              platformId: p.id,
+                            );
+                            srvCtrl.value = TextEditingValue(
+                              text: nextSrv,
+                              selection: TextSelection.collapsed(
+                                offset: nextSrv.length,
+                              ),
+                            );
+                            keyCtrl.value = TextEditingValue(
+                              text: saved.key,
+                              selection: TextSelection.collapsed(
+                                offset: saved.key.length,
+                              ),
+                            );
+                            error = null;
+                          }),
+                        );
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: srvCtrl,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => setD(() => error = null),
+                decoration: InputDecoration(
+                  labelText: 'Servidor RTMP / RTMPS',
+                  hintText: selectedPreset?.serverHint ?? 'rtmps://...',
+                ),
+              ),
+              if (srvCtrl.text.trim().isEmpty &&
+                  selectedPreset != null &&
+                  selectedPreset.hasOfficialServer)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                    ),
                     onPressed: () => setD(() {
                       srvCtrl.value = TextEditingValue(
-                        text: p.defaultServer,
+                        text: selectedPreset.defaultServer,
                         selection: TextSelection.collapsed(
-                          offset: p.defaultServer.length,
+                          offset: selectedPreset.defaultServer.length,
                         ),
                       );
                     }),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: srvCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Servidor RTMP / RTMPS',
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: keyCtrl,
-              obscureText: obscure,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: 'Clave de emisión',
-                suffixIcon: IconButton(
-                  icon: Icon(
-                    obscure
-                        ? Icons.visibility_rounded
-                        : Icons.visibility_off_rounded,
-                    size: 18,
-                  ),
-                  onPressed: () => setD(() => obscure = !obscure),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            DropdownButtonFormField<String>(
-              initialValue: scene,
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Escena de la salida vertical',
-              ),
-              items: [
-                for (final name in sceneChoices)
-                  DropdownMenuItem(
-                    value: name,
-                    child: Text(
-                      name.isEmpty
-                          ? (vert.linked
-                                ? 'Escenas vinculadas'
-                                : 'Seguir Programa')
-                          : name,
-                      overflow: TextOverflow.ellipsis,
+                    icon: const Icon(Icons.bolt_rounded, size: 14),
+                    label: Text(
+                      'Usar servidor oficial de ${selectedPreset.label}',
+                      style: const TextStyle(fontSize: 11),
                     ),
                   ),
+                ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: keyCtrl,
+                obscureText: obscure,
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (_) => setD(() => error = null),
+                decoration: InputDecoration(
+                  labelText: 'Clave de emisión',
+                  suffixIcon: IconButton(
+                    icon: Icon(
+                      obscure
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_rounded,
+                      size: 18,
+                    ),
+                    onPressed: () => setD(() => obscure = !obscure),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              DropdownButtonFormField<String>(
+                initialValue: scene,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Escena de la salida vertical',
+                ),
+                items: [
+                  for (final name in sceneChoices)
+                    DropdownMenuItem(
+                      value: name,
+                      child: Text(
+                        name.isEmpty
+                            ? (vert.linked
+                                  ? 'Escenas vinculadas'
+                                  : 'Seguir Programa')
+                            : name,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+                onChanged: (name) => setD(() => scene = name ?? ''),
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 6),
+                Text(error!, style: TextStyle(color: palette.liveRed)),
               ],
-              onChanged: (name) => setD(() => scene = name ?? ''),
+              const SizedBox(height: 10),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 0, label: Text('720x1280')),
+                  ButtonSegment(value: 1, label: Text('1080x1920')),
+                ],
+                selected: {res == 1 ? 1 : 0},
+                onSelectionChanged: (s) => setD(() => res = s.first),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Bitrate: ${bitrate.round()} kbps',
+                style: TextStyle(fontSize: 12, color: palette.text),
+              ),
+              Slider(
+                value: bitrate,
+                min: 500,
+                max: 15000,
+                divisions: 29,
+                onChanged: (v) => setD(() => bitrate = v),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancelar'),
             ),
-            if (error != null)
-              Text(error!, style: TextStyle(color: palette.liveRed)),
-            const SizedBox(height: 10),
-            SegmentedButton<int>(
-              segments: const [
-                ButtonSegment(value: 0, label: Text('720x1280')),
-                ButtonSegment(value: 1, label: Text('1080x1920')),
-              ],
-              selected: {res == 1 ? 1 : 0},
-              onSelectionChanged: (s) => setD(() => res = s.first),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'Bitrate: ${bitrate.round()} kbps',
-              style: TextStyle(fontSize: 12, color: palette.text),
-            ),
-            Slider(
-              value: bitrate,
-              min: 500,
-              max: 15000,
-              divisions: 29,
-              onChanged: (v) => setD(() => bitrate = v),
+            FilledButton(
+              onPressed: () async {
+                final normalizedSrv = normalizeStreamServer(srvCtrl.text);
+                final trimmedKey = keyCtrl.text.trim();
+                final result = await bridge.multistreamAction({
+                  'action': 'save_vertical',
+                  'server': normalizedSrv,
+                  'key': trimmedKey,
+                  'bitrate': bitrate.round(),
+                  'res': res,
+                  if (scene != vert.scene) 'scene': scene,
+                });
+                if (!ctx.mounted) return;
+                if (result.ok) {
+                  if (selectedPlatId != null &&
+                      (normalizedSrv.isNotEmpty || trimmedKey.isNotEmpty)) {
+                    settings.setProfile(
+                      selectedPlatId!,
+                      server: normalizedSrv,
+                      key: trimmedKey,
+                    );
+                    await bridge.saveSettings(settings);
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx);
+                } else {
+                  setD(
+                    () => error = result.error.isEmpty
+                        ? 'No se pudo guardar la salida vertical.'
+                        : result.error,
+                  );
+                }
+              },
+              child: const Text('Guardar'),
             ),
           ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              final result = await bridge.multistreamAction({
-                'action': 'save_vertical',
-                'server': normalizeStreamServer(srvCtrl.text),
-                'key': keyCtrl.text.trim(),
-                'bitrate': bitrate.round(),
-                'res': res,
-                if (scene != vert.scene) 'scene': scene,
-              });
-              if (!ctx.mounted) return;
-              if (result.ok) {
-                Navigator.pop(ctx);
-              } else {
-                setD(
-                  () => error = result.error.isEmpty
-                      ? 'No se pudo guardar la salida vertical.'
-                      : result.error,
-                );
-              }
-            },
-            child: const Text('Guardar'),
-          ),
-        ],
-      ),
+        );
+      },
     ),
   );
   _disposeAfterRoute([srvCtrl, keyCtrl]);

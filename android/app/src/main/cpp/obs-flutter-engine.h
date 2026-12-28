@@ -21,3 +21,5 @@ std::string obs_flutter_list_collections_json();
 bool obs_flutter_switch_collection(const std::string &name, std::string &errOut);
 bool obs_flutter_create_collection(const std::string &name, std::string &errOut, const std::string &templateId = {});
 bool obs_flutter_rename_collection(const std::string &oldName, const std::string &newName, std::string &errOut);
+std::string obs_flutter_describe_stream_stop_code(int64_t code);
+void obs_flutter_report_stream_error(const std::string &error);

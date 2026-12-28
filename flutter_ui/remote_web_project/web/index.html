@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="Panel remoto de producción para OBS Studio Android.">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="OBS Remote">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <link rel="manifest" href="manifest.json">
+  <title>OBS Studio · Remote</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #080B10;
+      color: #F2F5F8;
+      font-family: Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+  </style>
+</head>
+<body>
+  <script>
+    (function() {
+      try {
+        var token = '';
+        var hash = window.location.hash || '';
+        var m = hash.match(/(?:^#|&|\?)token=([^&]+)/);
+        if (m && m[1]) token = decodeURIComponent(m[1]);
+        if (!token) {
+          var params = new URLSearchParams(window.location.search || '');
+          var q = params.get('token');
+          if (q) token = q;
+        }
+        if (token) {
+          sessionStorage.setItem('obs_remote_token', token);
+          localStorage.setItem('obs_remote_token', token);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
