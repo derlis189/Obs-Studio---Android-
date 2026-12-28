@@ -172,6 +172,14 @@ void main() {
         expect(find.text('Paneles'), findsWidgets);
         expect(find.text('Vertical'), findsWidgets);
         expect(find.text('Moscas'), findsWidgets);
+        expect(find.text('Hora y clima'), findsNothing);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('left-production-tab-panel')),
+            matching: find.text('Operar'),
+          ),
+          findsNothing,
+        );
 
         // Close Producción drawer, then open General Settings.
         await tester.tap(find.byKey(const ValueKey('production-menu-button')));

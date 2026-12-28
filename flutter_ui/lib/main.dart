@@ -1814,46 +1814,6 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     });
   }
 
-  Future<void> _addDateTimeWeatherSource() async {
-    await _withDockSuspended(() async {
-      final catalog = await _bridge.getCatalog();
-      ObsTypeEntry? match;
-      for (final item in catalog.sources) {
-        final id = item.id.toLowerCase();
-        final name = item.name.toLowerCase();
-        if (id.contains('datetime') ||
-            id.contains('weather') ||
-            name.contains('clima') ||
-            name.contains('hora')) {
-          match = item;
-          break;
-        }
-      }
-      if (match == null) {
-        if (!mounted) return;
-        await _openAddSource();
-        return;
-      }
-      final res = await _bridge.sceneSourceAction({
-        'action': 'add_source',
-        'typeId': match.id,
-        'name': match.name,
-      });
-      await _refreshState();
-      final created = res['name'] as String?;
-      if (res['ok'] == true && created != null && created.isNotEmpty && mounted) {
-        _showSnack('Fuente "$created" agregada');
-        await showDynamicPropertiesSheet(
-          context: context,
-          bridge: _bridge,
-          palette: _p,
-          sourceName: created,
-        );
-        await _refreshState();
-      }
-    });
-  }
-
   Future<void> _openSourceTransformEditor(ObsSourceItem sel) async {
     await _withDockSuspended(() async {
       _cropPreviewTexture.value = _state.studioMode
@@ -3379,9 +3339,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         });
                                         await _refreshState();
                                       },
-                                      onOperate: () => _openProductionTab(
-                                        TcProductionPanel.tabOperate,
-                                      ),
+                                      onOperate: _openDirectorDeck,
                                       onAddScene: _promptCreateScene,
                                     ),
                                   )
@@ -3590,9 +3548,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                             });
                                             await _refreshState();
                                           },
-                                          onOperate: () => _openProductionTab(
-                                            TcProductionPanel.tabOperate,
-                                          ),
+                                          onOperate: _openDirectorDeck,
                                           onAddScene: _state.connected
                                               ? _promptCreateScene
                                               : null,
@@ -3871,28 +3827,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         _showSnack('Encuadre VTuber aplicado');
                                       },
                                       onPickCubismCore: _bridge.pickCubismCore,
-                                      onAddDateTimeWeatherSource:
-                                          _addDateTimeWeatherSource,
                                       onOpenPerformance: _openMobilePerformance,
-                                      onToggleLive: _handleLiveButtonTap,
-                                      onToggleRecord: _toggleRecord,
-                                      onToggleReplay: _toggleReplay,
-                                      onSaveReplay: _saveReplay,
-                                      onToggleStudioMode: () async {
-                                        await _bridge.executeAction({
-                                          'action': 'toggle_studio',
-                                        });
-                                        await _refreshState();
-                                      },
-                                      onCut: _performCut,
-                                      onTake: _performTake,
                                       onOpenWebRemoteQr:
                                           _bridge.openWebRemoteQr,
-                                      onEnterSafeLock: _enterSafeLock,
-                                      onOpenFloatingChat:
-                                          _bridge.openFloatingChat,
-                                      onToggleFloatingOverlay:
-                                          _bridge.toggleFloatingOverlay,
                                     ),
                                   ),
                               ],

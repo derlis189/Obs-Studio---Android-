@@ -63,19 +63,8 @@ class TcProductionPanel extends StatefulWidget {
     required this.onResetVtuber,
     required this.onSetVtuberFraming,
     required this.onPickCubismCore,
-    required this.onAddDateTimeWeatherSource,
     required this.onOpenPerformance,
-    required this.onToggleLive,
-    required this.onToggleRecord,
-    required this.onToggleReplay,
-    required this.onSaveReplay,
-    required this.onToggleStudioMode,
-    required this.onCut,
-    required this.onTake,
     required this.onOpenWebRemoteQr,
-    required this.onEnterSafeLock,
-    required this.onOpenFloatingChat,
-    required this.onToggleFloatingOverlay,
   });
 
   static const int tabScenes = 0;
@@ -90,10 +79,8 @@ class TcProductionPanel extends StatefulWidget {
   static const int tabTimer = 9;
   static const int tabLowerThird = 10;
   static const int tabTitles = 11;
-  static const int tabDateTime = 12;
-  static const int tabPlugins = 13;
-  static const int tabTools = 14;
-  static const int tabOperate = 15;
+  static const int tabPlugins = 12;
+  static const int tabTools = 13;
 
   static const List<String> tabLabels = [
     'Escenas',
@@ -108,10 +95,8 @@ class TcProductionPanel extends StatefulWidget {
     'Cronómetro',
     'Lower Third',
     'Títulos',
-    'Hora y clima',
     'Plugins',
     'Herramientas',
-    'Operar',
   ];
 
   final int initialTab;
@@ -158,19 +143,8 @@ class TcProductionPanel extends StatefulWidget {
   final VoidCallback onResetVtuber;
   final ValueChanged<String> onSetVtuberFraming;
   final VoidCallback onPickCubismCore;
-  final VoidCallback onAddDateTimeWeatherSource;
   final VoidCallback onOpenPerformance;
-  final VoidCallback onToggleLive;
-  final VoidCallback onToggleRecord;
-  final VoidCallback onToggleReplay;
-  final VoidCallback onSaveReplay;
-  final VoidCallback onToggleStudioMode;
-  final VoidCallback onCut;
-  final VoidCallback onTake;
   final VoidCallback onOpenWebRemoteQr;
-  final VoidCallback onEnterSafeLock;
-  final VoidCallback onOpenFloatingChat;
-  final VoidCallback onToggleFloatingOverlay;
 
   @override
   State<TcProductionPanel> createState() => _TcProductionPanelState();
@@ -430,13 +404,11 @@ class _TcProductionPanelState extends State<TcProductionPanel>
         palette: widget.obsPalette,
         singleSectionIndex: 4,
       ),
-      TcProductionPanel.tabDateTime => _buildDateTimeWeatherTab(palette),
       TcProductionPanel.tabPlugins => MobilePluginsPanel(
         scenes: widget.state.scenes,
         audio: widget.state.audio.map((a) => a.name).toList(),
       ),
-      TcProductionPanel.tabTools => _buildToolsTab(palette),
-      _ => _buildOperateTab(palette),
+      _ => _buildToolsTab(palette),
     };
   }
 
@@ -1169,104 +1141,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
   }
 
   // ---------------------------------------------------------------------------
-  // TAB 12: HORA Y CLIMA (OBS native datetime_weather source)
-  // ---------------------------------------------------------------------------
-  Widget _buildDateTimeWeatherTab(TcPalette palette) {
-    final matching = widget.state.sources
-        .where(
-          (s) =>
-              s.kind.toLowerCase().contains('datetime') ||
-              s.kind.toLowerCase().contains('weather') ||
-              s.name.toLowerCase().contains('clima') ||
-              s.name.toLowerCase().contains('hora'),
-        )
-        .toList();
-    return ListView(
-      padding: const EdgeInsets.all(10),
-      children: [
-        TcSettingsSection(
-          title: 'Fecha, Hora y Clima (Open-Meteo)',
-          children: [
-            Text(
-              'Fuente gráfica GPU con 6 diseños, reloj en vivo, fecha y clima automático por ciudad.',
-              style: TextStyle(fontSize: 12, color: palette.textSecondary),
-            ),
-            const SizedBox(height: 10),
-            TcDarkButton(
-              label: 'Agregar fuente Fecha, Hora y Clima',
-              icon: Icons.wb_sunny_outlined,
-              onPressed: widget.state.connected
-                  ? widget.onAddDateTimeWeatherSource
-                  : null,
-            ),
-            if (matching.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(
-                'Fuentes en la escena actual:',
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: palette.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 6),
-              for (final src in matching)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 6),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: palette.panelRaised,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: palette.borderGray),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          src.name,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: palette.textPrimary,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: src.visible ? 'Ocultar' : 'Mostrar',
-                        onPressed: () => widget.onToggleSourceVisible(src),
-                        icon: Icon(
-                          src.visible
-                              ? Icons.visibility_rounded
-                              : Icons.visibility_off_rounded,
-                          size: 18,
-                          color: src.visible
-                              ? palette.statusReady
-                              : palette.textSecondary,
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Configurar ciudad, formato y diseño',
-                        onPressed: () => widget.onOpenSourceProperties(src),
-                        icon: Icon(
-                          Icons.tune_rounded,
-                          size: 18,
-                          color: palette.accent,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ],
-        ),
-      ],
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // TAB 14: HERRAMIENTAS DE PRODUCCIÓN (Diagnóstico, Replay/ISO, SRT/NDI/HDMI, PTZ)
+  // TAB 13: HERRAMIENTAS DE PRODUCCIÓN (Diagnóstico, Replay/ISO, SRT/NDI/HDMI, PTZ)
   // ---------------------------------------------------------------------------
   Widget _buildToolsTab(TcPalette palette) {
     return Column(
@@ -1293,192 +1168,6 @@ class _TcProductionPanelState extends State<TcProductionPanel>
             onOpenWebRemoteQr: widget.onOpenWebRemoteQr,
             embedded: true,
           ),
-        ),
-      ],
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // TAB 15: OPERAR (TC Studio Live Command Deck + OBS Director Deck)
-  // ---------------------------------------------------------------------------
-  Widget _buildOperateTab(TcPalette palette) {
-    final st = widget.state;
-    return ListView(
-      key: const ValueKey('production-live-deck'),
-      padding: const EdgeInsets.all(10),
-      children: [
-        TcSettingsSection(
-          title: 'Control en vivo',
-          children: [
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                TcDarkButton(
-                  label: st.streaming ? 'Detener vivo' : 'Transmitir',
-                  icon: Icons.sensors_rounded,
-                  active: st.streaming,
-                  activeColor: palette.liveRed,
-                  onPressed: st.connected ? widget.onToggleLive : null,
-                ),
-                TcDarkButton(
-                  label: st.recording ? 'Detener Rec' : 'Grabar',
-                  icon: st.recording
-                      ? Icons.stop_rounded
-                      : Icons.fiber_manual_record_rounded,
-                  active: st.recording,
-                  activeColor: palette.recordRed,
-                  onPressed: st.connected ? widget.onToggleRecord : null,
-                ),
-                TcDarkButton(
-                  label: st.replayActive ? 'Replay ON' : 'Replay 30s',
-                  icon: Icons.replay_30_rounded,
-                  active: st.replayActive,
-                  activeColor: palette.statusReady,
-                  onPressed: st.connected ? widget.onToggleReplay : null,
-                ),
-                if (st.replayActive)
-                  TcDarkButton(
-                    label: 'Guardar clip',
-                    icon: Icons.save_alt_rounded,
-                    active: true,
-                    activeColor: palette.accent,
-                    onPressed: widget.onSaveReplay,
-                  ),
-                TcDarkButton(
-                  label: st.studioMode ? 'Estudio ON' : 'Estudio',
-                  icon: Icons.view_week_outlined,
-                  active: st.studioMode,
-                  onPressed: st.connected ? widget.onToggleStudioMode : null,
-                ),
-                if (st.studioMode) ...[
-                  TcDarkButton(
-                    label: 'CUT',
-                    icon: Icons.content_cut_rounded,
-                    onPressed: widget.onCut,
-                  ),
-                  TcDarkButton(
-                    label: 'TAKE',
-                    icon: Icons.swap_horiz_rounded,
-                    active: true,
-                    activeColor: palette.statusReady,
-                    onPressed: widget.onTake,
-                  ),
-                ],
-              ],
-            ),
-          ],
-        ),
-        TcSettingsSection(
-          title: 'Escenas rápidas',
-          children: [
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final scene in st.scenes)
-                  ChoiceChip(
-                    label: Text(scene),
-                    selected:
-                        scene == st.activeScene ||
-                        (st.studioMode && scene == st.previewScene),
-                    onSelected: (_) => widget.onSelectScene(scene),
-                  ),
-              ],
-            ),
-          ],
-        ),
-        if (st.bugs.isNotEmpty)
-          TcSettingsSection(
-            title: 'Moscas rápidas',
-            children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final slot in st.bugs)
-                    FilterChip(
-                      label: Text(
-                        slot.assigned
-                            ? '${slot.index + 1} · ${slot.label}'
-                            : 'Mosca ${slot.index + 1}',
-                      ),
-                      selected: slot.visible,
-                      onSelected: (_) {
-                        if (slot.assigned) {
-                          widget.onToggleBug(slot);
-                        } else {
-                          widget.onConfigureBug(slot);
-                        }
-                      },
-                    ),
-                ],
-              ),
-            ],
-          ),
-        if (st.sources.isNotEmpty)
-          TcSettingsSection(
-            title: 'Fuentes de la escena',
-            children: [
-              for (final src in st.sources.reversed)
-                SwitchListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    src.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(src.visible ? 'Visible' : 'Oculta'),
-                  value: src.visible,
-                  onChanged: (_) => widget.onToggleSourceVisible(src),
-                ),
-            ],
-          ),
-        if (st.audio.isNotEmpty)
-          TcSettingsSection(
-            title: 'Audio rápido',
-            children: [
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final ch in st.audio)
-                    ActionChip(
-                      avatar: Icon(
-                        ch.muted
-                            ? Icons.volume_off_rounded
-                            : Icons.volume_up_rounded,
-                        size: 16,
-                        color: ch.muted ? palette.liveRed : palette.statusReady,
-                      ),
-                      label: Text('${ch.name}${ch.muted ? " (MUTE)" : ""}'),
-                      onPressed: () => widget.onToggleMute(ch.name, !ch.muted),
-                    ),
-                ],
-              ),
-            ],
-          ),
-        TcSettingsSection(
-          title: 'Accesos de operador',
-          children: [
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                TcDarkButton(
-                  label: 'Control Remoto QR :4455',
-                  icon: Icons.qr_code_2_rounded,
-                  onPressed: widget.onOpenWebRemoteQr,
-                ),
-                TcDarkButton(
-                  label: 'Bloquear pantalla (OLED)',
-                  icon: Icons.lock_outline_rounded,
-                  onPressed: widget.onEnterSafeLock,
-                ),
-              ],
-            ),
-          ],
         ),
       ],
     );
