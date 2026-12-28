@@ -4,13 +4,15 @@ get_filename_component(PORT_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../.." ABSO
 include("${PORT_ROOT}/android/cmake/ObsPgo.cmake")
 add_library(obs-gpu-sync SHARED android-gpu-sync.cpp)
 target_compile_features(obs-gpu-sync PRIVATE cxx_std_17)
+target_compile_options(obs-gpu-sync PRIVATE -ffunction-sections -fdata-sections)
 target_link_libraries(obs-gpu-sync PRIVATE EGL GLESv3)
-target_link_options(obs-gpu-sync PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
+target_link_options(obs-gpu-sync PRIVATE -Wl,--gc-sections -Wl,--icf=safe -Wl,--no-undefined -Wl,-z,max-page-size=16384)
 add_library(obs-graphics-probe SHARED android-graphics-probe.cpp)
 target_compile_features(obs-graphics-probe PRIVATE cxx_std_17)
+target_compile_options(obs-graphics-probe PRIVATE -ffunction-sections -fdata-sections)
 target_include_directories(obs-graphics-probe PRIVATE "${PORT_ROOT}/out/deps/arm64-v8a/include")
 target_link_libraries(obs-graphics-probe PRIVATE obs-gpu-sync android log dl EGL GLESv3 mediandk)
-target_link_options(obs-graphics-probe PRIVATE -Wl,--no-undefined -Wl,-z,max-page-size=16384)
+target_link_options(obs-graphics-probe PRIVATE -Wl,--gc-sections -Wl,--icf=safe -Wl,--no-undefined -Wl,-z,max-page-size=16384)
 add_library(obs SHARED IMPORTED)
 set_target_properties(obs PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/libobs-arm64/libobs/libobs.so")
 add_library(obs-frontend-api SHARED IMPORTED)
@@ -99,14 +101,14 @@ if(OBS_ALPHA_SCALAR)
     set_property(SOURCE android-alpha.cpp APPEND PROPERTY COMPILE_DEFINITIONS OBS_ALPHA_SCALAR)
 endif()
 target_sources(obs-android-jni PRIVATE android-ffmpeg-output.cpp android-plugin-loader.cpp android-frontend-api-shim.cpp android-scene-warmup.cpp android-pgo.cpp android-scene-templates.cpp android-ptp.cpp android-rist.cpp)
-target_compile_options(obs-android-jni PRIVATE -flto=thin)
+target_compile_options(obs-android-jni PRIVATE -flto=thin -ffunction-sections -fdata-sections)
 target_include_directories(obs-android-jni PRIVATE
     "${PORT_ROOT}/out/src/obs-studio/libobs"
     "${PORT_ROOT}/out/src/obs-studio/frontend/api"
     "${PORT_ROOT}/out/src/obs-studio/plugins/obs-vst/vst_header"
     "${PORT_ROOT}/out/libobs-arm64/config"
     "${PORT_ROOT}/out/deps/arm64-v8a/include")
-target_link_options(obs-android-jni PRIVATE -flto=thin -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
+target_link_options(obs-android-jni PRIVATE -flto=thin -Wl,--gc-sections -Wl,--icf=safe -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)
 target_link_libraries(obs-android-jni PRIVATE
     obs-gpu-sync
     obs

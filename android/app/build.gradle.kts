@@ -36,8 +36,22 @@ val distributableAssets = tasks.register<Sync>("stageDistributableAssets") {
             exclude("obs-modules/core/advanced-scene-switcher/res/speech/**")
         }
     }
+    val keepObsLocales = setOf("en-US.ini", "en-GB.ini", "es-ES.ini", "pt-BR.ini", "pt-PT.ini")
+    exclude { details ->
+        val path = details.relativePath.pathString
+        !details.isDirectory &&
+            path.contains("/locale/") &&
+            path.endsWith(".ini") &&
+            details.name !in keepObsLocales
+    }
+    exclude(
+        "web-remote/canvaskit/experimental_webparagraph/**",
+        "web-remote/canvaskit/wimp.wasm",
+        "web-remote/canvaskit/wimp.js",
+        "web-remote/assets/NOTICES",
+    )
     if (isReleaseRequested && !isRegressionApp) {
-        exclude("libobs/android-test.png")
+        exclude("libobs/android-test.png", "chat-test/**")
     }
     if (excludeProprietary.get()) {
         exclude("vtuber/live2dcubismcore.min.js", "**/live2dcubismcore.min.js")
@@ -50,6 +64,9 @@ android {
     compileSdk = 36
     ndkVersion = "29.0.14206865"
     buildFeatures { buildConfig = true }
+    androidResources {
+        localeFilters += listOf("es", "en", "pt")
+    }
     defaultConfig {
         applicationId = if (providers.gradleProperty("egmRegressionApp").orNull == "true")
             "org.obsandroid.port.egmtest" else "org.obsandroid.port"
@@ -99,7 +116,10 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            ndk {
+                debugSymbolLevel = providers.gradleProperty("obsDebugSymbolLevel").orElse("NONE").get()
+            }
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.30.8" } }
@@ -116,12 +136,22 @@ android {
         listOf(layout.buildDirectory.dir("generated/distributableAssets"))
     )
     packaging {
+        dex {
+            useLegacyPackaging = true
+        }
         jniLibs {
             useLegacyPackaging = true
             if (excludeProprietary.get() || !withNdi.get()) {
                 excludes += "**/libndi.so"
             }
             pickFirsts += "**/libc++_shared.so"
+        }
+        resources {
+            excludes += listOf(
+                "DebugProbesKt.bin",
+                "META-INF/*.kotlin_module",
+                "META-INF/*.version",
+            )
         }
     }
     compileOptions {

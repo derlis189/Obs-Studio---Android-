@@ -27,6 +27,13 @@
 -keep class org.obsandroid.port.FlutterStudioActivity { *; }
 -keep class org.obsandroid.port.ObsApplication { *; }
 -keep class org.obsandroid.port.SecretStore { *; }
+-keep class org.obsandroid.port.FirefoxPage { *; }
+-keep class org.obsandroid.port.BrowserObsApi { *; }
+-keep class org.obsandroid.port.LauncherActivity { *; }
+-keep class org.obsandroid.port.ModeSwitchActivity { *; }
+-keep class org.obsandroid.port.PictureInPictureActivity { *; }
+-keep class org.obsandroid.port.GraphicsProbeService { *; }
+-keep class org.obsandroid.port.DeviceHardwareProfiler { *; }
 
 # Keep native methods everywhere
 -keepclasseswithmembernames,includedescriptorclasses class * {

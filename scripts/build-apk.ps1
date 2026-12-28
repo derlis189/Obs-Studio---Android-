@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
 param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$WithNdi, [switch]$ExcludeProprietary, [switch]$AllowProprietaryRelease, [switch]$RegressionApp,
-      [switch]$WithMobilePlugins,
+      [switch]$WithMobilePlugins, [switch]$Bundle,
       [ValidateSet('Debug', 'Release')][string]$BuildType = 'Debug',
       [ValidateSet('OFF', 'GENERATE', 'USE')][string]$PgoMode = 'OFF', [string]$PgoProfile)
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -263,7 +263,11 @@ $buildIdentityHasher = [System.Security.Cryptography.SHA256]::Create()
 try { $buildRevision = [BitConverter]::ToString($buildIdentityHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($buildIdentityText))).Replace('-', '').Substring(0, 12).ToLowerInvariant() }
 finally { $buildIdentityHasher.Dispose() }
 $assembleTask = if ($BuildType -eq 'Release') { ':app:assembleRelease' } else { ':app:assembleDebug' }
-$gradleArgs = @('-p', (Join-Path $ProjectRoot 'android'), $assembleTask, '--console=plain', "-PobsBuildRevision=$buildRevision")
+$gradleTasks = @($assembleTask)
+if ($Bundle) {
+    $gradleTasks += if ($BuildType -eq 'Release') { ':app:bundleRelease' } else { ':app:bundleDebug' }
+}
+$gradleArgs = @('-p', (Join-Path $ProjectRoot 'android')) + $gradleTasks + @('--console=plain', "-PobsBuildRevision=$buildRevision")
 $gradleArgs += @("-PobsPgoMode=$PgoMode", "-PobsPgoProfile=$PgoProfile")
 if ($RegressionApp) { $gradleArgs += '-PegmRegressionApp=true' }
 if ($WithMobilePlugins) { $gradleArgs += '-PwithMobileVoice=true' }
@@ -298,8 +302,13 @@ if ($WithOmt) {
 }
 if ($ExcludeProprietary) {
     $gradleArgs += '-PexcludeProprietary=true'
-} elseif ($bundleNdi) {
-    $gradleArgs += '-PwithNdi=true'
+} else {
+    if ($AllowProprietaryRelease) {
+        $gradleArgs += '-PallowProprietaryRelease=true'
+    }
+    if ($bundleNdi) {
+        $gradleArgs += '-PwithNdi=true'
+    }
 }
 $logName = if ($BuildType -eq 'Release') { 'assemble-release.log' } else { 'assemble-debug.log' }
 $result = Invoke-Recorded $GradlePath $gradleArgs (Join-Path $ProjectRoot "out/android/logs/$logName")
@@ -314,3 +323,14 @@ if ($BuildType -eq 'Release') {
 }
 Write-Host "Built APK ($BuildType): $apk"
 Get-FileHash -LiteralPath $apk -Algorithm SHA256 | Select-Object Hash,Path
+if ($Bundle) {
+    $aab = if ($BuildType -eq 'Release') {
+        Join-Path $ProjectRoot 'android/app/build/outputs/bundle/release/app-release.aab'
+    } else {
+        Join-Path $ProjectRoot 'android/app/build/outputs/bundle/debug/app-debug.aab'
+    }
+    if (Test-Path -LiteralPath $aab) {
+        Write-Host ("Built AAB ($BuildType): $aab ({0:N2} MB)" -f ((Get-Item -LiteralPath $aab).Length / 1MB))
+        Get-FileHash -LiteralPath $aab -Algorithm SHA256 | Select-Object Hash,Path
+    }
+}
