@@ -599,7 +599,7 @@ obs_properties_t *ndi_get_properties(void *)
         props, "ndi_source_name", "Nombre de fuente NDI", OBS_COMBO_TYPE_EDITABLE, OBS_COMBO_FORMAT_STRING);
     populate_ndi_list(src_list, false);
 
-    obs_properties_add_button(props, "ndi_refresh", "Buscar fuentes NDI en red", on_ndi_refresh_clicked);
+    obs_properties_add_button2(props, "ndi_refresh", "Buscar fuentes NDI en red", on_ndi_refresh_clicked, nullptr);
 
     obs_property_t *bw = obs_properties_add_list(
         props, "ndi_bw_mode", "Ancho de banda", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
@@ -613,8 +613,8 @@ obs_properties_t *ndi_get_properties(void *)
     obs_property_list_add_int(sync, "Red (marca de tiempo NDI)", 1);
 
     obs_properties_add_bool(props, "ndi_audio", "Recibir audio NDI");
-    obs_properties_add_button(
-        props, "ndi_install_lib", "Instalar librería libndi.so (ARM64)...", on_ndi_install_lib_clicked);
+    obs_properties_add_button2(
+        props, "ndi_install_lib", "Instalar librería libndi.so (ARM64)...", on_ndi_install_lib_clicked, nullptr);
 
     return props;
 }

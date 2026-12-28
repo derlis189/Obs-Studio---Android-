@@ -383,6 +383,11 @@ class TcStreamStatusOverlay extends StatelessWidget {
     this.cameraZoom,
     this.zoomAdjusting = false,
     this.onTapZoom,
+    this.activeCamera,
+    this.cameraProBarOpen = false,
+    this.onToggleCameraProBar,
+    this.onCameraQuickControl,
+    this.onResetAutoFocus,
   });
 
   final ObsStudioState state;
@@ -391,6 +396,11 @@ class TcStreamStatusOverlay extends StatelessWidget {
   final double? cameraZoom;
   final bool zoomAdjusting;
   final VoidCallback? onTapZoom;
+  final ObsSourceItem? activeCamera;
+  final bool cameraProBarOpen;
+  final VoidCallback? onToggleCameraProBar;
+  final void Function(Map<String, dynamic> patch)? onCameraQuickControl;
+  final VoidCallback? onResetAutoFocus;
 
   @override
   Widget build(BuildContext context) {
@@ -501,16 +511,66 @@ class TcStreamStatusOverlay extends StatelessWidget {
                             if (state.streaming &&
                                 state.streamBitrateKbps > 0) ...[
                               _sep(palette),
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: state.streamHealth >= 2
+                                      ? palette.liveRed
+                                      : (state.streamHealth == 1
+                                            ? palette.statusWarn
+                                            : palette.statusReady),
+                                ),
+                              ),
+                              const SizedBox(width: 4),
                               Text(
-                                '${state.streamBitrateKbps.toStringAsFixed(0)} kbps',
+                                state.adaptiveBitrateKbps > 0 &&
+                                        state.adaptiveBitrateKbps <
+                                            state.streamBitrateKbps.round() -
+                                                300
+                                    ? '${state.streamBitrateKbps.toStringAsFixed(0)}k (AIMD ${state.adaptiveBitrateKbps}k)'
+                                    : '${state.streamBitrateKbps.toStringAsFixed(0)} kbps',
                                 style: TextStyle(
-                                  color: palette.textPrimary.withValues(
-                                    alpha: .78,
-                                  ),
+                                  color: state.streamHealth >= 2
+                                      ? palette.liveRed
+                                      : (state.streamHealth == 1
+                                            ? palette.statusWarn
+                                            : palette.statusReady),
                                   fontSize: 9.5,
                                   fontWeight: FontWeight.w800,
                                 ),
                               ),
+                              if (state.droppedFrames > 0 ||
+                                  state.streamCongestion >= 0.30) ...[
+                                const SizedBox(width: 5),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        (state.streamHealth >= 2
+                                                ? palette.liveRed
+                                                : palette.statusWarn)
+                                            .withValues(alpha: 0.22),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    state.droppedFrames > 0
+                                        ? '${state.droppedFrames} drop'
+                                        : 'Red ${(state.streamCongestion * 100).round()}%',
+                                    style: TextStyle(
+                                      color: state.streamHealth >= 2
+                                          ? palette.liveRed
+                                          : palette.statusWarn,
+                                      fontSize: 8.5,
+                                      fontWeight: FontWeight.w900,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ],
                             if (state.streaming && state.streamSec > 0) ...[
                               _sep(palette),
@@ -598,60 +658,262 @@ class TcStreamStatusOverlay extends StatelessWidget {
           if (cameraZoom != null) ...[
             const SizedBox(height: 4),
             Center(
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  key: const ValueKey('camera-zoom-indicator'),
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: onTapZoom,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 140),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      key: const ValueKey('camera-zoom-indicator'),
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: onTapZoom,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: zoomAdjusting
+                              ? const Color(0xE00F172A)
+                              : palette.dockOverlay,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: zoomAdjusting
+                                ? const Color(0xFFF59E0B)
+                                : palette.accent.withValues(alpha: 0.45),
+                            width: zoomAdjusting ? 1.2 : 1.0,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.zoom_in_rounded,
+                              size: 12,
+                              color: zoomAdjusting
+                                  ? const Color(0xFFF59E0B)
+                                  : palette.accent,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Zoom ${cameraZoom!.toStringAsFixed(1)}x',
+                              style: TextStyle(
+                                color: zoomAdjusting
+                                    ? const Color(0xFFF8FAFC)
+                                    : palette.textPrimary,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (activeCamera != null && onToggleCameraProBar != null) ...[
+                    const SizedBox(width: 5),
+                    Material(
+                      color: Colors.transparent,
+                      child: InkWell(
+                        key: const ValueKey('camera-pro-toggle'),
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: onToggleCameraProBar,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cameraProBarOpen
+                                ? palette.accent.withValues(alpha: 0.24)
+                                : palette.dockOverlay,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: cameraProBarOpen
+                                  ? palette.accent
+                                  : palette.accent.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.camera_alt_rounded,
+                                size: 11,
+                                color: cameraProBarOpen
+                                    ? palette.accent
+                                    : palette.textPrimary,
+                              ),
+                              const SizedBox(width: 3),
+                              Text(
+                                'PRO',
+                                style: TextStyle(
+                                  color: cameraProBarOpen
+                                      ? palette.accent
+                                      : palette.textPrimary,
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (cameraProBarOpen &&
+                activeCamera != null &&
+                onCameraQuickControl != null) ...[
+              const SizedBox(height: 5),
+              Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Container(
+                    key: const ValueKey('camera-pro-quick-bar'),
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 3,
+                      horizontal: 8,
+                      vertical: 4,
                     ),
                     decoration: BoxDecoration(
-                      color: zoomAdjusting
-                          ? const Color(0xE00F172A)
-                          : palette.dockOverlay,
+                      color: palette.dockOverlay,
                       borderRadius: BorderRadius.circular(14),
                       border: Border.all(
-                        color: zoomAdjusting
-                            ? const Color(0xFFF59E0B)
-                            : palette.accent.withValues(alpha: 0.45),
-                        width: zoomAdjusting ? 1.2 : 1.0,
+                        color: palette.accent.withValues(alpha: 0.45),
                       ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(
-                          Icons.zoom_in_rounded,
-                          size: 12,
-                          color: zoomAdjusting
-                              ? const Color(0xFFF59E0B)
-                              : palette.accent,
+                        for (final z in const [0.6, 1.0, 2.0, 3.0]) ...[
+                          _camChip(
+                            palette,
+                            label: '${z == z.roundToDouble() ? z.toInt() : z}x',
+                            active: (cameraZoom! - z).abs() < 0.09,
+                            onTap: () => onCameraQuickControl!({'zoom': z}),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        _sep(palette),
+                        _camChip(
+                          palette,
+                          label: 'EV-',
+                          active: activeCamera!.cameraEv < 0,
+                          onTap: () => onCameraQuickControl!({
+                            'ev': (activeCamera!.cameraEv - 1).clamp(-6, 6),
+                          }),
                         ),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Zoom ${cameraZoom!.toStringAsFixed(1)}x',
-                          style: TextStyle(
-                            color: zoomAdjusting
-                                ? const Color(0xFFF8FAFC)
-                                : palette.textPrimary,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            fontFeatures: const [FontFeature.tabularFigures()],
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Text(
+                            activeCamera!.cameraEv == 0
+                                ? '0EV'
+                                : '${activeCamera!.cameraEv > 0 ? '+' : ''}${activeCamera!.cameraEv}',
+                            style: TextStyle(
+                              color: palette.textPrimary,
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
+                        _camChip(
+                          palette,
+                          label: 'EV+',
+                          active: activeCamera!.cameraEv > 0,
+                          onTap: () => onCameraQuickControl!({
+                            'ev': (activeCamera!.cameraEv + 1).clamp(-6, 6),
+                          }),
+                        ),
+                        _sep(palette),
+                        _camChip(
+                          palette,
+                          label: 'AE Lock',
+                          active: activeCamera!.cameraAeLock,
+                          activeColor: palette.statusWarn,
+                          onTap: () => onCameraQuickControl!({
+                            'aeLock': !activeCamera!.cameraAeLock,
+                          }),
+                        ),
+                        const SizedBox(width: 4),
+                        _camChip(
+                          palette,
+                          label: 'Estab',
+                          active: activeCamera!.cameraStab,
+                          activeColor: palette.statusReady,
+                          onTap: () => onCameraQuickControl!({
+                            'stabilization': !activeCamera!.cameraStab,
+                          }),
+                        ),
+                        const SizedBox(width: 4),
+                        _camChip(
+                          palette,
+                          label: 'Luz',
+                          active: activeCamera!.cameraTorch,
+                          activeColor: const Color(0xFFFACC15),
+                          onTap: () => onCameraQuickControl!({
+                            'torch': !activeCamera!.cameraTorch,
+                          }),
+                        ),
+                        if (onResetAutoFocus != null) ...[
+                          const SizedBox(width: 4),
+                          _camChip(
+                            palette,
+                            label: 'AF',
+                            active: false,
+                            onTap: onResetAutoFocus!,
+                          ),
+                        ],
                       ],
                     ),
                   ),
                 ),
               ),
-            ),
+            ],
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _camChip(
+    TcPalette palette, {
+    required String label,
+    required bool active,
+    Color? activeColor,
+    required VoidCallback onTap,
+  }) {
+    final tone = activeColor ?? palette.accent;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          decoration: BoxDecoration(
+            color: active
+                ? tone.withValues(alpha: 0.24)
+                : palette.panelBlack.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: active ? tone : palette.borderGray,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: active ? tone : palette.textPrimary,
+              fontSize: 9.5,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -15,7 +15,7 @@ add_library(obs SHARED IMPORTED)
 set_target_properties(obs PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/libobs-arm64/libobs/libobs.so")
 add_library(obs-frontend-api SHARED IMPORTED)
 set_target_properties(obs-frontend-api PROPERTIES IMPORTED_LOCATION "${PORT_ROOT}/out/libobs-arm64/frontend/api/libobs-frontend-api.so")
-add_library(obs-android-jni SHARED obs-jni.cpp obs-session.cpp obs-flutter-engine.cpp obs-flutter-studio-ops.cpp obs-flutter-vertical.cpp android-ahb-sink.cpp android-rgba-frame.cpp android-sources.cpp android-encoders.cpp android-hw-video.cpp android-uvc.cpp android-browser.cpp android-browser-docks.cpp android-ndi.cpp android-multistream.cpp android-iso-replay.cpp android-vtuber.cpp android-graphics.cpp android-srt.cpp android-move-transition.cpp android-frame-style-filter.cpp android-bg-removal-filter.cpp android-vmix-color-filter.cpp android-vst2-filter.cpp android-voice-modulator-filter.cpp android-freeze-filter.cpp android-shader-filter.cpp android-audio-monitor.cpp mobile-media-contract.h)
+add_library(obs-android-jni SHARED obs-jni.cpp obs-session.cpp obs-flutter-engine.cpp obs-flutter-studio-ops.cpp obs-flutter-vertical.cpp android-ahb-sink.cpp android-rgba-frame.cpp android-sources.cpp android-encoders.cpp android-hw-video.cpp android-uvc.cpp android-browser.cpp android-browser-docks.cpp android-ndi.cpp android-multistream.cpp android-iso-replay.cpp android-vtuber.cpp android-graphics.cpp android-srt.cpp android-move-transition.cpp android-frame-style-filter.cpp android-bg-removal-filter.cpp android-vmix-color-filter.cpp android-vst2-filter.cpp android-voice-modulator-filter.cpp android-freeze-filter.cpp android-shader-filter.cpp android-audio-monitor.cpp android-vocal-filter.cpp mobile-media-contract.h)
 target_compile_features(obs-android-jni PRIVATE cxx_std_17)
 target_sources(obs-android-jni PRIVATE android-localvocal.cpp)
 target_sources(obs-android-jni PRIVATE android-alpha.cpp android-audio-simd.cpp)
@@ -85,6 +85,7 @@ if(OBS_RUST_LEVELS OR _obs_rust_media_on)
                 rust/srtla_native.rs
                 rust/url_proto.rs
                 rust/usb_proto.rs
+                rust/vocal_dsp.rs
                 rust/voice_modulator.rs
                 rust/ws_codec.rs
                 "${OBS_RUSTC}" VERBATIM)

@@ -25,16 +25,25 @@ import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.view.TextureRegistry;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Standalone Flutter Studio UI running DIRECTLY on libobs (ZERO Qt6 loaded in RAM).
@@ -48,6 +57,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private static final int REQ_PICK_GRAPHICS_LOGO = 411;
     private static final int REQ_PICK_IMPORT_FILE = 412;
     private static final int REQ_PICK_CUBISM_CORE = 414;
+    private static final int REQ_EXPORT_BACKUP = 415;
+    private static final int REQ_IMPORT_BACKUP = 416;
 
     private static volatile boolean sForeground = false;
 
@@ -88,6 +99,9 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private MethodChannel.Result mPendingBugMediaResult;
     private MethodChannel.Result mPendingGraphicsLogoResult;
     private MethodChannel.Result mPendingImportFileResult;
+    private MethodChannel.Result mPendingBackupExportResult;
+    private MethodChannel.Result mPendingBackupImportResult;
+    private boolean mPendingBackupIncludeKeys = false;
     private ArrayList<String> mPendingImportExtensions = new ArrayList<>();
 
     public static boolean isForeground() {
@@ -1163,6 +1177,54 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 result.success(true);
                 break;
 
+            case "focusCamera": {
+                double nx = call.argument("x") instanceof Number ? ((Number) call.argument("x")).doubleValue() : -1.0;
+                double ny = call.argument("y") instanceof Number ? ((Number) call.argument("y")).doubleValue() : -1.0;
+                CaptureService.focusCamera((float) nx, (float) ny);
+                result.success(true);
+                break;
+            }
+
+            case "exportStudioBackup": {
+                if (mPendingBackupExportResult != null) {
+                    mPendingBackupExportResult.success(backupResult(false, "Ya hay una exportación en curso."));
+                    mPendingBackupExportResult = null;
+                }
+                mPendingBackupIncludeKeys = Boolean.TRUE.equals(call.argument("includeStreamKeys"));
+                mPendingBackupExportResult = result;
+                String stamp = new SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(new Date());
+                Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                create.addCategory(Intent.CATEGORY_OPENABLE);
+                create.setType("application/zip");
+                create.putExtra(Intent.EXTRA_TITLE, "obs-studio-backup-" + stamp + ".zip");
+                try {
+                    startActivityForResult(create, REQ_EXPORT_BACKUP);
+                } catch (Throwable t) {
+                    mPendingBackupExportResult = null;
+                    result.success(backupResult(false, "No se pudo abrir el selector de destino: " + t.getMessage()));
+                }
+                break;
+            }
+
+            case "importStudioBackup": {
+                if (mPendingBackupImportResult != null) {
+                    mPendingBackupImportResult.success(backupResult(false, "Ya hay una importación en curso."));
+                    mPendingBackupImportResult = null;
+                }
+                mPendingBackupImportResult = result;
+                Intent open = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                open.addCategory(Intent.CATEGORY_OPENABLE);
+                open.setType("*/*");
+                open.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed", "application/octet-stream"});
+                try {
+                    startActivityForResult(open, REQ_IMPORT_BACKUP);
+                } catch (Throwable t) {
+                    mPendingBackupImportResult = null;
+                    result.success(backupResult(false, "No se pudo abrir el selector de archivos: " + t.getMessage()));
+                }
+                break;
+            }
+
             case "replayAction": {
                 final String op = call.argument("op");
                 final String source = call.argument("source");
@@ -1689,7 +1751,233 @@ public final class FlutterStudioActivity extends FlutterActivity {
             });
             return;
         }
+        if (requestCode == REQ_EXPORT_BACKUP) {
+            MethodChannel.Result pending = mPendingBackupExportResult;
+            mPendingBackupExportResult = null;
+            final boolean includeKeys = mPendingBackupIncludeKeys;
+            mPendingBackupIncludeKeys = false;
+            if (pending == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                pending.success(backupResult(false, "Exportación cancelada."));
+                return;
+            }
+            final Uri uri = data.getData();
+            mEngineExec.execute(() -> {
+                if (mEngineReady) {
+                    try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
+                }
+                Map<String, Object> out = exportStudioBackupToUri(uri, includeKeys);
+                mMainHandler.post(() -> pending.success(out));
+            });
+            return;
+        }
+        if (requestCode == REQ_IMPORT_BACKUP) {
+            MethodChannel.Result pending = mPendingBackupImportResult;
+            mPendingBackupImportResult = null;
+            if (pending == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                pending.success(backupResult(false, "Importación cancelada."));
+                return;
+            }
+            final Uri uri = data.getData();
+            mEngineExec.execute(() -> {
+                Map<String, Object> out = importStudioBackupFromUri(uri);
+                if (Boolean.TRUE.equals(out.get("ok")) && mEngineReady) {
+                    try {
+                        String reload = NativeBridge.flutterExecuteAction("{\"action\":\"reload_studio_state\"}");
+                        if (reload != null && reload.contains("\"ok\":false")) {
+                            out.put("ok", false);
+                            out.put("message", "Backup extraído pero no se pudo recargar (detené la emisión/grabación y reintentá).");
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Backup reload warning: " + t.getMessage());
+                    }
+                }
+                mMainHandler.post(() -> pending.success(out));
+            });
+            return;
+        }
         ObsHost.handleActivityResult(this, requestCode, resultCode, data);
+    }
+
+    private static Map<String, Object> backupResult(boolean ok, String message) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("ok", ok);
+        m.put("message", message);
+        return m;
+    }
+
+    private static boolean shouldSkipBackupRelPath(String relPath, boolean includeKeys) {
+        String norm = relPath.replace('\\', '/');
+        while (norm.startsWith("/")) norm = norm.substring(1);
+        if (norm.isEmpty()) return true;
+        if (norm.startsWith("logs/") || norm.equals("logs")
+                || norm.startsWith("crashes/") || norm.equals("crashes")
+                || norm.startsWith("replays/") || norm.equals("replays")
+                || norm.startsWith("iso/") || norm.equals("iso")
+                || norm.startsWith("plugin_config/cache/")) {
+            return true;
+        }
+        if (!includeKeys) {
+            String lower = norm.toLowerCase(Locale.US);
+            if (lower.endsWith("/service.json") || lower.equals("service.json")
+                    || lower.endsWith("/service.json.bak") || lower.equals("service.json.bak")
+                    || lower.endsWith("/android-stream-profiles.json")
+                    || lower.equals("android-stream-profiles.json")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Map<String, Object> exportStudioBackupToUri(Uri dstUri, boolean includeKeys) {
+        File studioRoot = new File(getFilesDir(), "obs-studio");
+        if (!studioRoot.isDirectory()) {
+            return backupResult(false, "No se encontró el directorio del estudio OBS.");
+        }
+        int[] stats = new int[2]; // [filesAdded, skippedLarge]
+        long[] totalBytes = new long[1];
+        byte[] buf = new byte[32768];
+        try (OutputStream rawOut = getContentResolver().openOutputStream(dstUri, "w")) {
+            if (rawOut == null) return backupResult(false, "No se pudo abrir el archivo destino.");
+            try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(rawOut))) {
+                zipDirectoryRecursive(studioRoot, studioRoot, zos, includeKeys, buf, stats, totalBytes);
+                zos.finish();
+            }
+            long kb = Math.max(1L, totalBytes[0] / 1024L);
+            String note = stats[1] > 0
+                ? String.format(Locale.US, " (%d video(s) >100 MB omitidos)", stats[1]) : "";
+            String keyNote = includeKeys ? " · con claves" : " · sin claves de stream";
+            Map<String, Object> res = backupResult(true,
+                String.format(Locale.US, "Backup guardado: %d archivos (%d KB%s)%s.", stats[0], kb, keyNote, note));
+            res.put("filesCount", stats[0]);
+            res.put("sizeKb", kb);
+            return res;
+        } catch (Throwable t) {
+            Log.e(TAG, "exportStudioBackup failed", t);
+            return backupResult(false, "Error al exportar backup: " + t.getMessage());
+        }
+    }
+
+    private void zipDirectoryRecursive(
+            File root, File cur, ZipOutputStream zos, boolean includeKeys,
+            byte[] buf, int[] stats, long[] totalBytes) throws Exception {
+        File[] children = cur.listFiles();
+        if (children == null) return;
+        String rootPrefix = root.getCanonicalPath() + File.separator;
+        for (File f : children) {
+            String canon = f.getCanonicalPath();
+            if (!canon.startsWith(rootPrefix)) continue;
+            String rel = canon.substring(rootPrefix.length()).replace('\\', '/');
+            if (shouldSkipBackupRelPath(rel, includeKeys)) continue;
+            if (f.isDirectory()) {
+                zipDirectoryRecursive(root, f, zos, includeKeys, buf, stats, totalBytes);
+            } else if (f.isFile()) {
+                if (f.length() > 100L * 1024L * 1024L) {
+                    stats[1]++;
+                    continue;
+                }
+                ZipEntry entry = new ZipEntry(rel);
+                entry.setTime(f.lastModified());
+                zos.putNextEntry(entry);
+                try (InputStream in = new BufferedInputStream(new FileInputStream(f))) {
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        zos.write(buf, 0, n);
+                        totalBytes[0] += n;
+                    }
+                }
+                zos.closeEntry();
+                stats[0]++;
+            }
+        }
+    }
+
+    private Map<String, Object> importStudioBackupFromUri(Uri srcUri) {
+        File studioRoot = new File(getFilesDir(), "obs-studio");
+        if (!studioRoot.isDirectory() && !studioRoot.mkdirs()) {
+            return backupResult(false, "No se pudo preparar la carpeta del estudio.");
+        }
+        final int MAX_ENTRIES = 2000;
+        final long MAX_BYTES = 512L * 1024L * 1024L;
+        // Pass 1: validate zip structure & guard against zip-slip / zip-bomb
+        boolean looksLikeObs = false;
+        int entryCount = 0;
+        long totalRead = 0;
+        byte[] buf = new byte[32768];
+        try {
+            String rootCanon = studioRoot.getCanonicalPath() + File.separator;
+            try (InputStream rawIn = getContentResolver().openInputStream(srcUri)) {
+                if (rawIn == null) return backupResult(false, "No se pudo leer el archivo seleccionado.");
+                try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(rawIn))) {
+                    ZipEntry e;
+                    while ((e = zis.getNextEntry()) != null) {
+                        entryCount++;
+                        if (entryCount > MAX_ENTRIES) {
+                            return backupResult(false, "El archivo ZIP contiene demasiados elementos.");
+                        }
+                        String name = e.getName();
+                        if (name == null || name.isEmpty() || name.startsWith("/") || name.contains("..")) {
+                            return backupResult(false, "Archivo ZIP inválido (ruta no segura detectada).");
+                        }
+                        File target = new File(studioRoot, name);
+                        if (!target.getCanonicalPath().startsWith(rootCanon)) {
+                            return backupResult(false, "Archivo ZIP rechazado por seguridad de rutas.");
+                        }
+                        String norm = name.replace('\\', '/');
+                        if (norm.startsWith("basic/") || norm.equals("global.ini")
+                                || norm.equals("user.ini") || norm.equals("android-bugs.json")) {
+                            looksLikeObs = true;
+                        }
+                        if (!e.isDirectory()) {
+                            int n;
+                            while ((n = zis.read(buf)) > 0) {
+                                totalRead += n;
+                                if (totalRead > MAX_BYTES) {
+                                    return backupResult(false, "El archivo ZIP supera el tamaño máximo seguro (512 MB).");
+                                }
+                            }
+                        }
+                        zis.closeEntry();
+                    }
+                }
+            }
+            if (!looksLikeObs || entryCount == 0) {
+                return backupResult(false, "El ZIP seleccionado no es un backup válido de OBS Studio.");
+            }
+            // Pass 2: extract cleanly into obs-studio/
+            int extracted = 0;
+            try (InputStream rawIn = getContentResolver().openInputStream(srcUri)) {
+                if (rawIn == null) return backupResult(false, "No se pudo reabrir el archivo ZIP.");
+                try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(rawIn))) {
+                    ZipEntry e;
+                    while ((e = zis.getNextEntry()) != null) {
+                        String name = e.getName();
+                        File target = new File(studioRoot, name);
+                        if (!target.getCanonicalPath().startsWith(rootCanon)) continue;
+                        if (e.isDirectory()) {
+                            target.mkdirs();
+                        } else {
+                            File parent = target.getParentFile();
+                            if (parent != null && !parent.isDirectory()) parent.mkdirs();
+                            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(target))) {
+                                int n;
+                                while ((n = zis.read(buf)) > 0) out.write(buf, 0, n);
+                            }
+                            extracted++;
+                        }
+                        zis.closeEntry();
+                    }
+                }
+            }
+            Map<String, Object> res = backupResult(true,
+                String.format(Locale.US, "Backup restaurado: %d archivos aplicados al estudio.", extracted));
+            res.put("filesCount", extracted);
+            return res;
+        } catch (Throwable t) {
+            Log.e(TAG, "importStudioBackup failed", t);
+            return backupResult(false, "Error al importar backup: " + t.getMessage());
+        }
     }
 
     private Map<String, Object> copyImportedFile(Uri uri, ArrayList<String> allowedExtensions) {

@@ -1168,6 +1168,41 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
             }
             obs_source_release(scSrc);
         }
+    } else if (act == "camera_quick_controls") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        bool shouldSave = req.value("save", true);
+        obs_source_t *scSrc = targetSource();
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_source_t *src = it ? obs_sceneitem_get_source(it) : nullptr;
+            const char *kindId = src ? obs_source_get_id(src) : nullptr;
+            if (src && kindId && std::strcmp(kindId, "android_camera") == 0) {
+                obs_data_t *s = obs_source_get_settings(src);
+                if (s) {
+                    if (req.contains("zoom")) {
+                        obs_data_set_double(s, "zoom", std::clamp(req.value("zoom", 1.0), 0.6, 10.0));
+                    }
+                    if (req.contains("ev")) {
+                        obs_data_set_int(s, "exposure", std::clamp<int64_t>(req.value("ev", int64_t(0)), -6, 6));
+                    }
+                    if (req.contains("stabilization")) {
+                        obs_data_set_bool(s, "cam_stabilization", req.value("stabilization", false));
+                    }
+                    if (req.contains("aeLock")) {
+                        obs_data_set_bool(s, "cam_ae_lock", req.value("aeLock", false));
+                    }
+                    if (req.contains("torch")) {
+                        obs_data_set_bool(s, "cam_torch", req.value("torch", false));
+                    }
+                    obs_source_update(src, s);
+                    obs_data_release(s);
+                    if (shouldSave) obs_flutter_save_collection_merged();
+                    ok = true;
+                }
+            }
+            obs_source_release(scSrc);
+        }
     } else if (act == "transform_set") {
         int64_t itemId = req.value("id", int64_t(-1));
         bool shouldSave = req.value("save", true);

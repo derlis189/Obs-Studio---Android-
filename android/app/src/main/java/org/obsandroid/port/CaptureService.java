@@ -145,6 +145,19 @@ public final class CaptureService extends Service {
         else if (service.camera != null) service.camera.pacePreview(idle);
     }
 
+    static void focusCamera(float normX, float normY) {
+        CaptureService service = instance;
+        if (service == null || service.sleeping || nativeShutdownRequested) return;
+        service.main.post(() -> {
+            if (service.sleeping || nativeShutdownRequested) return;
+            if (service.routedCameraMode && service.cameraGroup != null) {
+                service.cameraGroup.focusAt(normX, normY);
+            } else if (service.camera != null) {
+                service.camera.focusAt(normX, normY);
+            }
+        });
+    }
+
     static boolean outputBusy() {
         if (qtBroadcastActive || screenProducing || uvcActive || nativeShutdownRequested) return true;
         try { return NativeBridge.hasActiveVideoOutputs(); }

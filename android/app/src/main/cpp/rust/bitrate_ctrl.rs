@@ -71,11 +71,12 @@ pub unsafe extern "C" fn obs_rust_bitrate_ctrl_init(
     };
 }
 
-/// Runs one periodic (typically 1 Hz) AIMD + thermal control step and returns
-/// the recommended target bitrate in kbps.
+/// Runs one periodic (typically 1 Hz) AIMD + congestion + thermal control step
+/// and returns the recommended target bitrate in kbps.
 ///
 /// - `dropped_frames` / `total_frames`: cumulative counters from `obs_output_t`.
 /// - `rtt_ms`: optional measured RTT in milliseconds (`<= 0.0` if unavailable).
+/// - `congestion`: `obs_output_get_congestion()` send-queue pressure (`0.0..=1.0`).
 /// - `thermal_tier`: Android thermal tier (`0..=3`).
 #[no_mangle]
 pub unsafe extern "C" fn obs_rust_bitrate_ctrl_step(
@@ -83,6 +84,7 @@ pub unsafe extern "C" fn obs_rust_bitrate_ctrl_step(
     dropped_frames: i32,
     total_frames: i32,
     rtt_ms: f32,
+    congestion: f32,
     thermal_tier: i32,
     allow_thermal: bool,
 ) -> i32 {
@@ -124,6 +126,14 @@ pub unsafe extern "C" fn obs_rust_bitrate_ctrl_step(
         0.0
     };
 
+    let cong = if congestion.is_finite() {
+        congestion.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cong_severe = cong >= 0.65;
+    let cong_mild = cong >= 0.30;
+
     let mut rtt_severe = false;
     let mut rtt_mild = false;
     if rtt_ms > 0.0 && rtt_ms.is_finite() {
@@ -147,18 +157,18 @@ pub unsafe extern "C" fn obs_rust_bitrate_ctrl_step(
         }
     }
 
-    if drop_ratio >= 0.03 || rtt_severe {
+    if drop_ratio >= 0.03 || rtt_severe || cong_severe {
         // Multiplicative decrease: cut 20%..30% based on congestion severity.
         c.stable_ticks = 0;
         c.congested_ticks = c.congested_ticks.saturating_add(1);
-        let factor_pct: i64 = if drop_ratio >= 0.15 || c.congested_ticks >= 3 {
+        let factor_pct: i64 = if drop_ratio >= 0.15 || cong >= 0.85 || c.congested_ticks >= 3 {
             70
         } else {
             80
         };
         let next = ((c.current_kbps as i64 * factor_pct) / 100) as i32;
         c.current_kbps = next.clamp(c.min_kbps, ceiling);
-    } else if drop_ratio >= 0.005 || rtt_mild {
+    } else if drop_ratio >= 0.005 || rtt_mild || cong_mild {
         // Hysteresis hold: network is borderline — hold steady instead of oscillating.
         c.stable_ticks = 0;
         c.congested_ticks = 0;
@@ -179,4 +189,29 @@ pub unsafe extern "C" fn obs_rust_bitrate_ctrl_step(
     }
 
     c.current_kbps
+}
+
+/// Computes unified broadcast stream health traffic-light code:
+/// - `0` = Optimal (green)
+/// - `1` = Caution (amber: mild congestion, thermal tier 2, or minor frame drops)
+/// - `2` = Critical (red: reconnecting, heavy congestion >= 0.65, >= 3% drops, or thermal tier >= 3)
+#[no_mangle]
+pub extern "C" fn obs_rust_stream_health_level(
+    drop_ratio: f32,
+    congestion: f32,
+    thermal_tier: i32,
+    reconnecting: bool,
+) -> i32 {
+    if reconnecting {
+        return 2;
+    }
+    let dr = if drop_ratio.is_finite() { drop_ratio.max(0.0) } else { 0.0 };
+    let cg = if congestion.is_finite() { congestion.clamp(0.0, 1.0) } else { 0.0 };
+    if dr >= 0.03 || cg >= 0.65 || thermal_tier >= 3 {
+        return 2;
+    }
+    if dr >= 0.005 || cg >= 0.30 || thermal_tier >= 2 {
+        return 1;
+    }
+    0
 }

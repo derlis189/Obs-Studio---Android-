@@ -7,6 +7,10 @@ class ObsSourceItem {
   final String name;
   final String kind;
   final double cameraZoom;
+  final int cameraEv;
+  final bool cameraStab;
+  final bool cameraAeLock;
+  final bool cameraTorch;
   final bool visible;
   final bool locked;
   final double x;
@@ -33,6 +37,10 @@ class ObsSourceItem {
     required this.name,
     this.kind = '',
     this.cameraZoom = 1.0,
+    this.cameraEv = 0,
+    this.cameraStab = false,
+    this.cameraAeLock = false,
+    this.cameraTorch = false,
     required this.visible,
     this.locked = false,
     this.x = 0,
@@ -60,6 +68,10 @@ class ObsSourceItem {
     name: (j['name'] as String?) ?? '',
     kind: (j['kind'] as String?) ?? '',
     cameraZoom: ((j['cameraZoom'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 10.0),
+    cameraEv: ((j['cameraEv'] as num?)?.toInt() ?? 0).clamp(-6, 6),
+    cameraStab: (j['cameraStab'] as bool?) ?? false,
+    cameraAeLock: (j['cameraAeLock'] as bool?) ?? false,
+    cameraTorch: (j['cameraTorch'] as bool?) ?? false,
     visible: (j['visible'] as bool?) ?? true,
     locked: (j['locked'] as bool?) ?? false,
     x: (j['x'] as num?)?.toDouble() ?? 0.0,
@@ -91,6 +103,7 @@ class ObsAudioChannel {
   final int syncOffsetMs;
   final int monitoring;
   final int audioMixers;
+  final bool vocalPro;
 
   const ObsAudioChannel({
     required this.name,
@@ -100,6 +113,7 @@ class ObsAudioChannel {
     this.syncOffsetMs = 0,
     this.monitoring = 0,
     this.audioMixers = 1,
+    this.vocalPro = false,
   });
 
   factory ObsAudioChannel.fromJson(Map<String, dynamic> j) => ObsAudioChannel(
@@ -110,6 +124,7 @@ class ObsAudioChannel {
     syncOffsetMs: (j['syncOffsetMs'] as num?)?.toInt() ?? 0,
     monitoring: (j['monitoring'] as num?)?.toInt() ?? 0,
     audioMixers: (j['audioMixers'] as num?)?.toInt() ?? 1,
+    vocalPro: (j['vocalPro'] as bool?) ?? false,
   );
 }
 
@@ -377,6 +392,10 @@ class ObsStudioState {
   final int streamSec;
   final int recSec;
   final double streamBitrateKbps;
+  final int adaptiveBitrateKbps;
+  final double streamCongestion;
+  final int thermalTier;
+  final int streamHealth;
   final int droppedFrames;
   final int totalStreamFrames;
   final int laggedFrames;
@@ -439,6 +458,10 @@ class ObsStudioState {
     this.streamSec = 0,
     this.recSec = 0,
     this.streamBitrateKbps = 0.0,
+    this.adaptiveBitrateKbps = 0,
+    this.streamCongestion = 0.0,
+    this.thermalTier = 0,
+    this.streamHealth = 0,
     this.droppedFrames = 0,
     this.totalStreamFrames = 0,
     this.laggedFrames = 0,
@@ -593,6 +616,11 @@ class ObsStudioState {
       streamSec: (j['streamSec'] as num?)?.toInt() ?? 0,
       recSec: (j['recSec'] as num?)?.toInt() ?? 0,
       streamBitrateKbps: (j['streamBitrateKbps'] as num?)?.toDouble() ?? 0.0,
+      adaptiveBitrateKbps: (j['adaptiveBitrateKbps'] as num?)?.toInt() ?? 0,
+      streamCongestion: ((j['streamCongestion'] as num?)?.toDouble() ?? 0.0)
+          .clamp(0.0, 1.0),
+      thermalTier: (j['thermalTier'] as num?)?.toInt() ?? 0,
+      streamHealth: ((j['streamHealth'] as num?)?.toInt() ?? 0).clamp(0, 2),
       droppedFrames: (j['droppedFrames'] as num?)?.toInt() ?? 0,
       totalStreamFrames: (j['totalStreamFrames'] as num?)?.toInt() ?? 0,
       laggedFrames: (j['laggedFrames'] as num?)?.toInt() ?? 0,
@@ -1191,6 +1219,49 @@ class ObsBridge {
     try {
       await _channel.invokeMethod<void>('openWebRemoteQr');
     } catch (_) {}
+  }
+
+  Future<void> focusCamera(double normX, double normY) async {
+    try {
+      await _channel.invokeMethod<void>('focusCamera', {
+        'x': normX,
+        'y': normY,
+      });
+    } catch (_) {}
+  }
+
+  Future<({bool ok, String message})> exportStudioBackup({
+    bool includeStreamKeys = false,
+  }) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('exportStudioBackup', {
+        'includeStreamKeys': includeStreamKeys,
+      });
+      if (raw is Map) {
+        return (
+          ok: (raw['ok'] as bool?) ?? false,
+          message: (raw['message'] as String?) ?? 'Operación finalizada.',
+        );
+      }
+    } catch (e) {
+      return (ok: false, message: 'Error al exportar backup: $e');
+    }
+    return (ok: false, message: 'No se pudo completar la exportación.');
+  }
+
+  Future<({bool ok, String message})> importStudioBackup() async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('importStudioBackup');
+      if (raw is Map) {
+        return (
+          ok: (raw['ok'] as bool?) ?? false,
+          message: (raw['message'] as String?) ?? 'Operación finalizada.',
+        );
+      }
+    } catch (e) {
+      return (ok: false, message: 'Error al importar backup: $e');
+    }
+    return (ok: false, message: 'No se pudo completar la importación.');
   }
 
   Future<void> toggleFloatingOverlay() async {

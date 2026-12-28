@@ -52,6 +52,7 @@ class TcProductionPanel extends StatefulWidget {
     required this.onVolumeChanged,
     required this.onVolumeChangeEnd,
     required this.onToggleMute,
+    this.onToggleVocalPro,
     required this.onOpenAdvancedAudio,
     required this.onOpenAudioFilters,
     required this.onOpenVerticalEditor,
@@ -132,6 +133,7 @@ class TcProductionPanel extends StatefulWidget {
   final void Function(String sourceName, double value) onVolumeChanged;
   final void Function(String sourceName, double value) onVolumeChangeEnd;
   final void Function(String sourceName, bool muted) onToggleMute;
+  final void Function(String sourceName, bool enabled)? onToggleVocalPro;
   final ValueChanged<ObsAudioChannel> onOpenAdvancedAudio;
   final ValueChanged<ObsAudioChannel> onOpenAudioFilters;
   final Future<void> Function(String scene) onOpenVerticalEditor;
@@ -767,14 +769,95 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                         color: palette.textPrimary,
                       ),
                     ),
-                    if (ch.syncOffsetMs != 0)
-                      Text(
-                        'Sync ${ch.syncOffsetMs} ms',
-                        style: TextStyle(
-                          fontSize: 10,
-                          color: palette.textSecondary,
+                    const SizedBox(height: 3),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 4,
+                      children: [
+                        if (widget.onToggleVocalPro != null)
+                          InkWell(
+                            key: ValueKey('audio-vocal-pro-${ch.name}'),
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () => widget.onToggleVocalPro!(
+                              ch.name,
+                              !ch.vocalPro,
+                            ),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: ch.vocalPro
+                                    ? palette.accent.withValues(alpha: 0.22)
+                                    : palette.panelBlack,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: ch.vocalPro
+                                      ? palette.accent
+                                      : palette.borderGray,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.graphic_eq_rounded,
+                                    size: 11,
+                                    color: ch.vocalPro
+                                        ? palette.accent
+                                        : palette.textSecondary,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    'VOZ PRO',
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w900,
+                                      color: ch.vocalPro
+                                          ? palette.accent
+                                          : palette.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(6),
+                          onTap: () => widget.onOpenAdvancedAudio(ch),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: ch.syncOffsetMs != 0
+                                  ? palette.statusWarn.withValues(alpha: 0.18)
+                                  : palette.panelBlack,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: ch.syncOffsetMs != 0
+                                    ? palette.statusWarn
+                                    : palette.borderGray,
+                              ),
+                            ),
+                            child: Text(
+                              ch.syncOffsetMs == 0
+                                  ? 'Sync 0ms'
+                                  : 'Sync ${ch.syncOffsetMs > 0 ? '+' : ''}${ch.syncOffsetMs}ms',
+                              style: TextStyle(
+                                fontSize: 9,
+                                fontWeight: FontWeight.w800,
+                                color: ch.syncOffsetMs != 0
+                                    ? palette.statusWarn
+                                    : palette.textSecondary,
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
+                      ],
+                    ),
                   ],
                 ),
               ),

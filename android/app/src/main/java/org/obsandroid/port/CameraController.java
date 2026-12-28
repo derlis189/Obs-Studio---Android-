@@ -11,6 +11,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.Face;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
@@ -381,6 +382,102 @@ final class CameraController {
             request.set(CaptureRequest.FLASH_MODE,
                 targetTorch ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
         }
+    }
+
+    private void restoreContinuousAf() {
+        if (stopped || request == null || session == null || manualFocusActive) return;
+        try {
+            request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+            request.set(CaptureRequest.CONTROL_AF_MODE, templateAf);
+            session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
+        } catch (Exception ignored) {}
+    }
+
+    private final Runnable restoreContinuousAfTask = this::restoreContinuousAf;
+
+    /**
+     * Triggers Camera2 spot autofocus & auto-exposure metering at normalized canvas
+     * coordinates (normX, normY) in [0..1]. Passing negative coordinates resets
+     * AF/AE metering regions back to continuous full-frame autofocus.
+     */
+    void focusAt(float normX, float normY) {
+        Handler h = handler;
+        if (stopped || h == null) return;
+        h.post(() -> {
+            if (stopped || request == null || session == null || characteristics == null || manualFocusActive) return;
+            try {
+                h.removeCallbacks(restoreContinuousAfTask);
+                Rect active = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+                if (active == null || active.width() <= 0 || active.height() <= 0) return;
+
+                Integer maxAf = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+                Integer maxAe = characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AE);
+                int[] afModes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+
+                if (normX < 0f || normY < 0f) {
+                    if (maxAf != null && maxAf > 0) request.set(CaptureRequest.CONTROL_AF_REGIONS, null);
+                    if (maxAe != null && maxAe > 0) request.set(CaptureRequest.CONTROL_AE_REGIONS, null);
+                    request.set(CaptureRequest.CONTROL_AF_MODE, templateAf);
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+                    session.capture(request.build(), null, h);
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                    session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, h);
+                    Log.i("ObsCamera", "Reset camera AF/AE to continuous auto");
+                    return;
+                }
+
+                // Map normalized display coordinates into sensor coordinates respecting rotation & front mirror.
+                float u = Math.max(0.02f, Math.min(0.98f, normX));
+                float v = Math.max(0.02f, Math.min(0.98f, normY));
+                if (front) u = 1.0f - u;
+                int rot = computeDisplayRelativeRotation();
+                float sx, sy;
+                switch (rot) {
+                    case 90:  sx = v;        sy = 1.0f - u; break;
+                    case 180: sx = 1.0f - u; sy = 1.0f - v; break;
+                    case 270: sx = 1.0f - v; sy = u;        break;
+                    default:  sx = u;        sy = v;        break;
+                }
+
+                // Use active crop region when digital crop zoom is active.
+                Rect base = request.get(CaptureRequest.SCALER_CROP_REGION);
+                if (base == null || base.width() <= 0 || base.height() <= 0) base = active;
+                int cx = base.left + Math.round(sx * base.width());
+                int cy = base.top + Math.round(sy * base.height());
+                int halfW = Math.max(32, base.width() / 10);
+                int halfH = Math.max(32, base.height() / 10);
+                int left = Math.max(active.left, Math.min(cx - halfW, active.right - 2));
+                int top = Math.max(active.top, Math.min(cy - halfH, active.bottom - 2));
+                int right = Math.min(active.right, Math.max(left + 2, cx + halfW));
+                int bottom = Math.min(active.bottom, Math.max(top + 2, cy + halfH));
+                MeteringRectangle rect = new MeteringRectangle(
+                    new Rect(left, top, right, bottom), MeteringRectangle.METERING_WEIGHT_MAX - 1);
+                MeteringRectangle[] regions = new MeteringRectangle[]{rect};
+
+                if (maxAe != null && maxAe > 0 && !targetAeLock && !manualExposureActive) {
+                    request.set(CaptureRequest.CONTROL_AE_REGIONS, regions);
+                }
+                boolean hasAutoAf = contains(afModes, CaptureRequest.CONTROL_AF_MODE_AUTO);
+                if (maxAf != null && maxAf > 0) {
+                    request.set(CaptureRequest.CONTROL_AF_REGIONS, regions);
+                }
+                if (hasAutoAf) {
+                    request.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                    session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, h);
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+                    session.capture(request.build(), null, h);
+                    request.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+                    h.postDelayed(restoreContinuousAfTask, 3500L);
+                } else {
+                    session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, h);
+                }
+                Log.i("ObsCamera", String.format(Locale.US, "Tap-to-focus (%.2f, %.2f) -> sensor (%d,%d,%d,%d)",
+                    normX, normY, left, top, right, bottom));
+            } catch (Exception e) {
+                Log.w("ObsCamera", "Tap-to-focus ignored: " + e.getMessage());
+            }
+        });
     }
 
     private void applyManualControls() {

@@ -1492,6 +1492,17 @@ class _ObsRemoteControlHomeState extends State<ObsRemoteControlHome> {
     final battery = (_health['battery'] as num?)?.toInt() ?? -1;
     final streamSec = (_state['streamSec'] as num?)?.toInt() ?? 0;
     final recSec = (_state['recSec'] as num?)?.toInt() ?? 0;
+    final adaptiveKbps = (_state['adaptiveBitrateKbps'] as num?)?.toInt() ?? 0;
+    final dropped = (_state['droppedFrames'] as num?)?.toInt() ?? 0;
+    final congestion =
+        ((_state['streamCongestion'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0);
+    final health = (_state['streamHealth'] as num?)?.toInt() ?? 0;
+    final healthColor = !_streaming
+        ? _muted
+        : (health >= 2 ? _red : (health == 1 ? _amber : _green));
+    final healthLabel = health >= 2
+        ? 'Crítica ${(congestion * 100).round()}%'
+        : (health == 1 ? 'Inestable ${(congestion * 100).round()}%' : 'Óptima');
     final allMuted =
         _audioChannels.isNotEmpty &&
         _audioChannels.every((c) => c['muted'] == true);
@@ -1569,7 +1580,22 @@ class _ObsRemoteControlHomeState extends State<ObsRemoteControlHome> {
           const SizedBox(height: 12),
           _metricRow([
             _metric('FPS', '$fps fps', Icons.speed_rounded),
-            _metric('Bitrate', '$bitrate kbps', Icons.bolt_rounded),
+            _metric(
+              'Bitrate',
+              _streaming && adaptiveKbps > 0 && adaptiveKbps < bitrate - 300
+                  ? '$bitrate kbps (AIMD $adaptiveKbps)'
+                  : '$bitrate kbps',
+              Icons.bolt_rounded,
+              healthColor,
+            ),
+            _metric(
+              'Red',
+              _streaming
+                  ? '$healthLabel${dropped > 0 ? ' · $dropped drop' : ''}'
+                  : 'En espera',
+              Icons.network_check_rounded,
+              healthColor,
+            ),
             _metric(
               'Salud',
               tempC > 0
@@ -3030,7 +3056,41 @@ class _ObsRemoteControlHomeState extends State<ObsRemoteControlHome> {
                 '${(vol * 100).round()}%',
                 style: const TextStyle(color: _muted, fontSize: 11.5),
               ),
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
+              InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () => _execObsAction({
+                  'action': 'toggle_vocal_pro',
+                  'source': name,
+                  'enabled': ch['vocalPro'] != true,
+                }, successToast: ch['vocalPro'] == true
+                    ? 'Voz Pro desactivada'
+                    : 'Voz Pro activada'),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: ch['vocalPro'] == true
+                        ? _blue.withValues(alpha: 0.22)
+                        : _panel,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: ch['vocalPro'] == true ? _blue : _border,
+                    ),
+                  ),
+                  child: Text(
+                    'VOZ PRO',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w900,
+                      color: ch['vocalPro'] == true ? _blue : _muted,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
               IconButton(
                 tooltip: muted ? 'Activar' : 'Silenciar',
                 onPressed: () => _execObsAction({

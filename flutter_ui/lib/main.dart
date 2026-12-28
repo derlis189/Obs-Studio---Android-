@@ -128,6 +128,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   final _statusBarState = ValueNotifier<ObsStudioState>(const ObsStudioState());
   final _cropPreviewTexture = ValueNotifier<int?>(null);
   final _livePinchZoom = ValueNotifier<double?>(null);
+  bool _cameraProBarOpen = false;
   Timer? _vuTimer;
   bool _vuBusy = false;
 
@@ -1105,6 +1106,22 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (s.visible && s.kind == 'android_camera') return s;
     }
     return null;
+  }
+
+  Future<void> _applyCameraQuickControl(Map<String, dynamic> patch) async {
+    final cam = _activeCameraSource;
+    if (cam == null) return;
+    if (patch.containsKey('zoom')) {
+      _livePinchZoom.value = (patch['zoom'] as num).toDouble();
+    }
+    await _bridge.sceneSourceAction({
+      'action': 'camera_quick_controls',
+      'id': cam.id,
+      'save': true,
+      ...patch,
+    });
+    await _refreshState();
+    if (mounted && patch.containsKey('zoom')) _livePinchZoom.value = null;
   }
 
   Future<void> _cycleActiveCameraZoom() async {
@@ -2856,6 +2873,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       });
       if (save) await _refreshState();
     },
+    onCameraFocus: (id, nx, ny) => _bridge.focusCamera(nx, ny),
     showInternalZoomBadge: false,
     onZoomBadgeChanged: (val) => _livePinchZoom.value = val,
   );
@@ -3391,6 +3409,21 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         onTapZoom: activeCam != null
                                             ? _cycleActiveCameraZoom
                                             : null,
+                                        activeCamera: activeCam,
+                                        cameraProBarOpen: _cameraProBarOpen,
+                                        onToggleCameraProBar: activeCam != null
+                                            ? () => setState(
+                                                () => _cameraProBarOpen =
+                                                    !_cameraProBarOpen,
+                                              )
+                                            : null,
+                                        onCameraQuickControl: (patch) =>
+                                            unawaited(
+                                              _applyCameraQuickControl(patch),
+                                            ),
+                                        onResetAutoFocus: () => unawaited(
+                                          _bridge.focusCamera(-1, -1),
+                                        ),
                                         onTapStats: () =>
                                             _withDockSuspended(() async {
                                               await showStatsSheet(
@@ -3761,6 +3794,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                           'muted': muted,
                                         });
                                         await _refreshState();
+                                      },
+                                      onToggleVocalPro: (name, enabled) async {
+                                        await _bridge.executeAction({
+                                          'action': 'toggle_vocal_pro',
+                                          'source': name,
+                                          'enabled': enabled,
+                                        });
+                                        await _refreshState();
+                                        _showSnack(
+                                          enabled
+                                              ? 'Voz Pro activada en $name (HPF + puerta + compresor)'
+                                              : 'Voz Pro desactivada en $name',
+                                        );
                                       },
                                       onOpenAdvancedAudio: (ch) =>
                                           _withDockSuspended(() async {

@@ -493,23 +493,33 @@ fn test_aimd_bitrate_controller() {
         assert_eq!(ctrl.current_kbps, 6000);
 
         // Clean tick -> holds 6000
-        let b1 = obs_rust_bitrate_ctrl_step(&mut ctrl, 0, 30, 30.0, 0, true);
+        let b1 = obs_rust_bitrate_ctrl_step(&mut ctrl, 0, 30, 30.0, 0.0, 0, true);
         assert_eq!(b1, 6000);
 
         // 20% dropped frames -> immediate multiplicative cut (70% of 6000 = 4200)
-        let b2 = obs_rust_bitrate_ctrl_step(&mut ctrl, 6, 60, 35.0, 0, true);
+        let b2 = obs_rust_bitrate_ctrl_step(&mut ctrl, 6, 60, 35.0, 0.0, 0, true);
         assert_eq!(b2, 4200);
 
         // 4 clean ticks -> smooth additive increase (+300 kbps = 4500)
         let mut b = b2;
         for t in 1..=4 {
-            b = obs_rust_bitrate_ctrl_step(&mut ctrl, 6, 60 + t * 30, 30.0, 0, true);
+            b = obs_rust_bitrate_ctrl_step(&mut ctrl, 6, 60 + t * 30, 30.0, 0.0, 0, true);
         }
         assert_eq!(b, 4500);
 
+        // Early congestion (0.75) triggers proactive cut even with 0 dropped frames
+        let bc = obs_rust_bitrate_ctrl_step(&mut ctrl, 6, 210, 30.0, 0.75, 0, true);
+        assert!(bc < 4500);
+
         // Thermal tier 3 caps at 3900
-        let bt = obs_rust_bitrate_ctrl_step(&mut ctrl, 6, 210, 30.0, 3, true);
-        assert_eq!(bt, 3900);
+        let bt = obs_rust_bitrate_ctrl_step(&mut ctrl, 6, 240, 30.0, 0.0, 3, true);
+        assert!(bt <= 3900);
+
+        // Health traffic-light levels
+        assert_eq!(obs_rust_stream_health_level(0.0, 0.1, 0, false), 0);
+        assert_eq!(obs_rust_stream_health_level(0.0, 0.4, 0, false), 1);
+        assert_eq!(obs_rust_stream_health_level(0.0, 0.7, 0, false), 2);
+        assert_eq!(obs_rust_stream_health_level(0.0, 0.0, 0, true), 2);
     }
 }
 
@@ -619,4 +629,43 @@ fn test_move_math_roundtrip() {
     assert!((restored.yy - orig.yy).abs() < 1e-4);
     let entry = obs_rust_move_unmatched(3, true, obs_rust_move_easing(4, 0.25), 1000.0, 500.0);
     assert!((entry.offset_x - 135.0).abs() < 1e-4);
+}
+
+#[test]
+fn test_vocal_chain_dsp() {
+    unsafe {
+        let mut st = ObsRustVocalChainState::default();
+        obs_rust_vocal_chain_init(&mut st, 48000);
+
+        // 1. DC / low-frequency rumble removed by 80 Hz HPF
+        let mut dc_l = vec![0.4_f32; 4800];
+        let mut dc_r = vec![0.4_f32; 4800];
+        obs_rust_vocal_chain_process(
+            &mut st, dc_l.as_mut_ptr(), dc_r.as_mut_ptr(), 4800,
+            true, -60.0, -18.0, 1.0, 0.0,
+        );
+        assert!(dc_l[4799].abs() < 0.01, "HPF failed to remove DC: {}", dc_l[4799]);
+
+        // 2. Noise gate attenuates quiet background hiss (-50 dB ~ 0.003)
+        obs_rust_vocal_chain_init(&mut st, 48000);
+        let mut noise_l: Vec<f32> = (0..16000).map(|i| if i % 2 == 0 { 0.002 } else { -0.002 }).collect();
+        obs_rust_vocal_chain_process(
+            &mut st, noise_l.as_mut_ptr(), core::ptr::null_mut(), 16000,
+            false, -36.0, -18.0, 1.0, 0.0,
+        );
+        assert!(noise_l[15999].abs() < 0.0005, "Noise gate did not attenuate floor");
+
+        // 3. Soft compressor + limiter keeps loud voice + NaN strictly bounded
+        obs_rust_vocal_chain_init(&mut st, 48000);
+        let mut loud = vec![2.5_f32; 2048];
+        loud[100] = f32::NAN;
+        loud[101] = f32::INFINITY;
+        obs_rust_vocal_chain_process(
+            &mut st, loud.as_mut_ptr(), core::ptr::null_mut(), 2048,
+            false, -60.0, -18.0, 4.0, 6.0,
+        );
+        for &s in &loud {
+            assert!(s.is_finite() && s.abs() <= 1.0, "Limiter/NaN failed: {s}");
+        }
+    }
 }

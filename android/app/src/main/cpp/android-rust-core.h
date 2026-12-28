@@ -362,8 +362,15 @@ int32_t obs_rust_bitrate_ctrl_step(
     int32_t dropped_frames,
     int32_t total_frames,
     float rtt_ms,
+    float congestion,
     int32_t thermal_tier,
     bool allow_thermal);
+
+int32_t obs_rust_stream_health_level(
+    float drop_ratio,
+    float congestion,
+    int32_t thermal_tier,
+    bool reconnecting);
 
 // ---------------------------------------------------------------------------
 // 13. ARM64 NEON Video & Audio DSP (RGBA Copy/Flip/BGRA, YUY2->NV12, Planar Limit)
@@ -495,5 +502,33 @@ float obs_rust_move_easing(int32_t mode, float time);
 ObsRustMoveScaleShear obs_rust_move_decompose(ObsRustMoveBasis basis, float cos_a, float sin_a);
 ObsRustMoveBasis obs_rust_move_compose(ObsRustMoveScaleShear scale, float cos_a, float sin_a);
 ObsRustMoveEntry obs_rust_move_unmatched(int32_t style, bool incoming, float progress, float width, float height);
+
+// ---------------------------------------------------------------------------
+// 17. Broadcast Vocal Chain DSP (80 Hz HPF + Noise Gate + Soft Compressor/Limiter)
+// ---------------------------------------------------------------------------
+struct ObsRustVocalChainState {
+    float sample_rate;
+    float hpf_alpha;
+    float hpf_x1_l;
+    float hpf_y1_l;
+    float hpf_x1_r;
+    float hpf_y1_r;
+    float gate_env;
+    float gate_gain;
+    float comp_env;
+    float last_gr_db;
+};
+
+void obs_rust_vocal_chain_init(ObsRustVocalChainState *state, uint32_t sample_rate);
+void obs_rust_vocal_chain_process(
+    ObsRustVocalChainState *state,
+    float *left,
+    float *right,
+    uint32_t frames,
+    bool enable_hpf,
+    float gate_thresh_db,
+    float comp_thresh_db,
+    float comp_ratio,
+    float makeup_gain_db);
 
 } // extern "C"

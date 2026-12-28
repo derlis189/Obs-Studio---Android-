@@ -25,6 +25,7 @@
 #include "android-freeze-filter.h"
 #include "android-shader-filter.h"
 #include "android-audio-monitor.h"
+#include "android-vocal-filter.h"
 #include "android-scene-warmup.h"
 #include <GLES3/gl3.h>
 #include <util/platform-android.h>
@@ -1640,6 +1641,7 @@ bool obs_module_load(void)
     android_freeze_filter_register();
     android_shader_filter_register();
     android_audio_monitor_register();
+    android_vocal_filter_register();
     android_localvocal_register();
     android_scene_warmup_start();
     return true;

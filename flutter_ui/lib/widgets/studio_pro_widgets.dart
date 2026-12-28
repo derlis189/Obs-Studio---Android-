@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -213,6 +214,9 @@ class CanvasTransformOverlay extends StatefulWidget {
 
   final Future<void> Function(int id, double zoom, bool save)? onCameraZoom;
 
+  final Future<void> Function(int id, double normX, double normY)?
+  onCameraFocus;
+
   final ValueChanged<double?>? onZoomBadgeChanged;
 
   final bool showInternalZoomBadge;
@@ -233,6 +237,8 @@ class CanvasTransformOverlay extends StatefulWidget {
     required this.onTransformDelta,
 
     this.onCameraZoom,
+
+    this.onCameraFocus,
 
     this.onZoomBadgeChanged,
 
@@ -275,9 +281,14 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
   bool _sendingCameraZoom = false;
   Timer? _zoomBadgeTimer;
 
+  // Tap-to-focus reticle overlay on locked Android camera
+  Offset? _focusPoint;
+  Timer? _focusReticleTimer;
+
   @override
   void dispose() {
     _zoomBadgeTimer?.cancel();
+    _focusReticleTimer?.cancel();
     super.dispose();
   }
 
@@ -390,6 +401,20 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
     }
 
     if (hit != null) {
+      if (hit.locked &&
+          hit.kind == 'android_camera' &&
+          widget.onCameraFocus != null &&
+          hit.w > 2 &&
+          hit.h > 2) {
+        final normX = ((cx - hit.x) / hit.w).clamp(0.02, 0.98);
+        final normY = ((cy - hit.y) / hit.h).clamp(0.02, 0.98);
+        _focusReticleTimer?.cancel();
+        setState(() => _focusPoint = details.localPosition);
+        _focusReticleTimer = Timer(const Duration(milliseconds: 1300), () {
+          if (mounted) setState(() => _focusPoint = null);
+        });
+        unawaited(widget.onCameraFocus!(hit.id, normX, normY));
+      }
       widget.onSelect(hit.id);
     } else {
       widget.onSelect(null);
@@ -581,6 +606,38 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                     : null,
               ),
             ),
+            if (_focusPoint != null)
+              Positioned(
+                left: (_focusPoint!.dx - 26).clamp(0.0, math.max(0.0, size.width - 52)),
+                top: (_focusPoint!.dy - 26).clamp(0.0, math.max(0.0, size.height - 52)),
+                child: IgnorePointer(
+                  child: Container(
+                    key: const ValueKey('camera-focus-reticle'),
+                    width: 52,
+                    height: 52,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: const Color(0xFFFACC15),
+                        width: 2.0,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(color: Color(0x66000000), blurRadius: 6),
+                      ],
+                    ),
+                    child: Center(
+                      child: Container(
+                        width: 6,
+                        height: 6,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFFACC15),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (widget.showInternalZoomBadge && _zoomBadgeValue != null)
               Positioned(
                 top: 40,

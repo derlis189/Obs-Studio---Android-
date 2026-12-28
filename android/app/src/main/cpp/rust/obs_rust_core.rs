@@ -15,6 +15,7 @@ mod ringbuf;
 mod srtla_native;
 mod url_proto;
 mod usb_proto;
+mod vocal_dsp;
 mod voice_modulator;
 mod ws_codec;
 

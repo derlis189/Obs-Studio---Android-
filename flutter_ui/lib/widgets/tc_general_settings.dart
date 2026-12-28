@@ -75,6 +75,8 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
   bool _obscureKey = true;
   bool _saving = false;
   bool _ndiBusy = false;
+  bool _backupBusy = false;
+  bool _backupIncludeKeys = false;
 
   @override
   void initState() {
@@ -210,6 +212,56 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     if (!mounted) return;
     setState(() => _ndiBusy = false);
     widget.onSnack(result.message, isError: !result.ok);
+  }
+
+  Future<void> _exportBackup() async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    final res = await widget.bridge.exportStudioBackup(
+      includeStreamKeys: _backupIncludeKeys,
+    );
+    if (!mounted) return;
+    setState(() => _backupBusy = false);
+    widget.onSnack(res.message, isError: !res.ok);
+  }
+
+  Future<void> _importBackup() async {
+    if (_backupBusy) return;
+    if (widget.state.streaming || widget.state.recording) {
+      widget.onSnack(
+        'Detené la transmisión o grabación antes de restaurar un backup.',
+        isError: true,
+      );
+      return;
+    }
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Restaurar backup del estudio'),
+        content: const Text(
+          'Se reemplazarán tus escenas, fuentes, perfiles y moscas actuales con el contenido del archivo .zip seleccionado. Tus claves de stream se conservarán si el backup no las incluye.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Elegir archivo .zip'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    setState(() => _backupBusy = true);
+    final res = await widget.bridge.importStudioBackup();
+    if (res.ok) {
+      await widget.onSettingsSaved();
+    }
+    if (!mounted) return;
+    setState(() => _backupBusy = false);
+    widget.onSnack(res.message, isError: !res.ok);
   }
 
   @override
@@ -1077,6 +1129,64 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               label: 'Control Remoto Web (QR :4455)',
                               icon: Icons.qr_code_2_rounded,
                               onPressed: widget.bridge.openWebRemoteQr,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+
+                    // 10B. COPIA DE SEGURIDAD DEL ESTUDIO (.ZIP)
+                    TcSettingsSection(
+                      title: 'Copia de seguridad del estudio (.zip)',
+                      children: [
+                        Text(
+                          'Exporta o restaura tus escenas (horizontales y verticales), fuentes, moscas y perfiles en un archivo .zip.',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        SwitchListTile.adaptive(
+                          key: const ValueKey('backup-include-keys-switch'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: const Text(
+                            'Incluir claves de stream en el backup',
+                            style: TextStyle(fontSize: 12.5),
+                          ),
+                          subtitle: Text(
+                            'Desactivado por defecto para no exponer tus claves RTMP/SRT.',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                          value: _backupIncludeKeys,
+                          onChanged: _backupBusy
+                              ? null
+                              : (v) => setState(() => _backupIncludeKeys = v),
+                        ),
+                        const SizedBox(height: 6),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            TcDarkButton(
+                              key: const ValueKey('backup-export-btn'),
+                              label: _backupBusy
+                                  ? 'Procesando...'
+                                  : 'Exportar Backup (.zip)',
+                              icon: Icons.archive_rounded,
+                              onPressed: _backupBusy ? null : _exportBackup,
+                            ),
+                            TcDarkButton(
+                              key: const ValueKey('backup-import-btn'),
+                              label: 'Importar Backup (.zip)',
+                              icon: Icons.unarchive_rounded,
+                              onPressed: _backupBusy || locked
+                                  ? null
+                                  : _importBackup,
                             ),
                           ],
                         ),

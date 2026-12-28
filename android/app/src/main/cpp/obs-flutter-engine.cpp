@@ -48,6 +48,7 @@
 #include "android-freeze-filter.h"
 #include "android-shader-filter.h"
 #include "android-audio-monitor.h"
+#include "android-vocal-filter.h"
 #include "mobile-reconnect.h"
 #include "android-session-gate.h"
 #include "obs-flutter-engine.h"
@@ -1149,6 +1150,7 @@ void register_android_builtin_sources()
     android_freeze_filter_register();
     android_shader_filter_register();
     android_audio_monitor_register();
+    android_vocal_filter_register();
     android_localvocal_register();
     android_scene_warmup_start();
 }
@@ -2220,6 +2222,9 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
         ? int64_t((nowMs - g_rec_start_ms) / 1000ULL) : 0;
     int droppedFrames = 0;
     int totalStreamFrames = 0;
+    float streamCongestion = 0.0f;
+    const int thermalTier = obs_android_get_thermal_tier();
+    const bool isReconnecting = g_stream_out && obs_output_reconnecting(g_stream_out);
     if (isStreaming && g_stream_out) {
         uint64_t curBytes = obs_output_get_total_bytes(g_stream_out);
         if (g_last_stream_bytes_ms > 0 && nowMs > g_last_stream_bytes_ms + 300 && curBytes >= g_last_stream_bytes) {
@@ -2230,27 +2235,43 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
         }
         droppedFrames = obs_output_get_frames_dropped(g_stream_out);
         totalStreamFrames = obs_output_get_total_frames(g_stream_out);
+        float rawCong = obs_output_get_congestion(g_stream_out);
+        if (std::isfinite(rawCong)) streamCongestion = std::clamp(rawCong, 0.0f, 1.0f);
 #ifdef OBS_RUST_CORE
-        if (g_stream_venc && !obs_output_reconnecting(g_stream_out) &&
+        if (g_stream_venc && !isReconnecting &&
             nowMs >= g_last_br_ctrl_ms + 1000ULL && totalStreamFrames > 15) {
             g_last_br_ctrl_ms = nowMs;
             const int targetKbps = obs_rust_bitrate_ctrl_step(
                 &g_stream_br_ctrl, droppedFrames, totalStreamFrames, 0.0f,
-                obs_android_get_thermal_tier(), true);
+                streamCongestion, thermalTier, true);
             if (targetKbps > 0 && targetKbps != g_last_applied_net_kbps) {
                 g_last_applied_net_kbps = targetKbps;
                 obs_data_t *upd = obs_data_create();
                 obs_data_set_int(upd, "android_network_bitrate", targetKbps);
                 obs_encoder_update(g_stream_venc, upd);
                 obs_data_release(upd);
-                blog(LOG_INFO, "[obs-direct] Rust AIMD bitrate -> %d kbps (dropped=%d/%d)",
-                     targetKbps, droppedFrames, totalStreamFrames);
+                blog(LOG_INFO, "[obs-direct] Rust AIMD bitrate -> %d kbps (cong=%.2f dropped=%d/%d thermal=%d)",
+                     targetKbps, double(streamCongestion), droppedFrames, totalStreamFrames, thermalTier);
             }
         }
 #endif
     } else {
         g_stream_bitrate_kbps = 0.0;
     }
+    const float dropRatio = (totalStreamFrames > 0)
+        ? (float(droppedFrames) / float(totalStreamFrames))
+        : 0.0f;
+#ifdef OBS_RUST_CORE
+    const int streamHealth = isStreaming
+        ? obs_rust_stream_health_level(dropRatio, streamCongestion, thermalTier, isReconnecting)
+        : (thermalTier >= 3 ? 2 : (thermalTier >= 2 ? 1 : 0));
+    const int adaptiveKbps = (isStreaming && g_stream_br_ctrl.current_kbps > 0)
+        ? g_stream_br_ctrl.current_kbps
+        : g_cfg.vBitrate;
+#else
+    const int streamHealth = isReconnecting ? 2 : (streamCongestion >= 0.65f ? 2 : (streamCongestion >= 0.30f ? 1 : 0));
+    const int adaptiveKbps = g_cfg.vBitrate;
+#endif
 
     obs_video_info curOvi{};
     uint32_t curBaseW = g_cfg.baseW;
@@ -2275,6 +2296,10 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
     obs_data_set_int(j, "streamSec", streamSec);
     obs_data_set_int(j, "recSec", recSec);
     obs_data_set_double(j, "streamBitrateKbps", g_stream_bitrate_kbps);
+    obs_data_set_int(j, "adaptiveBitrateKbps", adaptiveKbps);
+    obs_data_set_double(j, "streamCongestion", double(streamCongestion));
+    obs_data_set_int(j, "thermalTier", thermalTier);
+    obs_data_set_int(j, "streamHealth", streamHealth);
     obs_data_set_int(j, "droppedFrames", droppedFrames);
     obs_data_set_int(j, "totalStreamFrames", totalStreamFrames);
     obs_data_set_int(j, "laggedFrames", int64_t(obs_get_lagged_frames()));
@@ -2375,8 +2400,19 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
                     obs_data_set_bool(e, "muted", obs_source_muted(src));
                     obs_data_set_double(e, "balance", obs_source_get_balance_value(src));
                     obs_data_set_int(e, "syncOffsetMs", obs_source_get_sync_offset(src) / 1000000LL);
-                    obs_data_set_int(e, "monitoring", int64_t(obs_source_get_monitoring_type(src)));
+                    obs_data_set_int(e, "monitoring", obs_source_get_monitoring_enabled(src) ? 2 : 0);
                     obs_data_set_int(e, "audioMixers", obs_source_get_audio_mixers(src) & 0x3F);
+                    bool vocalOn = false;
+                    obs_source_enum_filters(
+                        src,
+                        [](obs_source_t *, obs_source_t *flt, void *p) {
+                            const char *fid = obs_source_get_id(flt);
+                            if (fid && std::strcmp(fid, "android_vocal_chain") == 0 && obs_source_enabled(flt)) {
+                                *static_cast<bool *>(p) = true;
+                            }
+                        },
+                        &vocalOn);
+                    obs_data_set_bool(e, "vocalPro", vocalOn);
                     obs_data_array_push_back(arr, e);
                     obs_data_release(e);
                 }
@@ -2615,7 +2651,7 @@ std::string execute_direct_action_locked(const std::string &raw)
                 if (m != 0 && !obs_audio_monitoring_available()) {
                     errMsg = "La monitorización de audio no está disponible en este dispositivo.";
                 } else {
-                    obs_source_set_monitoring_type(s, static_cast<enum obs_monitoring_type>(m));
+                    obs_source_set_monitoring_enabled(s, m != 0);
                 }
             }
             if (obs_data_has_user_value(req, "audioMixers")) {
@@ -2625,6 +2661,53 @@ std::string execute_direct_action_locked(const std::string &raw)
             obs_source_release(s);
             g_fe_scenes_dirty = true;
             ok = errMsg.empty();
+        }
+    } else if (act == "toggle_vocal_pro") {
+        std::string nm = obs_data_get_string(req, "source");
+        bool wantOn = obs_data_get_bool(req, "enabled");
+        obs_source_t *s = obs_get_source_by_name(nm.c_str());
+        if (s) {
+            obs_source_t *found = nullptr;
+            obs_source_enum_filters(
+                s,
+                [](obs_source_t *, obs_source_t *flt, void *p) {
+                    auto **out = static_cast<obs_source_t **>(p);
+                    if (*out) return;
+                    const char *fid = obs_source_get_id(flt);
+                    if (fid && std::strcmp(fid, "android_vocal_chain") == 0) {
+                        *out = obs_source_get_ref(flt);
+                    }
+                },
+                &found);
+            if (!found && wantOn) {
+                found = obs_source_create("android_vocal_chain", "Voz Pro (Rust)", nullptr, nullptr);
+                if (found) {
+                    obs_source_filter_add(s, found);
+                }
+            }
+            if (found) {
+                obs_source_set_enabled(found, wantOn);
+                obs_source_release(found);
+                g_fe_scenes_dirty = true;
+                ok = true;
+            } else if (!wantOn) {
+                ok = true;
+            }
+            obs_source_release(s);
+        }
+    } else if (act == "reload_studio_state") {
+        if (obs_video_active()) {
+            errMsg = "Detené la transmisión o grabación antes de restaurar el backup.";
+        } else {
+            load_profile_and_service_config();
+            reset_non_global_scenes_locked();
+            load_scene_collection_from_disk();
+            if (load_bug_slots_from_disk_locked()) {
+                restore_all_bug_slots_locked();
+            }
+            sync_studio_preview_showing_locked();
+            g_fe_scenes_dirty = false;
+            ok = true;
         }
     } else if (act == "start_replay") {
         if (fe_is_replay_active()) {
@@ -3268,8 +3351,16 @@ void obs_flutter_collect_scene_items(obs_scene_t *scene, obs_data_array_t *srcAr
                 if (kindId && std::strcmp(kindId, "android_camera") == 0) {
                     obs_data_t *cs = obs_source_get_settings(s);
                     double cz = cs ? obs_data_get_double(cs, "zoom") : 1.0;
+                    int64_t cev = cs ? obs_data_get_int(cs, "exposure") : 0;
+                    bool cstab = cs && obs_data_get_bool(cs, "cam_stabilization");
+                    bool caelock = cs && obs_data_get_bool(cs, "cam_ae_lock");
+                    bool ctorch = cs && obs_data_get_bool(cs, "cam_torch");
                     if (cs) obs_data_release(cs);
                     obs_data_set_double(e, "cameraZoom", cz > 0.1 ? cz : 1.0);
+                    obs_data_set_int(e, "cameraEv", std::clamp<int64_t>(cev, -6, 6));
+                    obs_data_set_bool(e, "cameraStab", cstab);
+                    obs_data_set_bool(e, "cameraAeLock", caelock);
+                    obs_data_set_bool(e, "cameraTorch", ctorch);
                 }
                 obs_data_set_bool(e, "visible", obs_sceneitem_visible(item));
                 obs_data_set_bool(e, "locked", obs_sceneitem_locked(item));

@@ -324,6 +324,12 @@ final class CameraGroup {
         for (CameraController camera : controllers.values()) camera.start();
     }
 
+    void focusAt(float normX, float normY) {
+        for (CameraController camera : controllers.values()) {
+            if (camera != null) camera.focusAt(normX, normY);
+        }
+    }
+
     private void failed(int batch, String reason) {
         if (batch != epoch || !running || !canOpen.getAsBoolean()) return;
         Log.w(TAG, "Camera session failed: " + reason + " (retry=" + (retryCount + 1) + ")");
