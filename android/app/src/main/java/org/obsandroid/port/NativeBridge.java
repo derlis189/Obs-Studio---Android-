@@ -2,6 +2,23 @@ package org.obsandroid.port;
 
 final class NativeBridge {
     static { System.loadLibrary("obs"); System.loadLibrary("obs-android-jni"); }
+    private static volatile boolean sVlcLoaded = false;
+
+    /**
+     * Loads libvlc.so via ART System.loadLibrary so libvlc's JNI_OnLoad(JavaVM*, NULL)
+     * initializes s_jvm before libvlc-video.so invokes libvlc_new().
+     */
+    static synchronized boolean ensureVlcLoaded() {
+        if (sVlcLoaded) return true;
+        try {
+            System.loadLibrary("vlc");
+            sVlcLoaded = true;
+            return true;
+        } catch (UnsatisfiedLinkError e) {
+            android.util.Log.w("ObsVlc", "libvlc preload unavailable: " + e.getMessage());
+            return false;
+        }
+    }
     static native void configurePaths(String files, String data, String libraries);
     static native void registerCaptureHost(Class<?> hostClass);
     static native void registerActivityHost(Class<?> hostClass);

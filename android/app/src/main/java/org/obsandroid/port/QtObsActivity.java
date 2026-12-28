@@ -819,6 +819,7 @@ public final class QtObsActivity extends QtActivity {
             Log.e("QtObsActivity", "setenv failed", e);
         }
         CaptureService.resetForNewSession();
+        NativeBridge.ensureVlcLoaded();
         NativeBridge.reopenSession();
         NativeBridge.configurePaths(files.getAbsolutePath(), data.getAbsolutePath(), libs);
         NativeBridge.registerCaptureHost(QtObsActivity.class);

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/obs_bridge.dart';
 import '../services/stream_platforms.dart';
 import '../theme/obs_theme.dart';
+import 'text_prompt_dialog.dart';
 
 typedef SnackCallback = void Function(String msg, {bool isError});
 
@@ -2117,6 +2118,343 @@ Future<void> showDynamicPropertiesSheet({
                     }).toList(),
                   ),
                 ],
+              );
+            }
+
+            if (type == 'media_controls') {
+              final hasPlaylist = p['hasPlaylist'] == true;
+              Future<void> sendMedia(String cmd) async {
+                await bridge.executeAction({
+                  'action': 'media_control',
+                  'source': sourceName,
+                  'cmd': cmd,
+                });
+              }
+
+              return Container(
+                key: const ValueKey('media-controls-bar'),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                decoration: BoxDecoration(
+                  color: palette.bgButton,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: palette.borderStrong),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: palette.primaryLight,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (hasPlaylist)
+                          OutlinedButton.icon(
+                            onPressed: () => sendMedia('previous'),
+                            icon: const Icon(Icons.skip_previous_rounded, size: 17),
+                            label: const Text('Ant.', style: TextStyle(fontSize: 11.5)),
+                          ),
+                        FilledButton.icon(
+                          onPressed: () => sendMedia('play'),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 17),
+                          label: const Text('Play', style: TextStyle(fontSize: 11.5)),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => sendMedia('pause'),
+                          icon: const Icon(Icons.pause_rounded, size: 17),
+                          label: const Text('Pausa', style: TextStyle(fontSize: 11.5)),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => sendMedia('stop'),
+                          icon: const Icon(Icons.stop_rounded, size: 17),
+                          label: const Text('Stop', style: TextStyle(fontSize: 11.5)),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => sendMedia('restart'),
+                          icon: const Icon(Icons.replay_rounded, size: 17),
+                          label: const Text('Reiniciar', style: TextStyle(fontSize: 11.5)),
+                        ),
+                        if (hasPlaylist)
+                          OutlinedButton.icon(
+                            onPressed: () => sendMedia('next'),
+                            icon: const Icon(Icons.skip_next_rounded, size: 17),
+                            label: const Text('Sig.', style: TextStyle(fontSize: 11.5)),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }
+
+            if (type == 'editable_list') {
+              final listType = p['listType'] as String? ?? 'files_and_urls';
+              final allowFiles = listType != 'strings';
+              final allowUrls = listType != 'files';
+              final rawList = (localVals[name] is List)
+                  ? (localVals[name] as List)
+                  : const [];
+              final items = rawList
+                  .map<Map<String, dynamic>>((e) {
+                    if (e is Map) {
+                      return {
+                        'value': '${e['value'] ?? ''}',
+                        'selected': e['selected'] == true,
+                        'hidden': e['hidden'] == true,
+                      };
+                    }
+                    return {
+                      'value': '$e',
+                      'selected': false,
+                      'hidden': false,
+                    };
+                  })
+                  .where((e) => (e['value'] as String).isNotEmpty)
+                  .toList();
+
+              final pickExts = name == 'playlist'
+                  ? const [
+                      'mp4',
+                      'mkv',
+                      'mov',
+                      'webm',
+                      'avi',
+                      'ts',
+                      'm2ts',
+                      'flv',
+                      'm4v',
+                      '3gp',
+                      'mp3',
+                      'wav',
+                      'aac',
+                      'm4a',
+                      'ogg',
+                      'flac',
+                      'm3u',
+                      'm3u8',
+                    ]
+                  : const ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
+
+              Future<void> saveItems(List<Map<String, dynamic>> next) async {
+                setSheet(() => localVals[name] = next);
+                await pushPatch({name: next});
+              }
+
+              return Container(
+                key: ValueKey('editable-list-$name'),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: palette.bgButton,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: palette.borderStrong),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.playlist_play_rounded,
+                          size: 18,
+                          color: palette.primaryLight,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '$label (${items.length})',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w800,
+                              color: palette.text,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        if (allowFiles)
+                          FilledButton.tonalIcon(
+                            key: ValueKey('editable-list-add-file-$name'),
+                            onPressed: enabled
+                                ? () async {
+                                    final picked = await bridge.pickFile(
+                                      extensions: pickExts,
+                                    );
+                                    if (picked != null &&
+                                        picked.path.isNotEmpty) {
+                                      await saveItems([
+                                        ...items,
+                                        {
+                                          'value': picked.path,
+                                          'selected': false,
+                                          'hidden': false,
+                                        },
+                                      ]);
+                                    }
+                                  }
+                                : null,
+                            icon: const Icon(Icons.video_file_rounded, size: 16),
+                            label: const Text(
+                              'Agregar archivo',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        if (allowUrls)
+                          OutlinedButton.icon(
+                            key: ValueKey('editable-list-add-url-$name'),
+                            onPressed: enabled
+                                ? () async {
+                                    final entered = await showDialog<String>(
+                                      context: ctx,
+                                      builder: (_) => ObsTextPromptDialog(
+                                        title: listType == 'strings'
+                                            ? 'Agregar elemento'
+                                            : 'Agregar URL / Stream',
+                                        labelText: listType == 'strings'
+                                            ? 'Valor'
+                                            : 'URL (rtsp://, https://...m3u8, rtmp://, srt://)',
+                                        initialValue: '',
+                                        confirmLabel: 'Agregar',
+                                      ),
+                                    );
+                                    if (entered != null &&
+                                        entered.trim().isNotEmpty) {
+                                      await saveItems([
+                                        ...items,
+                                        {
+                                          'value': entered.trim(),
+                                          'selected': false,
+                                          'hidden': false,
+                                        },
+                                      ]);
+                                    }
+                                  }
+                                : null,
+                            icon: const Icon(Icons.link_rounded, size: 16),
+                            label: Text(
+                              listType == 'strings' ? 'Agregar' : 'Agregar URL',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (items.isEmpty)
+                      Text(
+                        'Lista vacía. Agregá uno o más videos, audios o URLs (RTSP/HLS/RTMP/SRT).',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: palette.textMuted,
+                        ),
+                      )
+                    else
+                      for (int idx = 0; idx < items.length; idx++)
+                        Builder(
+                          builder: (_) {
+                            final val = items[idx]['value'] as String;
+                            final isUrl = val.contains('://');
+                            final shortName = isUrl
+                                ? val
+                                : val.split('/').last;
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 5),
+                              padding: const EdgeInsets.fromLTRB(8, 4, 2, 4),
+                              decoration: BoxDecoration(
+                                color: palette.bgBase,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: palette.border),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    isUrl
+                                        ? Icons.public_rounded
+                                        : Icons.movie_rounded,
+                                    size: 15,
+                                    color: palette.primaryLight,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      shortName,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: palette.text,
+                                      ),
+                                    ),
+                                  ),
+                                  if (idx > 0)
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: 'Subir',
+                                      onPressed: enabled
+                                          ? () {
+                                              final next = [...items];
+                                              final tmp = next[idx - 1];
+                                              next[idx - 1] = next[idx];
+                                              next[idx] = tmp;
+                                              saveItems(next);
+                                            }
+                                          : null,
+                                      icon: const Icon(
+                                        Icons.arrow_upward_rounded,
+                                        size: 15,
+                                      ),
+                                    ),
+                                  if (idx + 1 < items.length)
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      tooltip: 'Bajar',
+                                      onPressed: enabled
+                                          ? () {
+                                              final next = [...items];
+                                              final tmp = next[idx + 1];
+                                              next[idx + 1] = next[idx];
+                                              next[idx] = tmp;
+                                              saveItems(next);
+                                            }
+                                          : null,
+                                      icon: const Icon(
+                                        Icons.arrow_downward_rounded,
+                                        size: 15,
+                                      ),
+                                    ),
+                                  IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    tooltip: 'Quitar',
+                                    onPressed: enabled
+                                        ? () {
+                                            final next = [...items]
+                                              ..removeAt(idx);
+                                            saveItems(next);
+                                          }
+                                        : null,
+                                    icon: Icon(
+                                      Icons.delete_outline_rounded,
+                                      size: 16,
+                                      color: palette.liveRed,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                  ],
+                ),
               );
             }
 

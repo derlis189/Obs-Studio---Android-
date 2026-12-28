@@ -650,6 +650,22 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
               ),
             ],
           ),
+          const SizedBox(height: 6),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              key: const ValueKey('open-vertical-studio-btn'),
+              onPressed: () => _open(
+                v.independent.contains(v.resolved) ? v.resolved : '',
+              ),
+              icon: const Icon(Icons.stay_current_portrait_rounded, size: 18),
+              label: const Text(
+                'Abrir Estudio Vertical 9:16 (Vista previa en vivo)',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
           SegmentedButton<int>(
             showSelectedIcon: false,
             segments: const [

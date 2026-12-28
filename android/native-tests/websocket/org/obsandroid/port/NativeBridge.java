@@ -20,4 +20,5 @@ final class NativeBridge {
     static byte[] rustPtzViscaWrapUdp(int seq, byte[] payload) { return null; }
     static boolean rustParseTwitchIrc(byte[] line, int len, int[] outMeta) { return false; }
     static int rustParseHexColor(byte[] hexBytes, int fallbackArgb) { return fallbackArgb; }
+    static boolean ensureVlcLoaded() { return false; }
 }

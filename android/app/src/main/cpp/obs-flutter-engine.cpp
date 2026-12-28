@@ -2709,6 +2709,23 @@ std::string execute_direct_action_locked(const std::string &raw)
             g_fe_scenes_dirty = false;
             ok = true;
         }
+    } else if (act == "media_control") {
+        std::string nm = obs_data_get_string(req, "source");
+        std::string cmd = obs_data_get_string(req, "cmd");
+        obs_source_t *s = obs_get_source_by_name(nm.c_str());
+        if (s) {
+            if (cmd == "play") obs_source_media_play_pause(s, false);
+            else if (cmd == "pause") obs_source_media_play_pause(s, true);
+            else if (cmd == "play_pause") {
+                bool playing = obs_source_media_get_state(s) == OBS_MEDIA_STATE_PLAYING;
+                obs_source_media_play_pause(s, playing);
+            } else if (cmd == "restart") obs_source_media_restart(s);
+            else if (cmd == "stop") obs_source_media_stop(s);
+            else if (cmd == "next") obs_source_media_next(s);
+            else if (cmd == "previous") obs_source_media_previous(s);
+            obs_source_release(s);
+            ok = true;
+        }
     } else if (act == "start_replay") {
         if (fe_is_replay_active()) {
             ok = true;

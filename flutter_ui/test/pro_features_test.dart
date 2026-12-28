@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:obs_flutter_ui/services/obs_bridge.dart';
+import 'package:obs_flutter_ui/theme/tc_theme.dart';
 import 'package:obs_flutter_ui/widgets/studio_pro_widgets.dart';
+import 'package:obs_flutter_ui/widgets/studio_sheets.dart';
 import 'package:obs_flutter_ui/widgets/tc_controls.dart';
+import 'package:obs_flutter_ui/widgets/vertical_editor.dart';
 
 void main() {
   testWidgets(
@@ -186,4 +191,228 @@ void main() {
     expect(st.sources.single.cameraAeLock, isTrue);
     expect(st.sources.single.cameraTorch, isTrue);
   });
+
+  testWidgets(
+    'showDynamicPropertiesSheet renders VLC media controls and editable_list playlist',
+    (tester) async {
+      const channel = MethodChannel('org.obsandroid.port/studio');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final recordedActions = <Map<String, dynamic>>[];
+      Map<String, dynamic>? updatedValues;
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'getProperties':
+            return jsonEncode({
+              'sourceName': 'VLC Video',
+              'typeId': 'vlc_source',
+              'properties': [
+                {
+                  'name': '__media_controls__',
+                  'label': 'Controles de reproducción',
+                  'type': 'media_controls',
+                  'hasPlaylist': true,
+                  'enabled': true,
+                },
+                {
+                  'name': 'playlist',
+                  'label': 'Lista de reproducción',
+                  'type': 'editable_list',
+                  'listType': 'files_and_urls',
+                  'enabled': true,
+                  'value': [
+                    {
+                      'value': '/storage/videos/intro.mp4',
+                      'selected': false,
+                      'hidden': false,
+                    },
+                  ],
+                },
+              ],
+            });
+          case 'updateProperties':
+            updatedValues = jsonDecode(call.arguments['values'] as String)
+                as Map<String, dynamic>;
+            return jsonEncode({
+              'ok': true,
+              'properties': [
+                {
+                  'name': '__media_controls__',
+                  'label': 'Controles de reproducción',
+                  'type': 'media_controls',
+                  'hasPlaylist': true,
+                  'enabled': true,
+                },
+                {
+                  'name': 'playlist',
+                  'label': 'Lista de reproducción',
+                  'type': 'editable_list',
+                  'listType': 'files_and_urls',
+                  'enabled': true,
+                  'value': updatedValues!['playlist'],
+                },
+              ],
+            });
+          case 'executeAction':
+            recordedActions.add(
+              jsonDecode(call.arguments['json'] as String)
+                  as Map<String, dynamic>,
+            );
+            return '{"ok":true}';
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final bridge = ObsBridge();
+      final palette = TcThemeController.instance.obsPalette;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Builder(
+            builder: (ctx) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => showDynamicPropertiesSheet(
+                  context: ctx,
+                  bridge: bridge,
+                  palette: palette,
+                  sourceName: 'VLC Video',
+                ),
+                child: const Text('Abrir'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Abrir'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('media-controls-bar')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('editable-list-playlist')),
+        findsOneWidget,
+      );
+      expect(find.text('intro.mp4'), findsOneWidget);
+
+      await tester.tap(find.text('Play'));
+      await tester.pump();
+      expect(recordedActions.any((a) => a['action'] == 'media_control' && a['cmd'] == 'play'), isTrue);
+
+      // Add a network URL to VLC playlist
+      await tester.tap(find.byKey(const ValueKey('editable-list-add-url-playlist')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'rtsp://192.168.1.10/live');
+      await tester.tap(find.text('Agregar'));
+      await tester.pumpAndSettle();
+
+      expect(updatedValues?['playlist'], isA<List>());
+      expect((updatedValues!['playlist'] as List).length, 2);
+      expect(find.text('rtsp://192.168.1.10/live'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'VerticalEditor provides unified 9:16 preview, scenes, links and output tabs',
+    (tester) async {
+      const channel = MethodChannel('org.obsandroid.port/studio');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final actions = <Map<String, dynamic>>[];
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'attachStudioPreview':
+            return 99;
+          case 'detachStudioPreview':
+            return null;
+          case 'getMultistream':
+            return jsonEncode({
+              'vertical': {
+                'res': 1,
+                'bitrate': 4500,
+                'scene': '[V] Cámara',
+                'resolved': '[V] Cámara',
+                'program': 'Escena 1',
+                'sceneChoices': ['[V] Cámara', '[V] Bienvenido'],
+                'independent': ['[V] Cámara', '[V] Bienvenido'],
+                'mainScenes': ['Escena 1', 'Final'],
+                'links': {'Escena 1': '[V] Cámara'},
+                'configured': true,
+                'server': 'rtmps://live.tiktok.com/app',
+                'key': 'k',
+              },
+            });
+          case 'sceneSourceAction':
+            return jsonEncode({
+              'ok': true,
+              'sources': [
+                {
+                  'id': 10,
+                  'name': 'Cámara (Android)',
+                  'kind': 'android_camera',
+                  'visible': true,
+                  'locked': false,
+                  'w': 720,
+                  'h': 1280,
+                },
+              ],
+              'inputs': ['Cámara (Android)', 'VLC Video'],
+            });
+          case 'multistreamAction':
+            actions.add(
+              jsonDecode(call.arguments['json'] as String)
+                  as Map<String, dynamic>,
+            );
+            return '{"ok":true}';
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      tester.view.physicalSize = const Size(900, 480);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: VerticalEditor(
+            bridge: ObsBridge(),
+            palette: TcThemeController.instance.obsPalette,
+            scene: '[V] Cámara',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Fuentes tab visible by default with loaded layer
+      expect(find.text('Cámara (Android)'), findsOneWidget);
+      expect(find.byKey(const ValueKey('vertical-add-source')), findsOneWidget);
+
+      // Cycle safe-zone guides Off -> 80% -> TikTok/Reels
+      await tester.tap(find.byKey(const ValueKey('vertical-guides-toggle')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('vertical-guides-toggle')));
+      await tester.pump();
+
+      // Switch to Escenas tab and verify create controls + scene list
+      await tester.tap(find.text('Escenas'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('vertical-create-empty')), findsOneWidget);
+      expect(find.byKey(const ValueKey('vertical-copy-program')), findsOneWidget);
+      expect(find.text('EN SALIDA · Cámara'), findsAtLeastNWidgets(2));
+      expect(find.text('Bienvenido'), findsOneWidget);
+
+      // Switch to Salida tab and tap Transmitir 9:16
+      await tester.tap(find.text('Salida'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('vertical-studio-stream-btn')));
+      await tester.pumpAndSettle();
+      expect(actions.any((a) => a['action'] == 'start_vertical'), isTrue);
+    },
+  );
 }

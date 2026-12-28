@@ -420,6 +420,37 @@ void serialize_properties_list(obs_properties_t *props, obs_data_t *settings, js
                 item["type"] = "button";
                 break;
             }
+            case OBS_PROPERTY_EDITABLE_LIST: {
+                item["type"] = "editable_list";
+                obs_editable_list_type lt = obs_property_editable_list_type(p);
+                item["listType"] = (lt == OBS_EDITABLE_LIST_TYPE_FILES)
+                    ? "files"
+                    : (lt == OBS_EDITABLE_LIST_TYPE_FILES_AND_URLS ? "files_and_urls" : "strings");
+                const char *flt = obs_property_editable_list_filter(p);
+                item["filter"] = flt ? flt : "";
+                json listVal = json::array();
+                obs_data_array_t *arr = obs_data_get_array(settings, name);
+                if (arr) {
+                    size_t cnt = obs_data_array_count(arr);
+                    for (size_t i = 0; i < cnt; ++i) {
+                        obs_data_t *entry = obs_data_array_item(arr, i);
+                        if (entry) {
+                            const char *val = obs_data_get_string(entry, "value");
+                            if (val && *val) {
+                                listVal.push_back({
+                                    {"value", val},
+                                    {"selected", obs_data_get_bool(entry, "selected")},
+                                    {"hidden", obs_data_get_bool(entry, "hidden")}
+                                });
+                            }
+                            obs_data_release(entry);
+                        }
+                    }
+                    obs_data_array_release(arr);
+                }
+                item["value"] = listVal;
+                break;
+            }
             default:
                 continue;
         }
@@ -1345,6 +1376,17 @@ Java_org_obsandroid_port_NativeBridge_flutterGetProperties(JNIEnv *env, jclass,
     obs_properties_t *props = obs_source_properties(target);
     obs_data_t *settings = obs_source_get_settings(target);
     json arr = json::array();
+    if (fltName.empty() && (obs_source_get_output_flags(target) & OBS_SOURCE_CONTROLLABLE_MEDIA) != 0) {
+        const char *tid0 = obs_source_get_id(target);
+        arr.push_back({
+            {"name", "__media_controls__"},
+            {"label", "Controles de reproducción"},
+            {"type", "media_controls"},
+            {"hasPlaylist", tid0 && std::strcmp(tid0, "vlc_source") == 0},
+            {"state", int(obs_source_media_get_state(target))},
+            {"enabled", true}
+        });
+    }
     if (props && settings) {
         obs_properties_apply_settings(props, settings);
         serialize_properties_list(props, settings, arr);
@@ -1385,6 +1427,25 @@ Java_org_obsandroid_port_NativeBridge_flutterUpdateProperties(JNIEnv *env, jclas
         else if (v.is_number_integer()) obs_data_set_int(settings, k.c_str(), v.get<int64_t>());
         else if (v.is_number_float()) obs_data_set_double(settings, k.c_str(), v.get<double>());
         else if (v.is_string()) obs_data_set_string(settings, k.c_str(), v.get<std::string>().c_str());
+        else if (v.is_array()) {
+            obs_data_array_t *arr = obs_data_array_create();
+            for (const auto &el : v) {
+                obs_data_t *row = obs_data_create();
+                if (el.is_string()) {
+                    obs_data_set_string(row, "value", el.get<std::string>().c_str());
+                    obs_data_set_bool(row, "selected", false);
+                    obs_data_set_bool(row, "hidden", false);
+                } else if (el.is_object()) {
+                    obs_data_set_string(row, "value", el.value("value", std::string()).c_str());
+                    obs_data_set_bool(row, "selected", el.value("selected", false));
+                    obs_data_set_bool(row, "hidden", el.value("hidden", false));
+                }
+                obs_data_array_push_back(arr, row);
+                obs_data_release(row);
+            }
+            obs_data_set_array(settings, k.c_str(), arr);
+            obs_data_array_release(arr);
+        }
     }
     obs_source_update(target, settings);
     obs_flutter_save_collection_merged();
@@ -1392,6 +1453,17 @@ Java_org_obsandroid_port_NativeBridge_flutterUpdateProperties(JNIEnv *env, jclas
     // Return refreshed properties (handles cascading OBS dynamic properties!)
     obs_properties_t *props = obs_source_properties(target);
     json arr = json::array();
+    if (fltName.empty() && (obs_source_get_output_flags(target) & OBS_SOURCE_CONTROLLABLE_MEDIA) != 0) {
+        const char *tid0 = obs_source_get_id(target);
+        arr.push_back({
+            {"name", "__media_controls__"},
+            {"label", "Controles de reproducción"},
+            {"type", "media_controls"},
+            {"hasPlaylist", tid0 && std::strcmp(tid0, "vlc_source") == 0},
+            {"state", int(obs_source_media_get_state(target))},
+            {"enabled", true}
+        });
+    }
     if (props) {
         obs_properties_apply_settings(props, settings);
         serialize_properties_list(props, settings, arr);

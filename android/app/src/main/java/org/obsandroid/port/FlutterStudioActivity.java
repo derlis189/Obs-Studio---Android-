@@ -158,6 +158,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 }
 
                 CaptureService.resetForNewSession();
+                NativeBridge.ensureVlcLoaded();
                 NativeBridge.reopenSession();
                 NativeBridge.configurePaths(files.getAbsolutePath(), data.getAbsolutePath(), libs);
                 NativeBridge.registerCaptureHost(ObsHost.class);
