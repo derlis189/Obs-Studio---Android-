@@ -211,6 +211,12 @@ public final class DeviceDiagnostics {
                 File bundledNdi = new File(ctx.getApplicationInfo().nativeLibraryDir, "libndi.so");
                 ndiInstalled = (ndiLib.isFile() && ndiLib.length() > 65536)
                     || (bundledNdi.isFile() && bundledNdi.length() > 65536);
+                if (!ndiInstalled && ctx.getApplicationInfo().sourceDir != null) {
+                    try (java.util.zip.ZipFile apk = new java.util.zip.ZipFile(ctx.getApplicationInfo().sourceDir)) {
+                        java.util.zip.ZipEntry ze = apk.getEntry("lib/arm64-v8a/libndi.so");
+                        ndiInstalled = (ze != null && ze.getSize() > 65536);
+                    } catch (Throwable ignored) {}
+                }
                 File cubism = new File(ctx.getFilesDir(), "obs-studio/vtuber/live2dcubismcore.min.js");
                 cubismInstalled = cubism.isFile() && cubism.length() > 8192;
                 if (!cubismInstalled) {

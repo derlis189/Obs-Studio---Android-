@@ -130,7 +130,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   final _livePinchZoom = ValueNotifier<double?>(null);
   bool _cameraProBarOpen = false;
   Timer? _vuTimer;
+  StreamSubscription<Map<String, ObsAudioLevel>>? _vuSub;
+  bool _vuPushUnsupported = false;
   bool _vuBusy = false;
+  int _lastFullStateRev = -1;
 
   // TC Studio console overlay state
   bool _leftPanelOpen = false;
@@ -257,8 +260,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final now = _pollClock.elapsedMilliseconds;
       final reducedPolling = _safeLockActive;
       if (reducedPolling && now - _lastPollMs < 2000) return;
-      final full = !reducedPolling && now - _lastFullPollMs >= 3000;
-      unawaited(_pollState(includeSceneDetails: full || !_state.connected));
+      final revChanged =
+          _state.stateRev > 0 && _state.stateRev != _lastFullStateRev;
+      final periodicFull =
+          !reducedPolling &&
+          now - _lastFullPollMs >= (_state.stateRev > 0 ? 10000 : 3000);
+      final full = revChanged || periodicFull || !_state.connected;
+      unawaited(_pollState(includeSceneDetails: full));
     });
   }
 
@@ -269,6 +277,31 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         !_safeLockActive &&
         !_dockExpanded &&
         !_settingsScreenOpen;
+    final usePush = wantVu && !_state.pcRemoteMode && !_vuPushUnsupported;
+    if (usePush) {
+      _vuTimer?.cancel();
+      _vuTimer = null;
+      _vuSub ??= _bridge.audioLevelsStream.listen(
+        (levels) {
+          if (mounted && _foreground && !_safeLockActive) {
+            _audioLevels.value = levels;
+          }
+        },
+        onError: (_) {
+          // Headless widget tests or legacy hosts fall back seamlessly to MethodChannel polling.
+          _vuPushUnsupported = true;
+          _vuSub?.cancel();
+          _vuSub = null;
+          if (mounted) _syncVuMeterTimer();
+        },
+        cancelOnError: true,
+      );
+      return;
+    }
+    if (_vuSub != null) {
+      unawaited(_vuSub!.cancel());
+      _vuSub = null;
+    }
     if (wantVu && _vuTimer == null) {
       _vuTimer = Timer.periodic(
         const Duration(milliseconds: 90),
@@ -656,6 +689,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     if (!mounted) return;
     if (includeSceneDetails && next.connected) {
       _lastFullPollMs = _pollClock.elapsedMilliseconds;
+      _lastFullStateRev = next.stateRev;
     }
     final selected = _selectedSourceId;
     final keepSelection =
@@ -822,6 +856,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     _pcProgramShot.dispose();
     _pcPreviewShot.dispose();
     _vuTimer?.cancel();
+    unawaited(_vuSub?.cancel());
     _audioLevels.dispose();
     _statusBarState.dispose();
     _cropPreviewTexture.dispose();
@@ -1248,6 +1283,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _performCut() async {
+    if (!_state.pcRemoteMode) {
+      await _bridge.executeAction({'action': 'cut'});
+      await _refreshState();
+      return;
+    }
     final prevId = _state.transitionId;
     final prevDuration = _state.transitionDuration;
     final prevStingerPath = _state.stingerPath;

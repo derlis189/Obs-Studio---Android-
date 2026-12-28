@@ -368,7 +368,7 @@ public final class ObsPcRemoteClient {
                 }
 
                 // Read Op 0 Hello
-                WsFrame helloFrame = readMessage(in);
+                Rfc6455Transport.WsFrame helloFrame = readMessage(in);
                 if (helloFrame == null || helloFrame.opcode != 0x1) {
                     throw new IOException("No se recibió saludo Hello de OBS WebSocket v5");
                 }
@@ -399,7 +399,7 @@ public final class ObsPcRemoteClient {
                 sendClientFrame(out, 0x1, identify.toString().getBytes(StandardCharsets.UTF_8));
 
                 // Wait for Op 2 Identified
-                WsFrame idFrame = readMessage(in);
+                Rfc6455Transport.WsFrame idFrame = readMessage(in);
                 if (idFrame == null) {
                     throw new IOException("OBS cerró la conexión durante la autenticación.");
                 }
@@ -498,7 +498,7 @@ public final class ObsPcRemoteClient {
     private void readerLoop(Socket activeSock, InputStream in) {
         try {
             while (connected.get() && !activeSock.isClosed()) {
-                WsFrame frame;
+                Rfc6455Transport.WsFrame frame;
                 try {
                     frame = readMessage(in);
                 } catch (java.net.SocketTimeoutException timeout) {
@@ -2711,9 +2711,7 @@ public final class ObsPcRemoteClient {
     }
 
     private static String computeWsAccept(String wsKey) throws Exception {
-        MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
-        return Base64.encodeToString(
-            sha1.digest((wsKey + WS_GUID).getBytes(StandardCharsets.US_ASCII)), Base64.NO_WRAP);
+        return Rfc6455Transport.computeAccept(wsKey);
     }
 
     private static String readHttpHeaders(InputStream in) throws IOException {
@@ -2733,110 +2731,14 @@ public final class ObsPcRemoteClient {
     }
 
     private void sendClientFrame(OutputStream out, int opcode, byte[] payload) throws IOException {
-        int len = payload.length;
-        ByteArrayOutputStream hdr = new ByteArrayOutputStream(14);
-        hdr.write(0x80 | (opcode & 0x0F));
-        if (len < 126) {
-            hdr.write(0x80 | len);
-        } else if (len <= 0xFFFF) {
-            hdr.write(0x80 | 126);
-            hdr.write((len >> 8) & 0xFF);
-            hdr.write(len & 0xFF);
-        } else {
-            hdr.write(0x80 | 127);
-            long llen = len;
-            for (int i = 7; i >= 0; --i) hdr.write((int) ((llen >> (i * 8)) & 0xFF));
-        }
-        byte[] mask = new byte[4];
-        rng.nextBytes(mask);
-        hdr.write(mask);
-        out.write(hdr.toByteArray());
-        byte[] masked = new byte[len];
-        for (int i = 0; i < len; ++i) masked[i] = (byte) (payload[i] ^ mask[i & 3]);
-        out.write(masked);
-        out.flush();
+        Rfc6455Transport.sendClientFrame(out, opcode, payload, rng);
     }
 
-    private static final class WsFrame {
-        final int opcode;
-        final byte[] payload;
-        final boolean fin;
-
-        WsFrame(int opcode, byte[] payload, boolean fin) {
-            this.opcode = opcode;
-            this.payload = payload;
-            this.fin = fin;
-        }
-    }
-
-    private static WsFrame readMessage(InputStream in) throws IOException {
-        WsFrame first = readRawFrame(in);
-        if (first == null) return null;
-        if (first.fin || first.opcode >= 0x8) return first;
-        ByteArrayOutputStream assembled = new ByteArrayOutputStream();
-        assembled.write(first.payload);
-        while (true) {
-            WsFrame next = readRawFrame(in);
-            if (next == null) return null;
-            if (next.opcode >= 0x8) continue;
-            if (assembled.size() + next.payload.length > MAX_FRAME_BYTES) {
-                throw new IOException("Mensaje WebSocket excede límite de 16 MB");
-            }
-            assembled.write(next.payload);
-            if (next.fin) {
-                return new WsFrame(first.opcode, assembled.toByteArray(), true);
-            }
-        }
-    }
-
-    private static WsFrame readRawFrame(InputStream in) throws IOException {
-        int b0 = in.read();
-        if (b0 < 0) return null;
-        int b1 = in.read();
-        if (b1 < 0) return null;
-        boolean fin = (b0 & 0x80) != 0;
-        int opcode = b0 & 0x0F;
-        boolean masked = (b1 & 0x80) != 0;
-        long len = b1 & 0x7F;
-        if (len == 126) {
-            byte[] ext = readExact(in, 2);
-            if (ext == null) return null;
-            len = ((ext[0] & 0xFF) << 8) | (ext[1] & 0xFF);
-        } else if (len == 127) {
-            byte[] ext = readExact(in, 8);
-            if (ext == null) return null;
-            len = 0;
-            for (int i = 0; i < 8; ++i) len = (len << 8) | (ext[i] & 0xFFL);
-        }
-        if (len < 0 || len > MAX_FRAME_BYTES) {
-            throw new IOException("Trama WebSocket demasiado grande: " + len);
-        }
-        byte[] mask = null;
-        if (masked) {
-            mask = readExact(in, 4);
-            if (mask == null) return null;
-        }
-        byte[] payload = len == 0 ? new byte[0] : readExact(in, (int) len);
-        if (payload == null) return null;
-        if (mask != null) {
-            for (int i = 0; i < payload.length; ++i) payload[i] ^= mask[i & 3];
-        }
-        return new WsFrame(opcode, payload, fin);
-    }
-
-    private static byte[] readExact(InputStream in, int n) throws IOException {
-        byte[] buf = new byte[n];
-        int off = 0;
-        while (off < n) {
-            int r = in.read(buf, off, n - off);
-            if (r < 0) return null;
-            off += r;
-        }
-        return buf;
+    private static Rfc6455Transport.WsFrame readMessage(InputStream in) throws IOException {
+        return Rfc6455Transport.readMessage(in, MAX_FRAME_BYTES);
     }
 
     private static int parseCloseCode(byte[] payload) {
-        if (payload == null || payload.length < 2) return 0;
-        return ((payload[0] & 0xFF) << 8) | (payload[1] & 0xFF);
+        return Rfc6455Transport.parseCloseCode(payload);
     }
 }

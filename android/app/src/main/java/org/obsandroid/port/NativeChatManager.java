@@ -230,17 +230,22 @@ public final class NativeChatManager {
 
     private static int parseHexColor(String hex, int fallback) {
         if (hex == null || hex.isEmpty()) return fallback;
-        try {
-            return NativeBridge.rustParseHexColor(hex.getBytes(StandardCharsets.UTF_8), fallback);
-        } catch (UnsatisfiedLinkError ignored) {
-            String clean = hex.startsWith("#") ? hex.substring(1) : hex;
-            if (clean.length() != 6) return fallback;
+        String clean = hex.startsWith("#") ? hex.substring(1) : hex;
+        if (clean.length() == 6) {
             try {
                 return 0xFF000000 | Integer.parseInt(clean, 16);
-            } catch (NumberFormatException ignored2) {
+            } catch (NumberFormatException ignored) {
                 return fallback;
             }
         }
+        if (clean.length() == 8) {
+            try {
+                return (int) Long.parseLong(clean, 16);
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
     }
 
     // ==================== Chat Instance ====================

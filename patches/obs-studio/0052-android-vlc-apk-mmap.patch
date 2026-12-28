@@ -1,0 +1,41 @@
+diff --git a/plugins/vlc-video/vlc-video-plugin.c b/plugins/vlc-video/vlc-video-plugin.c
+index cd2251e..d40014b 100644
+--- a/plugins/vlc-video/vlc-video-plugin.c
++++ b/plugins/vlc-video/vlc-video-plugin.c
+@@ -4,6 +4,7 @@
+ 
+ #include <util/platform.h>
+ #ifdef __ANDROID__
++#include <dlfcn.h>
+ #include <util/platform-android.h>
+ #include <util/threading.h>
+ #endif
+@@ -260,10 +261,24 @@ bool load_libvlc(void)
+ bool obs_module_load(void)
+ {
+ #ifdef __ANDROID__
+-	/* Defer dlopen("libvlc.so") (~55 MB VMA + 12.5 MB BSS) until a vlc_source is actually created. */
+-	char *full = obs_android_join_path(obs_android_libraries_path(), LIBVLC_FILE);
+-	bool found = full && os_file_exists(full);
+-	bfree(full);
++	/* Support both extracted nativeLibraryDir (legacy) and uncompressed APK mmap (useLegacyPackaging=false). */
++	bool found = false;
++	void *already_loaded = dlopen(LIBVLC_FILE, RTLD_LAZY | RTLD_NOLOAD);
++	if (already_loaded) {
++		dlclose(already_loaded);
++		found = true;
++	} else {
++		char *full = obs_android_join_path(obs_android_libraries_path(), LIBVLC_FILE);
++		found = full && os_file_exists(full);
++		bfree(full);
++		if (!found) {
++			void *probe = dlopen(LIBVLC_FILE, RTLD_LAZY);
++			if (probe) {
++				dlclose(probe);
++				found = true;
++			}
++		}
++	}
+ 	if (!found) {
+ 		blog(LOG_INFO, "[vlc-video]: Couldn't find libvlc.so, VLC video source disabled");
+ 		return true;

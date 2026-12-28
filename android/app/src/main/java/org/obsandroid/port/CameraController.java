@@ -1084,7 +1084,12 @@ final class CameraController {
             CountDownLatch closed = new CountDownLatch(1);
             handler.post(() -> {
                 try {
+                    if (reader != null) {
+                        try { reader.setOnImageAvailableListener(null, null); } catch (Throwable ignored) {}
+                    }
                     if (session != null) {
+                        try { session.stopRepeating(); } catch (Throwable ignored) {}
+                        try { session.abortCaptures(); } catch (Throwable ignored) {}
                         try { session.close(); } catch (Throwable ignored) {}
                         session = null;
                     }
@@ -1093,6 +1098,14 @@ final class CameraController {
                         camera = null;
                     }
                     if (reader != null) {
+                        // Drain any in-flight GPU-leased frames before closing ImageReader to avoid BufferQueue abandonLocked storms.
+                        long drainDeadline = SystemClock.uptimeMillis() + 120L;
+                        while (inFlightImages.get() > 0 && SystemClock.uptimeMillis() < drainDeadline) {
+                            try { Thread.sleep(10); } catch (InterruptedException ie) {
+                                Thread.currentThread().interrupt();
+                                break;
+                            }
+                        }
                         try { reader.close(); } catch (Throwable ignored) {}
                         reader = null;
                     }

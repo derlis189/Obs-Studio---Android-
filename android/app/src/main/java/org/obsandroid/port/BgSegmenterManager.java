@@ -28,10 +28,11 @@ public final class BgSegmenterManager {
 
     private static final class WorkerInstance {
         final long id;
-        final ImageSegmenter segmenter;
+        volatile ImageSegmenter segmenter;
         final ExecutorService executor;
         final AtomicBoolean busy = new AtomicBoolean(false);
         final AtomicBoolean closed = new AtomicBoolean(false);
+        final AtomicBoolean initFailed = new AtomicBoolean(false);
         Bitmap reusableBitmap;
         byte[] maskBytes;
         byte[] stagingRgba;
@@ -41,48 +42,65 @@ public final class BgSegmenterManager {
 
         WorkerInstance(long id, Context context) {
             this.id = id;
-            ImageSegmenter created = null;
-            try {
-                BaseOptions gpuBase = BaseOptions.builder()
-                    .setModelAssetPath(MODEL)
-                    .setDelegate(Delegate.GPU)
-                    .build();
-                ImageSegmenter.ImageSegmenterOptions gpuOpts = ImageSegmenter.ImageSegmenterOptions.builder()
-                    .setBaseOptions(gpuBase)
-                    .setRunningMode(RunningMode.VIDEO)
-                    .setOutputCategoryMask(false)
-                    .setOutputConfidenceMasks(true)
-                    .build();
-                created = ImageSegmenter.createFromOptions(context, gpuOpts);
-                Log.i(TAG, "MediaPipe ImageSegmenter initialized with GPU delegate (id=" + id + ")");
-            } catch (Throwable gpuErr) {
-                Log.w(TAG, "MediaPipe GPU delegate unavailable, falling back to CPU: " + gpuErr.getMessage());
-                BaseOptions cpuBase = BaseOptions.builder()
-                    .setModelAssetPath(MODEL)
-                    .setDelegate(Delegate.CPU)
-                    .build();
-                ImageSegmenter.ImageSegmenterOptions cpuOpts = ImageSegmenter.ImageSegmenterOptions.builder()
-                    .setBaseOptions(cpuBase)
-                    .setRunningMode(RunningMode.VIDEO)
-                    .setOutputCategoryMask(false)
-                    .setOutputConfidenceMasks(true)
-                    .build();
-                created = ImageSegmenter.createFromOptions(context, cpuOpts);
-            }
-            this.segmenter = created;
+            final Context appCtx = context.getApplicationContext();
             this.executor = Executors.newSingleThreadExecutor(r -> {
                 Thread t = new Thread(r, "OBS-BgSeg-" + id);
                 t.setPriority(Thread.NORM_PRIORITY);
                 return t;
+            });
+            // Initialize MediaPipe/TFLite GPU delegate off the OBS render thread so opening the filter never stalls frames.
+            this.executor.execute(() -> {
+                if (closed.get()) return;
+                ImageSegmenter created = null;
+                try {
+                    BaseOptions gpuBase = BaseOptions.builder()
+                        .setModelAssetPath(MODEL)
+                        .setDelegate(Delegate.GPU)
+                        .build();
+                    ImageSegmenter.ImageSegmenterOptions gpuOpts = ImageSegmenter.ImageSegmenterOptions.builder()
+                        .setBaseOptions(gpuBase)
+                        .setRunningMode(RunningMode.VIDEO)
+                        .setOutputCategoryMask(false)
+                        .setOutputConfidenceMasks(true)
+                        .build();
+                    created = ImageSegmenter.createFromOptions(appCtx, gpuOpts);
+                    Log.i(TAG, "MediaPipe ImageSegmenter initialized async with GPU delegate (id=" + id + ")");
+                } catch (Throwable gpuErr) {
+                    Log.w(TAG, "MediaPipe GPU delegate unavailable, falling back to CPU: " + gpuErr.getMessage());
+                    try {
+                        BaseOptions cpuBase = BaseOptions.builder()
+                            .setModelAssetPath(MODEL)
+                            .setDelegate(Delegate.CPU)
+                            .build();
+                        ImageSegmenter.ImageSegmenterOptions cpuOpts = ImageSegmenter.ImageSegmenterOptions.builder()
+                            .setBaseOptions(cpuBase)
+                            .setRunningMode(RunningMode.VIDEO)
+                            .setOutputCategoryMask(false)
+                            .setOutputConfidenceMasks(true)
+                            .build();
+                        created = ImageSegmenter.createFromOptions(appCtx, cpuOpts);
+                    } catch (Throwable cpuErr) {
+                        Log.e(TAG, "Failed to initialize MediaPipe ImageSegmenter on CPU fallback", cpuErr);
+                        initFailed.set(true);
+                        return;
+                    }
+                }
+                if (closed.get()) {
+                    try { if (created != null) created.close(); } catch (Throwable ignored) {}
+                    return;
+                }
+                this.segmenter = created;
             });
         }
 
         void close() {
             if (!closed.compareAndSet(false, true)) return;
             executor.execute(() -> {
-                try {
-                    segmenter.close();
-                } catch (Throwable ignored) {}
+                ImageSegmenter seg = this.segmenter;
+                this.segmenter = null;
+                if (seg != null) {
+                    try { seg.close(); } catch (Throwable ignored) {}
+                }
                 if (reusableBitmap != null && !reusableBitmap.isRecycled()) {
                     reusableBitmap.recycle();
                     reusableBitmap = null;
@@ -110,11 +128,12 @@ public final class BgSegmenterManager {
                     worker = created;
                 }
             } catch (Throwable t) {
-                Log.e(TAG, "Failed to initialize MediaPipe ImageSegmenter", t);
+                Log.e(TAG, "Failed to allocate MediaPipe ImageSegmenter worker", t);
                 return;
             }
         }
-        if (worker.closed.get() || System.nanoTime() < worker.nextInferenceNs
+        if (worker.closed.get() || worker.initFailed.get() || worker.segmenter == null
+                || System.nanoTime() < worker.nextInferenceNs
                 || !worker.busy.compareAndSet(false, true)) return;
 
         final WorkerInstance current = worker;
@@ -127,7 +146,8 @@ public final class BgSegmenterManager {
         try {
             current.executor.execute(() -> {
                 final long workStartedNs = System.nanoTime();
-                if (current.closed.get()) {
+                final ImageSegmenter seg = current.segmenter;
+                if (current.closed.get() || seg == null) {
                     current.busy.set(false);
                     return;
                 }
@@ -142,7 +162,7 @@ public final class BgSegmenterManager {
                     MPImage input = new BitmapImageBuilder(current.reusableBitmap).build();
                     long timestamp = Math.max(android.os.SystemClock.uptimeMillis(), current.lastTimestampMs + 1);
                     current.lastTimestampMs = timestamp;
-                    ImageSegmenterResult result = current.segmenter.segmentForVideo(input, timestamp);
+                    ImageSegmenterResult result = seg.segmentForVideo(input, timestamp);
                     Optional<List<MPImage>> masks = result.confidenceMasks();
                     if (!current.closed.get() && masks.isPresent() && !masks.get().isEmpty()) {
                         MPImage personMask = masks.get().get(0);

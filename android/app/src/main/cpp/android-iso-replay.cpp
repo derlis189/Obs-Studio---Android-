@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-iso-replay.h"
+#include "android-ffmpeg-output.h"
 #include "android-session-gate.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
@@ -88,44 +89,6 @@ std::string timestamp_str()
     char buf[32] = {};
     std::strftime(buf, sizeof(buf), "%Y-%m-%d_%H-%M-%S", &tm_val);
     return buf;
-}
-
-// Split concatenated Annex-B SPS+PPS so AMediaMuxer receives clean csd-0 / csd-1
-void split_annexb_csd_iso(const std::vector<uint8_t> &csd, std::vector<uint8_t> &sps, std::vector<uint8_t> &pps)
-{
-    sps.clear();
-    pps.clear();
-    if (csd.empty()) return;
-#ifdef OBS_RUST_CORE
-    const ObsRustAnnexBSplit sp = obs_rust_split_annexb_csd(csd.data(), csd.size());
-    if (sp.sps_len > 0 && sp.sps_off + sp.sps_len <= csd.size()) {
-        sps.assign(csd.begin() + sp.sps_off, csd.begin() + sp.sps_off + sp.sps_len);
-    }
-    if (sp.pps_len > 0 && sp.pps_off + sp.pps_len <= csd.size()) {
-        pps.assign(csd.begin() + sp.pps_off, csd.begin() + sp.pps_off + sp.pps_len);
-    }
-    return;
-#else
-    if (csd.size() < 5) {
-        sps = csd;
-        return;
-    }
-    auto find_sc = [&](size_t from) -> size_t {
-        for (size_t i = from; i + 3 < csd.size(); ++i) {
-            if (csd[i] == 0 && csd[i + 1] == 0 &&
-                (csd[i + 2] == 1 || (csd[i + 2] == 0 && csd[i + 3] == 1))) {
-                return i;
-            }
-        }
-        return std::string::npos;
-    };
-    size_t first = find_sc(0);
-    if (first == std::string::npos) { sps = csd; return; }
-    size_t second = find_sc(first + 4);
-    if (second == std::string::npos) { sps.assign(csd.begin() + first, csd.end()); return; }
-    sps.assign(csd.begin() + first, csd.begin() + second);
-    pps.assign(csd.begin() + second, csd.end());
-#endif
 }
 
 // =========================================================================
@@ -448,86 +411,18 @@ bool write_replay_snapshot_mp4(const char *path,
 {
     if (!path || !*path || video_csd.empty() || !snap.packets || !snap.payload || snap.packet_count == 0)
         return false;
-
-    size_t first_kf = snap.packet_count;
+    std::vector<AndroidReplayPacketView> views;
+    views.reserve(snap.packet_count);
     for (size_t i = 0; i < snap.packet_count; ++i) {
-        if ((snap.packets[i].flags & 1u) == 0 && (snap.packets[i].flags & 2u) != 0) {
-            first_kf = i;
-            break;
-        }
-    }
-    if (first_kf >= snap.packet_count) return false;
-    const int64_t base_v_pts_us = snap.packets[first_kf].pts_us;
-
-    int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
-    if (fd < 0) return false;
-
-    AMediaMuxer *muxer = AMediaMuxer_new(fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
-    if (!muxer) { close(fd); return false; }
-
-    AMediaFormat *vfmt = AMediaFormat_new();
-    AMediaFormat_setString(vfmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
-    AMediaFormat_setInt32(vfmt, AMEDIAFORMAT_KEY_WIDTH, width > 0 ? width : 1280);
-    AMediaFormat_setInt32(vfmt, AMEDIAFORMAT_KEY_HEIGHT, height > 0 ? height : 720);
-    std::vector<uint8_t> sps, pps;
-    split_annexb_csd_iso(video_csd, sps, pps);
-    if (!sps.empty()) AMediaFormat_setBuffer(vfmt, "csd-0", sps.data(), sps.size());
-    if (!pps.empty()) AMediaFormat_setBuffer(vfmt, "csd-1", pps.data(), pps.size());
-    ssize_t vtrack = AMediaMuxer_addTrack(muxer, vfmt);
-    AMediaFormat_delete(vfmt);
-
-    ssize_t atrack = -1;
-    if (!audio_csd.empty()) {
-        AMediaFormat *afmt = AMediaFormat_new();
-        AMediaFormat_setString(afmt, AMEDIAFORMAT_KEY_MIME, "audio/mp4a-latm");
-        AMediaFormat_setInt32(afmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, sample_rate > 0 ? sample_rate : 48000);
-        AMediaFormat_setInt32(afmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2);
-        AMediaFormat_setBuffer(afmt, "csd-0", audio_csd.data(), audio_csd.size());
-        atrack = AMediaMuxer_addTrack(muxer, afmt);
-        AMediaFormat_delete(afmt);
-    }
-
-    if (vtrack < 0 || AMediaMuxer_start(muxer) != AMEDIA_OK) {
-        AMediaMuxer_delete(muxer); close(fd); unlink(path); return false;
-    }
-
-    size_t written_v = 0, written_a = 0;
-    int64_t last_v_us = -1, last_a_us = -1;
-    for (size_t i = first_kf; i < snap.packet_count; ++i) {
         const auto &p = snap.packets[i];
         if (!p.size || p.offset + p.size > snap.payload_bytes) continue;
-        AMediaCodecBufferInfo info{};
-        info.offset = 0;
-        info.size = int32_t(p.size);
-        const bool is_audio = (p.flags & 1u) != 0;
-        if (!is_audio) {
-            int64_t pts = p.pts_us - base_v_pts_us;
-            if (pts < 0) continue;
-            if (pts <= last_v_us) pts = last_v_us + 1000;
-            last_v_us = pts;
-            info.presentationTimeUs = pts;
-            info.flags = (p.flags & 2u) ? AMEDIACODEC_BUFFER_FLAG_KEY_FRAME : 0;
-            if (AMediaMuxer_writeSampleData(muxer, vtrack, snap.payload + p.offset, &info) == AMEDIA_OK)
-                ++written_v;
-        } else if (atrack >= 0) {
-            int64_t pts = p.pts_us - base_v_pts_us;
-            if (pts < 0) continue;
-            if (pts <= last_a_us) pts = last_a_us + 1000;
-            last_a_us = pts;
-            info.presentationTimeUs = pts;
-            info.flags = 0;
-            if (AMediaMuxer_writeSampleData(muxer, atrack, snap.payload + p.offset, &info) == AMEDIA_OK)
-                ++written_a;
-        }
+        views.push_back({snap.payload + p.offset, p.size, p.pts_us, (p.flags & 1u) != 0, (p.flags & 2u) != 0});
     }
-
-    const media_status_t stop_st = AMediaMuxer_stop(muxer);
-    AMediaMuxer_delete(muxer);
-    close(fd);
-    const bool ok = (stop_st == AMEDIA_OK && written_v > 0);
-    if (!ok) unlink(path);
-    blog(LOG_INFO, "[android-replay] Saved clip '%s' ok=%d v=%zu a=%zu (rust-ring)", path, ok, written_v, written_a);
-    return ok;
+    return android_ffmpeg_write_replay_mp4(
+        path, "h264", width, height, sample_rate,
+        video_csd.data(), video_csd.size(),
+        audio_csd.empty() ? nullptr : audio_csd.data(), audio_csd.size(),
+        views.data(), views.size());
 }
 #endif
 
@@ -538,98 +433,17 @@ bool write_replay_mp4(const char *path,
                       const std::vector<ReplayPacket> &pkts)
 {
     if (!path || !*path || video_csd.empty() || pkts.empty()) return false;
-
-    size_t first_kf = pkts.size();
-    for (size_t i = 0; i < pkts.size(); ++i) {
-        if (!pkts[i].is_audio && pkts[i].keyframe) {
-            first_kf = i;
-            break;
-        }
-    }
-    if (first_kf >= pkts.size()) return false;
-
-    const int64_t base_v_pts_us = pkts[first_kf].pts_us;
-
-    int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
-    if (fd < 0) return false;
-
-    AMediaMuxer *muxer = AMediaMuxer_new(fd, AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4);
-    if (!muxer) {
-        close(fd);
-        return false;
-    }
-
-    AMediaFormat *vfmt = AMediaFormat_new();
-    AMediaFormat_setString(vfmt, AMEDIAFORMAT_KEY_MIME, "video/avc");
-    AMediaFormat_setInt32(vfmt, AMEDIAFORMAT_KEY_WIDTH, width > 0 ? width : 1280);
-    AMediaFormat_setInt32(vfmt, AMEDIAFORMAT_KEY_HEIGHT, height > 0 ? height : 720);
-    std::vector<uint8_t> sps, pps;
-    split_annexb_csd_iso(video_csd, sps, pps);
-    if (!sps.empty()) AMediaFormat_setBuffer(vfmt, "csd-0", sps.data(), sps.size());
-    if (!pps.empty()) AMediaFormat_setBuffer(vfmt, "csd-1", pps.data(), pps.size());
-    ssize_t vtrack = AMediaMuxer_addTrack(muxer, vfmt);
-    AMediaFormat_delete(vfmt);
-
-    ssize_t atrack = -1;
-    if (!audio_csd.empty()) {
-        AMediaFormat *afmt = AMediaFormat_new();
-        AMediaFormat_setString(afmt, AMEDIAFORMAT_KEY_MIME, "audio/mp4a-latm");
-        AMediaFormat_setInt32(afmt, AMEDIAFORMAT_KEY_SAMPLE_RATE, sample_rate > 0 ? sample_rate : 48000);
-        AMediaFormat_setInt32(afmt, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2);
-        AMediaFormat_setBuffer(afmt, "csd-0", audio_csd.data(), audio_csd.size());
-        atrack = AMediaMuxer_addTrack(muxer, afmt);
-        AMediaFormat_delete(afmt);
-    }
-
-    if (vtrack < 0 || AMediaMuxer_start(muxer) != AMEDIA_OK) {
-        AMediaMuxer_delete(muxer);
-        close(fd);
-        unlink(path);
-        return false;
-    }
-
-    size_t written_v = 0;
-    size_t written_a = 0;
-    int64_t last_v_us = -1;
-    int64_t last_a_us = -1;
-
-    for (size_t i = first_kf; i < pkts.size(); ++i) {
-        const auto &p = pkts[i];
+    std::vector<AndroidReplayPacketView> views;
+    views.reserve(pkts.size());
+    for (const auto &p : pkts) {
         if (!p.data || p.data->empty()) continue;
-        AMediaCodecBufferInfo info{};
-        info.offset = 0;
-        info.size = int32_t(p.data->size());
-        if (!p.is_audio) {
-            int64_t pts = p.pts_us - base_v_pts_us;
-            if (pts < 0) continue;
-            if (pts <= last_v_us) pts = last_v_us + 1000;
-            last_v_us = pts;
-            info.presentationTimeUs = pts;
-            info.flags = p.keyframe ? AMEDIACODEC_BUFFER_FLAG_KEY_FRAME : 0;
-            if (AMediaMuxer_writeSampleData(muxer, vtrack, p.data->data(), &info) == AMEDIA_OK) {
-                ++written_v;
-            }
-        } else if (atrack >= 0) {
-            // Rebase audio against video keyframe timeline for exact A/V sync
-            int64_t pts = p.pts_us - base_v_pts_us;
-            if (pts < 0) continue;
-            if (pts <= last_a_us) pts = last_a_us + 1000;
-            last_a_us = pts;
-            info.presentationTimeUs = pts;
-            info.flags = 0;
-            if (AMediaMuxer_writeSampleData(muxer, atrack, p.data->data(), &info) == AMEDIA_OK) {
-                ++written_a;
-            }
-        }
+        views.push_back({p.data->data(), p.data->size(), p.pts_us, p.is_audio, p.keyframe});
     }
-
-    const media_status_t stop_st = AMediaMuxer_stop(muxer);
-    AMediaMuxer_delete(muxer);
-    close(fd);
-    const bool ok = (stop_st == AMEDIA_OK && written_v > 0);
-    if (!ok) unlink(path);
-    blog(LOG_INFO, "[android-replay] Saved clip '%s' ok=%d v=%zu a=%zu", path, ok, written_v, written_a);
-    return ok;
+    return android_ffmpeg_write_replay_mp4(
+        path, "h264", width, height, sample_rate,
+        video_csd.data(), video_csd.size(),
+        audio_csd.empty() ? nullptr : audio_csd.data(), audio_csd.size(),
+        views.data(), views.size());
 }
 
 struct ReplayEngine {
@@ -861,7 +675,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_iso_start(con
                             if (g_iso_shared_aenc) tr.a_enc = obs_encoder_get_ref(g_iso_shared_aenc);
                             obs_data_t *os = obs_data_create();
                             obs_data_set_string(os, "path", tr.file_path.c_str());
-                            tr.output = obs_output_create("mp4_output", "iso_mosaic_mux", os, nullptr);
+                            tr.output = obs_output_create("ffmpeg_muxer", "iso_mosaic_mux", os, nullptr);
+                            if (!tr.output) tr.output = obs_output_create("mp4_output", "iso_mosaic_mux", os, nullptr);
                             obs_data_release(os);
                             if (tr.output) {
                                 obs_output_set_video_encoder(tr.output, tr.v_enc);
@@ -923,7 +738,8 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_iso_start(con
             obs_data_t *os = obs_data_create();
             obs_data_set_string(os, "path", tr.file_path.c_str());
             std::string oname = "iso_mux_" + std::to_string(idx);
-            tr.output = obs_output_create("mp4_output", oname.c_str(), os, nullptr);
+            tr.output = obs_output_create("ffmpeg_muxer", oname.c_str(), os, nullptr);
+            if (!tr.output) tr.output = obs_output_create("mp4_output", oname.c_str(), os, nullptr);
             obs_data_release(os);
             if (!tr.output) {
                 release_iso_track(tr);

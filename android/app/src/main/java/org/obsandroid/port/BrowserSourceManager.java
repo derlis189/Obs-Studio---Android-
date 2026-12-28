@@ -446,8 +446,13 @@ public final class BrowserSourceManager {
         void ensurePresentation(Activity activity) {
             if (interacting || destroyed) return;
             boolean wantZc = wantsZeroCopy(activity);
-            int surfW = (id < 0 && vtuberAlphaPack && wantZc) ? Math.min(2560, width * 2) : width;
-            int surfH = dualFrame() ? height * 2 : height;
+            float zcScale = (wantZc && id > 0 && adaptiveCapture && !interacting)
+                ? Math.max(0.5f, Math.min(1.0f, captureScale))
+                : 1.0f;
+            int scaledW = (zcScale < 0.99f) ? SourceWorkBudget.captureDimension(width, zcScale) : width;
+            int scaledH = (zcScale < 0.99f) ? SourceWorkBudget.captureDimension(height, zcScale) : height;
+            int surfW = (id < 0 && vtuberAlphaPack && wantZc) ? Math.min(2560, width * 2) : scaledW;
+            int surfH = dualFrame() ? scaledH * 2 : scaledH;
             int displayRequest = wantZc && !useDefaultRefresh && Build.VERSION.SDK_INT >= 34
                     ? SourceWorkBudget.browserDisplayHz(fps, id > 0) : 0;
             if (presentation != null && presentation.isShowing() &&
@@ -505,9 +510,8 @@ public final class BrowserSourceManager {
                     pump.offer(lease, System.nanoTime(), 1_000_000_000L / hardwareFps());
                 }, worker);
                 DisplayManager manager = (DisplayManager) activity.getSystemService(Context.DISPLAY_SERVICE);
-                // Always use 160 dpi (1.0x scale) so source width/height match CSS pixels 1:1 like desktop OBS,
-                // avoiding 3x zoom / clipped text on high-DPI phones (e.g. 460px becoming 153 CSS px).
-                int displayDpi = DisplayMetrics.DENSITY_DEFAULT;
+                // Scale display DPI proportionally with zcScale so CSS pixel layout stays 1:1 while reducing Gralloc VRAM.
+                int displayDpi = Math.max(80, Math.round(DisplayMetrics.DENSITY_DEFAULT * (actualZc ? zcScale : 1.0f)));
                 int flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY |
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION;
                 String name = "OBS Browser " + id;
@@ -908,7 +912,7 @@ public final class BrowserSourceManager {
                 item.put("id", inst.id);
                 item.put("path", gpu ? "hardware_buffer" : "pixel_copy");
                 item.put("display_hz", inst.displayHz);
-                item.put("scale", gpu ? 1f : inst.captureScale);
+                item.put("scale", inst.captureScale);
                 item.put("interval_ms", gpu ? 1000.0 / inst.hardwareFps() : inst.captureIntervalMs);
                 item.put("service_ms", budget.serviceMs());
                 item.put("copy_ms", budget.workMs());

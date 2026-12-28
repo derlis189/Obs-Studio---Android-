@@ -392,6 +392,7 @@ class ObsVideoSourceRef {
 class ObsStudioState {
   final bool connected;
   final String engineMode;
+  final int stateRev;
   final bool streaming;
   final bool recording;
   final bool replayActive;
@@ -458,6 +459,7 @@ class ObsStudioState {
   const ObsStudioState({
     this.connected = false,
     this.engineMode = 'direct',
+    this.stateRev = 0,
     this.streaming = false,
     this.recording = false,
     this.replayActive = false,
@@ -616,6 +618,7 @@ class ObsStudioState {
     return ObsStudioState(
       connected: true,
       engineMode: (j['engineMode'] as String?) ?? 'direct',
+      stateRev: (j['stateRev'] as num?)?.toInt() ?? 0,
       streaming: (j['streaming'] as bool?) ?? false,
       recording: (j['recording'] as bool?) ?? false,
       replayActive: (j['replayActive'] as bool?) ?? false,
@@ -952,6 +955,36 @@ class ObsBridge {
   static const MethodChannel _channel = MethodChannel(
     'org.obsandroid.port/studio',
   );
+  static const EventChannel _vuEvents = EventChannel(
+    'org.obsandroid.port/studio_vu',
+  );
+
+  static Map<String, ObsAudioLevel> parseAudioLevels(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        final out = <String, ObsAudioLevel>{};
+        decoded.forEach((k, v) {
+          if (v is List && v.length >= 4) {
+            out[k] = ObsAudioLevel(
+              magL: (v[0] as num?)?.toDouble() ?? -60.0,
+              magR: (v[1] as num?)?.toDouble() ?? -60.0,
+              peakL: (v[2] as num?)?.toDouble() ?? -60.0,
+              peakR: (v[3] as num?)?.toDouble() ?? -60.0,
+            );
+          }
+        });
+        return out;
+      }
+    } catch (_) {}
+    return const {};
+  }
+
+  /// Push stream of audio VU levels from native Android (zero 90 ms polling overhead).
+  Stream<Map<String, ObsAudioLevel>> get audioLevelsStream => _vuEvents
+      .receiveBroadcastStream()
+      .map((event) => parseAudioLevels(event is String ? event : null));
 
   Future<ObsStudioState> getState({
     bool includeSceneDetails = true,
@@ -1619,23 +1652,7 @@ class ObsBridge {
   Future<Map<String, ObsAudioLevel>> getAudioLevels() async {
     try {
       final raw = await _channel.invokeMethod<String>('getAudioLevels');
-      if (raw != null && raw.isNotEmpty) {
-        final decoded = jsonDecode(raw);
-        if (decoded is Map<String, dynamic>) {
-          final out = <String, ObsAudioLevel>{};
-          decoded.forEach((k, v) {
-            if (v is List && v.length >= 4) {
-              out[k] = ObsAudioLevel(
-                magL: (v[0] as num?)?.toDouble() ?? -60.0,
-                magR: (v[1] as num?)?.toDouble() ?? -60.0,
-                peakL: (v[2] as num?)?.toDouble() ?? -60.0,
-                peakR: (v[3] as num?)?.toDouble() ?? -60.0,
-              );
-            }
-          });
-          return out;
-        }
-      }
+      return parseAudioLevels(raw);
     } catch (_) {}
     return const {};
   }

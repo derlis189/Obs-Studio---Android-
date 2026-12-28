@@ -706,3 +706,142 @@ bool android_ffmpeg_remux_to_file(int in_fd, const char *out_path, const char *i
                                   int64_t *out_duration_ms) {
     return android_ffmpeg_remux_impl(in_fd, -1, out_path, in_ext_hint, error_out, out_packets, out_duration_ms);
 }
+
+bool android_ffmpeg_write_replay_mp4(const char *path,
+                                     const char *video_codec,
+                                     int width, int height, int sample_rate,
+                                     const uint8_t *video_csd, size_t video_csd_size,
+                                     const uint8_t *audio_csd, size_t audio_csd_size,
+                                     const AndroidReplayPacketView *packets, size_t packet_count) {
+    if (!path || !*path || !video_csd || video_csd_size == 0 || !packets || packet_count == 0) {
+        return false;
+    }
+    size_t first_kf = packet_count;
+    for (size_t i = 0; i < packet_count; ++i) {
+        if (!packets[i].is_audio && packets[i].keyframe && packets[i].data && packets[i].size > 0) {
+            first_kf = i;
+            break;
+        }
+    }
+    if (first_kf >= packet_count) return false;
+    const int64_t base_pts_us = packets[first_kf].pts_us;
+
+    AVFormatContext *outCtx = nullptr;
+    AVPacket *avpkt = nullptr;
+    bool ok = false;
+    auto cleanup = [&]() {
+        if (avpkt) av_packet_free(&avpkt);
+        if (outCtx) {
+            if (outCtx->pb) avio_closep(&outCtx->pb);
+            avformat_free_context(outCtx);
+        }
+        if (!ok) unlink(path);
+    };
+
+    if (avformat_alloc_output_context2(&outCtx, nullptr, "mp4", path) < 0 || !outCtx) {
+        cleanup();
+        return false;
+    }
+
+    const AVCodecDescriptor *vdesc = avcodec_descriptor_get_by_name(
+        (video_codec && *video_codec) ? video_codec : "h264");
+    const AVCodecID vcodecId = vdesc ? vdesc->id : AV_CODEC_ID_H264;
+
+    AVStream *vst = avformat_new_stream(outCtx, nullptr);
+    if (!vst) { cleanup(); return false; }
+    vst->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
+    vst->codecpar->codec_id = vcodecId;
+    vst->codecpar->width = width > 0 ? width : 1280;
+    vst->codecpar->height = height > 0 ? height : 720;
+    vst->codecpar->color_primaries = AVCOL_PRI_BT709;
+    vst->codecpar->color_trc = AVCOL_TRC_BT709;
+    vst->codecpar->color_space = AVCOL_SPC_BT709;
+    vst->codecpar->color_range = AVCOL_RANGE_MPEG;
+    vst->time_base = {1, 1000000};
+    vst->codecpar->extradata = static_cast<uint8_t *>(av_mallocz(video_csd_size + AV_INPUT_BUFFER_PADDING_SIZE));
+    if (!vst->codecpar->extradata) { cleanup(); return false; }
+    std::memcpy(vst->codecpar->extradata, video_csd, video_csd_size);
+    vst->codecpar->extradata_size = int(video_csd_size);
+
+    AVStream *ast = nullptr;
+    if (audio_csd && audio_csd_size > 0) {
+        ast = avformat_new_stream(outCtx, nullptr);
+        if (ast) {
+            ast->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+            ast->codecpar->codec_id = AV_CODEC_ID_AAC;
+            ast->codecpar->sample_rate = sample_rate > 0 ? sample_rate : 48000;
+            av_channel_layout_default(&ast->codecpar->ch_layout, 2);
+            ast->time_base = {1, 1000000};
+            ast->codecpar->extradata = static_cast<uint8_t *>(av_mallocz(audio_csd_size + AV_INPUT_BUFFER_PADDING_SIZE));
+            if (ast->codecpar->extradata) {
+                std::memcpy(ast->codecpar->extradata, audio_csd, audio_csd_size);
+                ast->codecpar->extradata_size = int(audio_csd_size);
+            } else {
+                ast = nullptr;
+            }
+        }
+    }
+
+    if (avio_open(&outCtx->pb, path, AVIO_FLAG_WRITE) < 0) {
+        cleanup();
+        return false;
+    }
+
+    AVDictionary *opts = nullptr;
+    av_dict_set(&opts, "movflags", "+faststart+write_colr", 0);
+    const int hdrRc = avformat_write_header(outCtx, &opts);
+    av_dict_free(&opts);
+    if (hdrRc < 0) {
+        cleanup();
+        return false;
+    }
+
+    avpkt = av_packet_alloc();
+    if (!avpkt) { cleanup(); return false; }
+
+    size_t written_v = 0;
+    size_t written_a = 0;
+    int64_t last_v_us = -1;
+    int64_t last_a_us = -1;
+    constexpr AVRational kUsecTb{1, 1000000};
+
+    for (size_t i = first_kf; i < packet_count; ++i) {
+        const auto &p = packets[i];
+        if (!p.data || p.size == 0) continue;
+        if (p.is_audio && !ast) continue;
+        int64_t rel_us = p.pts_us - base_pts_us;
+        if (rel_us < 0) continue;
+        if (!p.is_audio) {
+            if (rel_us <= last_v_us) rel_us = last_v_us + 1000;
+            last_v_us = rel_us;
+        } else {
+            if (rel_us <= last_a_us) rel_us = last_a_us + 1000;
+            last_a_us = rel_us;
+        }
+        av_packet_unref(avpkt);
+        avpkt->data = const_cast<uint8_t *>(p.data);
+        avpkt->size = int(p.size);
+        AVStream *st = p.is_audio ? ast : vst;
+        avpkt->stream_index = st->index;
+        avpkt->pts = av_rescale_q(rel_us, kUsecTb, st->time_base);
+        avpkt->dts = avpkt->pts;
+        avpkt->flags = (!p.is_audio && p.keyframe) ? AV_PKT_FLAG_KEY : 0;
+        if (av_interleaved_write_frame(outCtx, avpkt) >= 0) {
+            if (p.is_audio) ++written_a;
+            else ++written_v;
+        }
+        // Clear borrowed pointer before unref/next iteration
+        avpkt->data = nullptr;
+        avpkt->size = 0;
+    }
+
+    if (written_v > 0 && av_write_trailer(outCtx) >= 0) {
+        if (avio_closep(&outCtx->pb) >= 0) {
+            ok = true;
+        }
+    }
+    blog(LOG_INFO, "[android-ffmpeg-replay] Saved clip '%s' codec=%s ok=%d v=%zu a=%zu",
+         path, (video_codec && *video_codec) ? video_codec : "h264", ok, written_v, written_a);
+    cleanup();
+    return ok;
+}

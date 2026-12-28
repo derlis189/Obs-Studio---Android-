@@ -128,8 +128,7 @@ final class ScreenController {
                 pump = null;
             }
             if (reader != null) {
-                reader.close();
-                reader = null;
+                closeReaderSafely();
             }
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 try {
@@ -178,13 +177,27 @@ final class ScreenController {
             display.setSurface(null);
             if (pump != null) pump.close();
             pump = null;
-            if (reader != null) reader.close();
-            reader = null;
+            closeReaderSafely();
             Log.i("ObsScreen", "Video paused, projection retained");
         } catch (RuntimeException error) {
             Log.w("ObsScreen", "Could not detach projection surface", error);
             stoppedCallback.run();
         }
+    }
+
+    private void closeReaderSafely() {
+        ImageReader old = reader;
+        reader = null;
+        if (old == null) return;
+        try { old.setOnImageAvailableListener(null, null); } catch (Throwable ignored) {}
+        long drainDeadline = android.os.SystemClock.uptimeMillis() + 80L;
+        while (inFlightImages.get() > 0 && android.os.SystemClock.uptimeMillis() < drainDeadline) {
+            try { Thread.sleep(10); } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        try { old.close(); } catch (Throwable ignored) {}
     }
 
     private void frame(ImageReader source) {
@@ -319,8 +332,7 @@ final class ScreenController {
                     display = null;
                     if (pump != null) pump.close();
                     pump = null;
-                    if (reader != null) reader.close();
-                    reader = null;
+                    closeReaderSafely();
                     if (projection != null) projection.stop();
                     projection = null;
                 } finally {

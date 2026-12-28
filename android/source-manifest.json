@@ -646,7 +646,7 @@
     },
     {
       "path": "plugins/vlc-video/vlc-video-plugin.c",
-      "sha256Lf": "53b7237c1ec5190cbb8da56623bc025065b8ae206f81ad6f48e6694493adab1c"
+      "sha256Lf": "7942f0fe8e4543d3e9f91cb5c380e67fe775838499580875b704859b07ac13aa"
     },
     {
       "path": "plugins/vlc-video/vlc-video-source.c",

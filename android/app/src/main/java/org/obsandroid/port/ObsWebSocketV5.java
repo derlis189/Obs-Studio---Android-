@@ -23,7 +23,6 @@ import org.json.JSONObject;
  */
 final class ObsWebSocketV5 {
     private static final String TAG = "ObsWebSocketV5";
-    private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final int MAX_FRAME_BYTES = 131072;
 
     private static final AtomicInteger sessions = new AtomicInteger();
@@ -34,9 +33,7 @@ final class ObsWebSocketV5 {
         if (sessions.incrementAndGet() > 8) { sessions.decrementAndGet(); return; }
         try {
             if (wsKey == null || wsKey.trim().isEmpty()) return;
-            MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
-            byte[] acceptBytes = sha1.digest((wsKey.trim() + WS_GUID).getBytes(StandardCharsets.US_ASCII));
-            String accept = Base64.encodeToString(acceptBytes, Base64.NO_WRAP);
+            String accept = Rfc6455Transport.computeAccept(wsKey);
 
             StringBuilder resp = new StringBuilder();
             resp.append("HTTP/1.1 101 Switching Protocols\r\n");
@@ -82,7 +79,7 @@ final class ObsWebSocketV5 {
                     if (previousState != null) sendChanges(out, previousState, current, subscriptions);
                     previousState = current; nextState = now + 500_000_000L;
                 }
-                WsFrame frame = readFrame(sock, in);
+                Rfc6455Transport.WsFrame frame = Rfc6455Transport.readFrame(sock, in, MAX_FRAME_BYTES, true, 500);
                 if (frame == null) break;
                 if (frame.opcode == -1) continue;
                 if (frame.opcode == 0xA) {
@@ -101,7 +98,7 @@ final class ObsWebSocketV5 {
                     if (fragments == null || fragments.size() + frame.payload.length > MAX_FRAME_BYTES) { sendClose(out, 1002, "Invalid continuation"); break; }
                     fragments.write(frame.payload);
                     if (!frame.fin) continue;
-                    frame = new WsFrame(0x1, fragments.toByteArray(), true); fragments = null;
+                    frame = new Rfc6455Transport.WsFrame(0x1, fragments.toByteArray(), true); fragments = null;
                 } else if (frame.opcode == 0x1 && !frame.fin) {
                     if (fragments != null) { sendClose(out, 1002, "Interleaved messages"); break; }
                     fragments = new java.io.ByteArrayOutputStream(); fragments.write(frame.payload); continue;
@@ -451,140 +448,16 @@ final class ObsWebSocketV5 {
         return Base64.encodeToString(raw, Base64.NO_WRAP);
     }
 
-    private static final class WsFrame {
-        final int opcode;
-        final byte[] payload;
-        final boolean fin;
-        WsFrame(int opcode, byte[] payload) { this(opcode, payload, true); }
-        WsFrame(int opcode, byte[] payload, boolean fin) {
-            this.opcode = opcode; this.payload = payload; this.fin = fin;
-        }
-    }
-
-    private static WsFrame readFrame(Socket socket, InputStream in) throws IOException {
-        int b0;
-        try { b0 = in.read(); } catch (SocketTimeoutException idle) { return new WsFrame(-1, new byte[0]); }
-        socket.setSoTimeout(5000); // A partial frame must finish; only idle boundaries are resumable.
-        if (b0 < 0) return null;
-        int b1 = in.read();
-        if (b1 < 0) return null;
-        int shortLen = b1 & 0x7F;
-        boolean masked = (b1 & 0x80) != 0;
-        int extBytes = (shortLen == 126) ? 2 : (shortLen == 127 ? 8 : 0);
-        int hdrTotal = 2 + extBytes + (masked ? 4 : 0);
-        byte[] hdr = new byte[hdrTotal];
-        hdr[0] = (byte) b0;
-        hdr[1] = (byte) b1;
-        if (hdrTotal > 2 && !readFully(in, hdr, 2, hdrTotal - 2)) return null;
-
-        int opcode;
-        boolean fin;
-        long len;
-        int maskLe = 0;
-        long[] info = new long[5];
-        int st = -2;
-        try {
-            st = NativeBridge.rustWsParseHeader(hdr, hdrTotal, MAX_FRAME_BYTES, true, info);
-        } catch (LinkageError ignored) {}
-        if (st == -1) {
-            throw new IOException("Invalid or unsupported WebSocket frame");
-        } else if (st == 1) {
-            opcode = (int) info[0];
-            fin = info[1] != 0;
-            len = info[3];
-            maskLe = (int) info[4];
-        } else {
-            opcode = b0 & 0x0F;
-            fin = (b0 & 0x80) != 0;
-            int pos = 2;
-            if (shortLen == 126) {
-                len = ((hdr[2] & 0xFF) << 8) | (hdr[3] & 0xFF);
-                pos = 4;
-            } else if (shortLen == 127) {
-                len = 0;
-                for (int i = 0; i < 8; ++i) len = (len << 8) | (hdr[2 + i] & 0xFF);
-                pos = 10;
-            } else {
-                len = shortLen;
-            }
-            if ((b0 & 0x70) != 0 || !masked || len < 0 || len > MAX_FRAME_BYTES
-                    || (opcode >= 8 && (len > 125 || !fin))) {
-                throw new IOException("Invalid or unsupported WebSocket frame");
-            }
-            maskLe = (hdr[pos] & 0xFF) | ((hdr[pos + 1] & 0xFF) << 8)
-                    | ((hdr[pos + 2] & 0xFF) << 16) | ((hdr[pos + 3] & 0xFF) << 24);
-        }
-        byte[] payload = new byte[(int) len];
-        if (len > 0 && !readFully(in, payload, 0, (int) len)) return null;
-        if (masked && payload.length > 0) {
-            boolean unmasked = false;
-            if (payload.length >= 64) {
-                try {
-                    unmasked = NativeBridge.rustWsMaskInplace(payload, payload.length, maskLe);
-                } catch (LinkageError fallback) {
-                    unmasked = false;
-                }
-            }
-            if (!unmasked) {
-                byte m0 = (byte) (maskLe & 0xFF), m1 = (byte) ((maskLe >>> 8) & 0xFF),
-                     m2 = (byte) ((maskLe >>> 16) & 0xFF), m3 = (byte) ((maskLe >>> 24) & 0xFF);
-                for (int i = 0; i < payload.length; ++i) {
-                    switch (i & 3) {
-                        case 0: payload[i] ^= m0; break;
-                        case 1: payload[i] ^= m1; break;
-                        case 2: payload[i] ^= m2; break;
-                        default: payload[i] ^= m3; break;
-                    }
-                }
-            }
-        }
-        socket.setSoTimeout(500);
-        return new WsFrame(opcode, payload, fin);
-    }
-
-    private static boolean readFully(InputStream in, byte[] buf, int off, int count) throws IOException {
-        int end = off + count;
-        while (off < end) {
-            int r = in.read(buf, off, end - off);
-            if (r < 0) return false;
-            off += r;
-        }
-        return true;
-    }
-
     private static void sendText(OutputStream out, String text) throws IOException {
-        sendFrame(out, 0x1, text.getBytes(StandardCharsets.UTF_8));
+        Rfc6455Transport.sendServerFrame(out, 0x1, text.getBytes(StandardCharsets.UTF_8));
     }
 
     private static void sendClose(OutputStream out, int code, String reason) throws IOException {
-        byte[] msg = reason != null ? reason.getBytes(StandardCharsets.UTF_8) : new byte[0];
-        byte[] payload = new byte[2 + msg.length];
-        payload[0] = (byte) ((code >> 8) & 0xFF);
-        payload[1] = (byte) (code & 0xFF);
-        System.arraycopy(msg, 0, payload, 2, msg.length);
-        sendFrame(out, 0x8, payload);
+        Rfc6455Transport.sendServerClose(out, code, reason);
     }
 
     private static void sendFrame(OutputStream out, int opcode, byte[] payload) throws IOException {
-        int len = payload.length;
-        int hdrLen = (len < 126) ? 2 : (len <= 65535 ? 4 : 10);
-        byte[] packet = new byte[hdrLen + len];
-        packet[0] = (byte) (0x80 | (opcode & 0x0F));
-        if (len < 126) {
-            packet[1] = (byte) len;
-        } else if (len <= 65535) {
-            packet[1] = 126;
-            packet[2] = (byte) ((len >> 8) & 0xFF);
-            packet[3] = (byte) (len & 0xFF);
-        } else {
-            packet[1] = 127;
-            for (int i = 0; i < 8; ++i) {
-                packet[2 + i] = (byte) (((long) len >>> ((7 - i) * 8)) & 0xFF);
-            }
-        }
-        if (len > 0) System.arraycopy(payload, 0, packet, hdrLen, len);
-        out.write(packet);
-        out.flush();
+        Rfc6455Transport.sendServerFrame(out, opcode, payload);
     }
 
     private ObsWebSocketV5() {}

@@ -1,11 +1,67 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
-param([Parameter(Mandatory=$true)][string]$Serial, [string]$SdkRoot, [string]$FlutterPath, [switch]$SkipBuild, [string]$ResultsDirectory)
+param(
+    [Parameter(Mandatory=$true)][string]$Serial,
+    [ValidateSet('Debug','Release')][string]$BuildType = 'Debug',
+    [switch]$AllowProprietaryRelease,
+    [string]$SdkRoot,
+    [string]$FlutterPath,
+    [switch]$SkipBuild,
+    [string]$ResultsDirectory
+)
 . (Join-Path $PSScriptRoot 'common.ps1')
 $SdkRoot = Resolve-AndroidSdk $SdkRoot
 $taskAdb = Join-Path $SdkRoot 'platform-tools/adb.exe'
 $taskResults = if ($ResultsDirectory) { $ResultsDirectory } else { Join-Path $ProjectRoot 'out/egm-remediation-2026-11-30' }
 New-Item -ItemType Directory -Force -Path $taskResults | Out-Null
+
+if ($BuildType -eq 'Release') {
+    $releaseApk = Join-Path $ProjectRoot 'android/app/build/outputs/apk/release/app-release.apk'
+    if (-not $SkipBuild) {
+        $buildArgs = @{ BuildType = 'Release'; SdkRoot = $SdkRoot }
+        if ($FlutterPath) { $buildArgs['FlutterPath'] = $FlutterPath }
+        if ($AllowProprietaryRelease) { $buildArgs['AllowProprietaryRelease'] = $true }
+        & (Join-Path $PSScriptRoot 'build-apk.ps1') @buildArgs
+        if ($LASTEXITCODE) { throw 'Release APK build failed.' }
+    }
+    if (-not (Test-Path -LiteralPath $releaseApk)) { throw "Release APK not found: $releaseApk" }
+    # In-place install (-r) preserves user scenes, profiles, and stream keys on the test device.
+    & $taskAdb -s $Serial install -r $releaseApk
+    if ($LASTEXITCODE) { throw 'Could not install Release R8 APK.' }
+    & $taskAdb -s $Serial shell am force-stop org.obsandroid.port
+    & $taskAdb -s $Serial logcat -c
+    & $taskAdb -s $Serial shell input keyevent KEYCODE_WAKEUP
+    & $taskAdb -s $Serial shell am start -W -n org.obsandroid.port/.LauncherActivity | Out-Null
+    Start-Sleep -Seconds 9
+    $livePid = (& $taskAdb -s $Serial shell pidof org.obsandroid.port).Trim()
+    if (-not $livePid) { throw 'Release R8 app failed to stay running after boot.' }
+    $log = & $taskAdb -s $Serial logcat -d -v time
+    $bootOk = [bool]($log | Select-String -Pattern 'Direct libobs boot \(zero Qt6\) ok=true')
+    $vlcLoaded = [bool]($log | Select-String -Pattern 'Loaded plugin: libvlc-video\.so')
+    $vlcDisabled = [bool]($log | Select-String -Pattern 'VLC video source disabled')
+    $vlcOk = $vlcLoaded -and (-not $vlcDisabled)
+    $ffOk = [bool]($log | Select-String -Pattern 'Load .*/libavcodec\.so.*: ok')
+    $crashes = @($log | Select-String -Pattern 'FATAL EXCEPTION|SIGSEGV|SIGABRT|UnsatisfiedLinkError|NoSuchMethodError|ForegroundServiceStartNotAllowedException' | Where-Object { $_ -match "obsandroid|\(\s*$livePid\)" })
+    $memLines = & $taskAdb -s $Serial shell dumpsys meminfo $livePid | Select-String -Pattern 'TOTAL PSS|Graphics|Native Heap'
+    $report = [ordered]@{
+        build_type = 'Release'
+        package = 'org.obsandroid.port'
+        pid = $livePid
+        apk_bytes = (Get-Item -LiteralPath $releaseApk).Length
+        boot_ok = $bootOk
+        vlc_loaded = $vlcOk
+        ffmpeg_loaded = $ffOk
+        crash_count = $crashes.Count
+        meminfo = @($memLines | ForEach-Object { $_.Line.Trim() })
+        pass = ($bootOk -and $vlcOk -and $ffOk -and $crashes.Count -eq 0)
+    }
+    $reportJson = $report | ConvertTo-Json -Depth 4
+    $reportJson | Set-Content -LiteralPath (Join-Path $taskResults 'device-release-smoke.json') -Encoding utf8
+    if (-not $report.pass) { throw "Release R8 EGM smoke failed: $reportJson" }
+    Write-Host "EGM_RELEASE_R8_PASS: $reportJson"
+    return
+}
+
 $taskApk = Join-Path $taskResults 'egm-regression.apk'
 if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build-apk.ps1') -SdkRoot $SdkRoot -FlutterPath $FlutterPath -RegressionApp

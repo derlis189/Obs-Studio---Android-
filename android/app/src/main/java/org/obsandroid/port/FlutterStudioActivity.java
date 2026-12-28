@@ -22,6 +22,7 @@ import android.window.OnBackInvokedDispatcher;
 import androidx.annotation.NonNull;
 import io.flutter.embedding.android.FlutterActivity;
 import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.plugin.common.EventChannel;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
 import io.flutter.view.TextureRegistry;
@@ -51,6 +52,7 @@ import java.util.zip.ZipOutputStream;
 public final class FlutterStudioActivity extends FlutterActivity {
     private static final String TAG = "FlutterStudioActivity";
     private static final String CHANNEL = "org.obsandroid.port/studio";
+    private static final String VU_EVENTS_CHANNEL = "org.obsandroid.port/studio_vu";
     private static final String PREFS_NAME = "obs_android_prefs";
     private static final String KEY_UI_MODE = "ui_mode";
     private static final int REQ_PICK_BUG_MEDIA = 410;
@@ -102,6 +104,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
     }
     private volatile boolean mSafeLockActive = false;
     private volatile boolean mLastHlsLanActive = false;
+    private volatile EventChannel.EventSink mVuEventSink = null;
+    private volatile boolean mVuPushRunning = false;
     private boolean mSwitchingMode = false;
     private MethodChannel.Result mPendingBugMediaResult;
     private MethodChannel.Result mPendingGraphicsLogoResult;
@@ -211,6 +215,54 @@ public final class FlutterStudioActivity extends FlutterActivity {
         super.configureFlutterEngine(flutterEngine);
         new MethodChannel(flutterEngine.getDartExecutor().getBinaryMessenger(), CHANNEL)
             .setMethodCallHandler((call, result) -> handleMethodCall(flutterEngine, call, result));
+        new EventChannel(flutterEngine.getDartExecutor().getBinaryMessenger(), VU_EVENTS_CHANNEL)
+            .setStreamHandler(new EventChannel.StreamHandler() {
+                @Override
+                public void onListen(Object arguments, EventChannel.EventSink events) {
+                    mVuEventSink = events;
+                    startVuPushLoop();
+                }
+
+                @Override
+                public void onCancel(Object arguments) {
+                    mVuEventSink = null;
+                    mVuPushRunning = false;
+                }
+            });
+    }
+
+    private void startVuPushLoop() {
+        if (mVuPushRunning || mMeterExec.isShutdown()) return;
+        mVuPushRunning = true;
+        mMeterExec.execute(() -> {
+            String lastPayload = "";
+            while (mVuPushRunning && !isFinishing() && !isDestroyed()) {
+                EventChannel.EventSink sink = mVuEventSink;
+                if (sink == null) break;
+                if (sForeground && mEngineReady && !mSafeLockActive && !ObsPcRemoteClient.get().isConnected()) {
+                    try {
+                        String raw = NativeBridge.flutterGetAudioLevels();
+                        if (raw != null && !raw.isEmpty() && !raw.equals(lastPayload)) {
+                            lastPayload = raw;
+                            final String out = raw;
+                            mMainHandler.post(() -> {
+                                EventChannel.EventSink cur = mVuEventSink;
+                                if (cur != null) {
+                                    try { cur.success(out); } catch (Throwable ignored) {}
+                                }
+                            });
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                try {
+                    Thread.sleep(100L);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            mVuPushRunning = false;
+        });
     }
 
     private void handleMethodCall(FlutterEngine engine, MethodCall call, MethodChannel.Result result) {
@@ -2104,20 +2156,37 @@ public final class FlutterStudioActivity extends FlutterActivity {
         }
     }
 
-    private Map<String, Object> importStudioBackupFromUri(Uri srcUri) {
-        File studioRoot = new File(getFilesDir(), "obs-studio");
-        if (!studioRoot.isDirectory() && !studioRoot.mkdirs()) {
-            return backupResult(false, "No se pudo preparar la carpeta del estudio.");
+    private static void deleteRecursive(File target) {
+        if (target == null || !target.exists()) return;
+        if (target.isDirectory()) {
+            File[] kids = target.listFiles();
+            if (kids != null) {
+                for (File k : kids) deleteRecursive(k);
+            }
         }
+        //noinspection ResultOfMethodCallIgnored
+        target.delete();
+    }
+
+    private Map<String, Object> importStudioBackupFromUri(Uri srcUri) {
+        File filesDir = getFilesDir();
+        File studioRoot = new File(filesDir, "obs-studio");
+        File stageDir = new File(filesDir, "obs-studio.import_tmp_" + System.nanoTime());
+        File backupDir = new File(filesDir, "obs-studio.import_bak_" + System.nanoTime());
         final int MAX_ENTRIES = 2000;
         final long MAX_BYTES = 512L * 1024L * 1024L;
-        // Pass 1: validate zip structure & guard against zip-slip / zip-bomb
+        if (!stageDir.mkdirs()) {
+            return backupResult(false, "No se pudo preparar la carpeta temporal de importación.");
+        }
         boolean looksLikeObs = false;
         int entryCount = 0;
+        int extracted = 0;
         long totalRead = 0;
         byte[] buf = new byte[32768];
+        boolean swapped = false;
         try {
-            String rootCanon = studioRoot.getCanonicalPath() + File.separator;
+            // Single-pass validated extraction into isolated staging directory (atomic swap on success)
+            String stageCanon = stageDir.getCanonicalPath() + File.separator;
             try (InputStream rawIn = getContentResolver().openInputStream(srcUri)) {
                 if (rawIn == null) return backupResult(false, "No se pudo leer el archivo seleccionado.");
                 try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(rawIn))) {
@@ -2131,8 +2200,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
                         if (name == null || name.isEmpty() || name.startsWith("/") || name.contains("..")) {
                             return backupResult(false, "Archivo ZIP inválido (ruta no segura detectada).");
                         }
-                        File target = new File(studioRoot, name);
-                        if (!target.getCanonicalPath().startsWith(rootCanon)) {
+                        File target = new File(stageDir, name);
+                        if (!target.getCanonicalPath().startsWith(stageCanon)) {
                             return backupResult(false, "Archivo ZIP rechazado por seguridad de rutas.");
                         }
                         String norm = name.replace('\\', '/');
@@ -2140,32 +2209,6 @@ public final class FlutterStudioActivity extends FlutterActivity {
                                 || norm.equals("user.ini") || norm.equals("android-bugs.json")) {
                             looksLikeObs = true;
                         }
-                        if (!e.isDirectory()) {
-                            int n;
-                            while ((n = zis.read(buf)) > 0) {
-                                totalRead += n;
-                                if (totalRead > MAX_BYTES) {
-                                    return backupResult(false, "El archivo ZIP supera el tamaño máximo seguro (512 MB).");
-                                }
-                            }
-                        }
-                        zis.closeEntry();
-                    }
-                }
-            }
-            if (!looksLikeObs || entryCount == 0) {
-                return backupResult(false, "El ZIP seleccionado no es un backup válido de OBS Studio.");
-            }
-            // Pass 2: extract cleanly into obs-studio/
-            int extracted = 0;
-            try (InputStream rawIn = getContentResolver().openInputStream(srcUri)) {
-                if (rawIn == null) return backupResult(false, "No se pudo reabrir el archivo ZIP.");
-                try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(rawIn))) {
-                    ZipEntry e;
-                    while ((e = zis.getNextEntry()) != null) {
-                        String name = e.getName();
-                        File target = new File(studioRoot, name);
-                        if (!target.getCanonicalPath().startsWith(rootCanon)) continue;
                         if (e.isDirectory()) {
                             target.mkdirs();
                         } else {
@@ -2173,7 +2216,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
                             if (parent != null && !parent.isDirectory()) parent.mkdirs();
                             try (OutputStream out = new BufferedOutputStream(new FileOutputStream(target))) {
                                 int n;
-                                while ((n = zis.read(buf)) > 0) out.write(buf, 0, n);
+                                while ((n = zis.read(buf)) > 0) {
+                                    totalRead += n;
+                                    if (totalRead > MAX_BYTES) {
+                                        return backupResult(false, "El archivo ZIP supera el tamaño máximo seguro (512 MB).");
+                                    }
+                                    out.write(buf, 0, n);
+                                }
                             }
                             extracted++;
                         }
@@ -2181,13 +2230,33 @@ public final class FlutterStudioActivity extends FlutterActivity {
                     }
                 }
             }
+            if (!looksLikeObs || entryCount == 0 || extracted == 0) {
+                return backupResult(false, "El ZIP seleccionado no es un backup válido de OBS Studio.");
+            }
+            // Atomic directory swap with automatic rollback if rename fails
+            boolean hadExisting = studioRoot.exists();
+            if (hadExisting && !studioRoot.renameTo(backupDir)) {
+                return backupResult(false, "No se pudo respaldar la configuración actual antes de aplicar el backup.");
+            }
+            if (!stageDir.renameTo(studioRoot)) {
+                if (hadExisting) backupDir.renameTo(studioRoot);
+                return backupResult(false, "No se pudo aplicar el backup restaurado; se mantuvo la configuración anterior.");
+            }
+            swapped = true;
             Map<String, Object> res = backupResult(true,
-                String.format(Locale.US, "Backup restaurado: %d archivos aplicados al estudio.", extracted));
+                String.format(Locale.US, "Backup restaurado de forma atómica: %d archivos aplicados al estudio.", extracted));
             res.put("filesCount", extracted);
             return res;
         } catch (Throwable t) {
             Log.e(TAG, "importStudioBackup failed", t);
             return backupResult(false, "Error al importar backup: " + t.getMessage());
+        } finally {
+            deleteRecursive(stageDir);
+            if (swapped) {
+                deleteRecursive(backupDir);
+            } else if (!studioRoot.exists() && backupDir.exists()) {
+                backupDir.renameTo(studioRoot);
+            }
         }
     }
 
@@ -2450,6 +2519,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
     protected void onDestroy() {
         if (automation!=null) automation.close();
         sForeground = false;
+        mVuPushRunning = false;
+        mVuEventSink = null;
         if (isFinishing() && !mSwitchingMode) {
             sEngineAlive = false;
             mLastHlsLanActive = false;

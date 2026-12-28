@@ -4,6 +4,8 @@ plugins {
 val withOmt = providers.gradleProperty("withOmt").map(String::toBoolean).orElse(false)
 val withVoice = providers.gradleProperty("withMobileVoice").map(String::toBoolean).orElse(false)
 val withSceneSwitcher = providers.gradleProperty("withSceneSwitcher").map(String::toBoolean).orElse(false)
+val obsCoreOnly = providers.gradleProperty("obsCoreOnly").map(String::toBoolean).orElse(false)
+val obsLegacyJniPackaging = providers.gradleProperty("obsLegacyJniPackaging").map(String::toBoolean).orElse(false)
 val isReleaseRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
 val allowProprietaryRelease = providers.gradleProperty("allowProprietaryRelease").map(String::toBoolean).orElse(false)
 val excludeProprietary = providers.gradleProperty("excludeProprietary").map(String::toBoolean)
@@ -53,8 +55,11 @@ val distributableAssets = tasks.register<Sync>("stageDistributableAssets") {
     if (isReleaseRequested && !isRegressionApp) {
         exclude("libobs/android-test.png", "chat-test/**")
     }
-    if (excludeProprietary.get()) {
+    if (excludeProprietary.get() || obsCoreOnly.get()) {
         exclude("vtuber/live2dcubismcore.min.js", "**/live2dcubismcore.min.js")
+    }
+    if (obsCoreOnly.get()) {
+        exclude("models/selfie_segmenter_landscape.tflite", "obs-modules/core/vlc-video/**")
     }
     into(layout.buildDirectory.dir("generated/distributableAssets"))
 }
@@ -140,9 +145,19 @@ android {
             useLegacyPackaging = true
         }
         jniLibs {
-            useLegacyPackaging = true
-            if (excludeProprietary.get() || !withNdi.get()) {
+            // Direct 16 KB-aligned mmap from APK (saves ~160 MB on internal storage; opt into legacy via -PobsLegacyJniPackaging=true).
+            useLegacyPackaging = obsLegacyJniPackaging.get()
+            if (excludeProprietary.get() || !withNdi.get() || obsCoreOnly.get()) {
                 excludes += "**/libndi.so"
+            }
+            if (obsCoreOnly.get()) {
+                excludes += listOf(
+                    "**/libvlc.so",
+                    "**/libvlc-video.so",
+                    "**/libQt6*.so",
+                    "**/libplugins_*.so",
+                    "**/libobs-qt*.so",
+                )
             }
             pickFirsts += "**/libc++_shared.so"
         }

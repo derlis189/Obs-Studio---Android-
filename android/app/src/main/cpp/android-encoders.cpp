@@ -1606,6 +1606,26 @@ void android_encoders_register() {
     obs_register_encoder(&audio);
 }
 
+void android_encoders_drain_retired()
+{
+    std::vector<RetiredEglSurface> batch;
+    {
+        std::lock_guard<std::mutex> lock(g_retired_egl_mtx);
+        batch.swap(g_retired_egl);
+        g_has_retired_egl.store(false, std::memory_order_release);
+    }
+    for (auto &r : batch) {
+        if (r.dpy != EGL_NO_DISPLAY && r.surface != EGL_NO_SURFACE) {
+            eglDestroySurface(r.dpy, r.surface);
+        }
+        if (r.window) ANativeWindow_release(r.window);
+        if (r.codec) {
+            if (r.codec_started) AMediaCodec_stop(r.codec);
+            AMediaCodec_delete(r.codec);
+        }
+    }
+}
+
 extern "C" __attribute__((visibility("default"))) bool obs_android_encoder_stats(char *out, size_t capacity)
 {
     if (!out || !capacity) return false;

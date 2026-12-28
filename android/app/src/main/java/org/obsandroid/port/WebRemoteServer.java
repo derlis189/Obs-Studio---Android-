@@ -68,11 +68,7 @@ public final class WebRemoteServer {
         if (supplied == null || expected.isEmpty()) return false;
         byte[] a = expected.getBytes(StandardCharsets.UTF_8);
         byte[] b = supplied.getBytes(StandardCharsets.UTF_8);
-        try {
-            return NativeBridge.rustConstTimeEq(a, b);
-        } catch (LinkageError fallback) {
-            return java.security.MessageDigest.isEqual(a, b);
-        }
+        return java.security.MessageDigest.isEqual(a, b);
     }
 
     public static synchronized void ensureStarted(Context ctx) {
