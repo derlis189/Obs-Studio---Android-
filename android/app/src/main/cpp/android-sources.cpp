@@ -164,6 +164,7 @@ std::atomic<uint64_t> g_touch_cursor_ns{0};
 jmethodID g_host_screen_permission_mode{nullptr};
 jmethodID g_host_screen_stop{nullptr};
 jmethodID g_host_screen_status{nullptr};
+jmethodID g_host_mic_status{nullptr};
 
 std::string camera_selector(const std::string &spec)
 {
@@ -469,6 +470,47 @@ std::string query_java_devices(int kind)
 
 void notify_screen_configuration();
 
+std::string query_java_mic_status(const std::string &spec)
+{
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(source_mutex);
+        jvm = g_jvm;
+        cls = g_host_class;
+        mid = g_host_mic_status;
+    }
+    if (!jvm || !cls || !mid) return {};
+    JNIEnv *env = nullptr;
+    bool detach = false;
+    int status = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return {};
+        detach = true;
+    } else if (status != JNI_OK) {
+        return {};
+    }
+    std::string result;
+    jstring jSpec = env->NewStringUTF(spec.empty() ? "default" : spec.c_str());
+    auto jStr = static_cast<jstring>(env->CallStaticObjectMethod(cls, mid, jSpec));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    } else if (jStr) {
+        const char *utf = env->GetStringUTFChars(jStr, nullptr);
+        if (utf) {
+            result = utf;
+            env->ReleaseStringUTFChars(jStr, utf);
+        }
+        env->DeleteLocalRef(jStr);
+    }
+    if (jSpec) env->DeleteLocalRef(jSpec);
+    if (detach) jvm->DetachCurrentThread();
+    return result;
+}
+
+std::string collect_active_mic_specs_locked();
+
 std::string query_java_screen_status()
 {
     JavaVM *jvm = nullptr;
@@ -593,6 +635,10 @@ void source_defaults(void *type_data, obs_data_t *settings)
     if (kind == 0 || kind == 4) {
         obs_data_set_default_bool(settings, "deactivate_when_hidden", false);
     }
+    if (kind == 1) {
+        obs_data_set_default_int(settings, "mic_mode", 0);
+        obs_data_set_default_int(settings, "mic_channels", 0);
+    }
     if (kind == 0) {
         obs_data_set_default_bool(settings, "cam_follow_orientation", true);
         obs_data_set_default_int(settings, "cam_mirror", 0);
@@ -641,6 +687,40 @@ obs_properties_t *source_properties2(void *data, void *type_data)
     obs_properties_t *props = obs_properties_create();
     int kind = data ? static_cast<SourceInstance *>(data)->kind
                     : static_cast<int>(reinterpret_cast<uintptr_t>(type_data));
+    if (kind == 1) {
+        std::string curSpec = data ? static_cast<SourceInstance *>(data)->device_id : "default";
+        std::string micStatus = query_java_mic_status(curSpec);
+        if (micStatus.empty()) {
+            micStatus = "Micrófono listo · Activa 'Captura activa' para iniciar.";
+        }
+        auto *infoProp = obs_properties_add_text(props, "mic_status_info", micStatus.c_str(), OBS_TEXT_INFO);
+        obs_property_text_set_info_type(infoProp, micStatus.rfind("Activo", 0) == 0
+            ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
+        obs_properties_add_button(props, "mic_reconnect_btn", "Reconectar micrófono",
+            [](obs_properties_t *, obs_property_t *, void *btnData) {
+                auto *inst = static_cast<SourceInstance *>(btnData);
+                if (!inst || inst->kind != 1) return false;
+                obs_source_t *srcRef = nullptr;
+                std::string specs;
+                {
+                    std::lock_guard<std::mutex> guard(source_mutex);
+                    inst->enabled = true;
+                    inst->enabled_atomic.store(true, std::memory_order_relaxed);
+                    srcRef = inst->source ? obs_source_get_ref(inst->source) : nullptr;
+                    specs = collect_active_mic_specs_locked();
+                }
+                if (srcRef) {
+                    obs_data_t *s = obs_source_get_settings(srcRef);
+                    if (s) {
+                        obs_data_set_bool(s, "enabled", true);
+                        obs_data_release(s);
+                    }
+                    obs_source_release(srcRef);
+                }
+                if (!specs.empty()) notify_java_capture(1, true, specs, 1.0f, 1);
+                return true;
+            });
+    }
     if (kind == 2) {
         std::string screenStatus = query_java_screen_status();
         if (screenStatus.empty()) {
@@ -711,6 +791,21 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         }
     }
     obs_properties_add_bool(props, "enabled", "Captura activa");
+    if (kind == 1) {
+        obs_property_t *mm = obs_properties_add_list(props, "mic_mode", "Modo de entrada / procesamiento",
+                                                     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(mm, "Automático (recomendado)", 0);
+        obs_property_list_add_int(mm, "Estándar / Voz (MIC)", 1);
+        obs_property_list_add_int(mm, "Sin procesar / Música (UNPROCESSED)", 2);
+        obs_property_list_add_int(mm, "Voz con cancelación de ruido/eco (AEC)", 3);
+        obs_property_list_add_int(mm, "Ambiente / Cámara (CAMCORDER)", 4);
+
+        obs_property_t *mc = obs_properties_add_list(props, "mic_channels", "Canales de audio",
+                                                     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(mc, "Automático", 0);
+        obs_property_list_add_int(mc, "Mono (voz / interfaz XLR de 1 canal)", 1);
+        obs_property_list_add_int(mc, "Estéreo (música / interfaz de 2 canales)", 2);
+    }
     if (kind == 0 || kind == 4) {
         obs_property_t *deact = obs_properties_add_bool(props, "deactivate_when_hidden",
             "Desactivar cámara al cambiar de escena (ahorra batería)");
@@ -904,6 +999,16 @@ int pack_camera_controls(obs_data_t *settings)
     const bool ae_lock = obs_data_get_bool(settings, "cam_ae_lock");
     const bool torch = obs_data_get_bool(settings, "cam_torch");
     return 0x1000 | ((ev + 64) & 0xFF) | (stab ? 0x100 : 0) | (ae_lock ? 0x200 : 0) | (torch ? 0x400 : 0);
+}
+
+std::string resolve_mic_device_id(obs_data_t *settings)
+{
+    const char *dev = obs_data_get_string(settings, "device_id");
+    std::string base = (dev && *dev) ? std::string(dev) : std::string("default");
+    const int mode = std::clamp(int(obs_data_get_int(settings, "mic_mode")), 0, 4);
+    const int ch = std::clamp(int(obs_data_get_int(settings, "mic_channels")), 0, 2);
+    if (mode == 0 && ch == 0) return base;
+    return base + "#" + std::to_string(mode) + ":" + std::to_string(ch);
 }
 
 std::string resolve_uvc_selector(obs_data_t *settings)
@@ -1105,6 +1210,8 @@ void source_update(void *data, obs_data_t *settings)
             inst->device_id = std::to_string(max_res);
             inst->exposure = inst->capture_audio ? 1 : 0;
             inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
+        } else if (inst->kind == 1) {
+            inst->device_id = resolve_mic_device_id(settings);
         } else if (inst->kind == 4) {
             inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
             inst->uvc_flip_v.store(obs_data_get_bool(settings, "uvc_flip_v"), std::memory_order_relaxed);
@@ -1170,6 +1277,8 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         inst->device_id = std::to_string(max_res);
         inst->exposure = inst->capture_audio ? 1 : 0;
         inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
+    } else if (kind == 1) {
+        inst->device_id = resolve_mic_device_id(settings);
     } else if (kind == 4) {
         inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
         inst->uvc_flip_v.store(obs_data_get_bool(settings, "uvc_flip_v"), std::memory_order_relaxed);
@@ -2027,6 +2136,11 @@ Java_org_obsandroid_port_NativeBridge_registerCaptureHost(JNIEnv *env, jclass, j
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
         g_host_screen_status = nullptr;
+    }
+    g_host_mic_status = env->GetStaticMethodID(g_host_class, "getMicrophoneStatus", "(Ljava/lang/String;)Ljava/lang/String;");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_host_mic_status = nullptr;
     }
 }
 

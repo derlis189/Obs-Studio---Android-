@@ -447,11 +447,13 @@ public final class CaptureService extends Service {
                         }
                         java.util.List<String> toRestart = new java.util.ArrayList<>();
                         for (String spec : activeSpecs) {
-                            if ("builtin".equals(spec)) continue; // Never hijack explicit phone mic
+                            String base = AudioCaptureController.stripSpecSuffix(spec);
+                            if ("builtin".equals(base)) continue; // Never hijack explicit phone mic
                             for (AudioDeviceInfo d : added) {
                                 if (!d.isSource()) continue;
-                                if ("default".equals(spec)) {
-                                    if (AudioCaptureController.isUsbOrExternalAudio(d.getType())
+                                if ("default".equals(base)) {
+                                    if ((AudioCaptureController.isUsbOrExternalAudio(d.getType())
+                                            || d.getType() == AudioDeviceInfo.TYPE_WIRED_HEADSET)
                                         && !AudioCaptureController.isWebcamAudioDevice(CaptureService.this, d)) {
                                         toRestart.add(spec);
                                         break;
@@ -479,9 +481,10 @@ public final class CaptureService extends Service {
                         }
                         java.util.List<String> toRestart = new java.util.ArrayList<>();
                         for (String spec : activeSpecs) {
-                            if ("builtin".equals(spec)) continue;
+                            String base = AudioCaptureController.stripSpecSuffix(spec);
+                            if ("builtin".equals(base)) continue;
                             for (AudioDeviceInfo d : removed) {
-                                if (d.isSource() && AudioCaptureController.isUsbOrExternalAudio(d.getType())) {
+                                if (d.isSource() && AudioCaptureController.isExternalOrHeadsetAudio(d.getType())) {
                                     toRestart.add(spec);
                                     break;
                                 }
@@ -885,6 +888,7 @@ public final class CaptureService extends Service {
                 }
             } else if (MIC_CONFIG.equals(action)) {
                 boolean enabled = intent.getBooleanExtra("enabled", true);
+                boolean forceReconnect = intent.getBooleanExtra("forceReconnect", false);
                 String devIdStr = intent.getStringExtra("deviceId");
                 java.util.Set<String> desiredSpecs = new java.util.LinkedHashSet<>();
                 if (enabled && devIdStr != null && !devIdStr.isEmpty()) {
@@ -902,14 +906,14 @@ public final class CaptureService extends Service {
                 } else {
                     microphoneActive = true;
                     foreground();
-                    // 1) Stop any previously active mic specs no longer requested
+                    // 1) Stop any previously active mic specs no longer requested (or all on explicit reconnect)
                     java.util.List<AudioCaptureController> toStop = new java.util.ArrayList<>();
                     java.util.List<AudioCaptureController> toStart = new java.util.ArrayList<>();
                     synchronized (producerLock) {
                         java.util.Iterator<java.util.Map.Entry<String, AudioCaptureController>> it = microphones.entrySet().iterator();
                         while (it.hasNext()) {
                             java.util.Map.Entry<String, AudioCaptureController> entry = it.next();
-                            if (!desiredSpecs.contains(entry.getKey())) {
+                            if (forceReconnect || !desiredSpecs.contains(entry.getKey())) {
                                 micFailures.remove(entry.getKey());
                                 toStop.add(entry.getValue());
                                 it.remove();

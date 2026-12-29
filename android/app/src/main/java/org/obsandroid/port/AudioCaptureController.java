@@ -30,12 +30,23 @@ final class AudioCaptureController {
     private final int kind;
     private final MediaProjection projection;
     private final String preferredDeviceSpec;
+    private final String baseDeviceSpec;
+    private final int requestedMode;     // 0=auto, 1=MIC, 2=UNPROCESSED, 3=VOICE_COMM, 4=CAMCORDER
+    private final int requestedChannels; // 0=auto, 1=mono, 2=stereo
     private final Runnable failure;
     private volatile boolean running;
     private AudioRecord recorder;
     private Thread thread;
     private BluetoothMicRoute bluetoothRoute;
     private final Object lifecycle = new Object();
+    private static final java.util.concurrent.ExecutorService AUDIO_START_EXECUTOR =
+        IdleWorkers.pool(2, r -> {
+            Thread t = new Thread(r, "OBS-AudioStart");
+            t.setDaemon(true);
+            return t;
+        });
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> ACTIVE_MIC_STATUS =
+        new java.util.concurrent.ConcurrentHashMap<>();
     private static volatile boolean sPlaybackCaptureActive = false;
     private static volatile boolean sPlaybackCaptureSilenced = false;
     private static volatile String sPlaybackBlockedSource = "";
@@ -43,6 +54,57 @@ final class AudioCaptureController {
     static boolean isPlaybackCaptureActive() { return sPlaybackCaptureActive; }
     static boolean isPlaybackCaptureSilenced() { return sPlaybackCaptureActive && sPlaybackCaptureSilenced; }
     static String playbackBlockedSource() { return isPlaybackCaptureSilenced() ? sPlaybackBlockedSource : ""; }
+
+    static String statusDescription(String spec) {
+        String key = (spec == null || spec.isEmpty()) ? "default" : spec;
+        String live = ACTIVE_MIC_STATUS.get(key);
+        if (live != null && !live.isEmpty()) return live;
+        if (CaptureService.microphoneActive && !ACTIVE_MIC_STATUS.isEmpty()) {
+            String base = stripSpecSuffix(key);
+            for (java.util.Map.Entry<String, String> e : ACTIVE_MIC_STATUS.entrySet()) {
+                if (stripSpecSuffix(e.getKey()).equals(base)) return e.getValue();
+            }
+        }
+        return CaptureService.microphoneActive
+            ? "Micrófono inactivo para esta configuración · Verifica dispositivo o pulsa Reconectar."
+            : "Detenido · Activa 'Captura activa' o verifica el permiso de micrófono.";
+    }
+
+    static String stripSpecSuffix(String spec) {
+        if (spec == null || spec.isEmpty()) return "default";
+        int hash = spec.indexOf('#');
+        String base = hash >= 0 ? spec.substring(0, hash) : spec;
+        return base.isEmpty() ? "default" : base;
+    }
+
+    private static int parseModeFromSpec(String spec) {
+        if (spec == null) return 0;
+        int hash = spec.indexOf('#');
+        if (hash < 0 || hash + 1 >= spec.length()) return 0;
+        String[] parts = spec.substring(hash + 1).split(":", 2);
+        try { int v = Integer.parseInt(parts[0]); return (v >= 0 && v <= 4) ? v : 0; }
+        catch (NumberFormatException ignored) { return 0; }
+    }
+
+    private static int parseChannelsFromSpec(String spec) {
+        if (spec == null) return 0;
+        int hash = spec.indexOf('#');
+        if (hash < 0 || hash + 1 >= spec.length()) return 0;
+        String[] parts = spec.substring(hash + 1).split(":", 2);
+        if (parts.length < 2) return 0;
+        try { int v = Integer.parseInt(parts[1]); return (v >= 0 && v <= 2) ? v : 0; }
+        catch (NumberFormatException ignored) { return 0; }
+    }
+
+    private static String modeLabel(int mode) {
+        switch (mode) {
+            case 1: return "Estándar";
+            case 2: return "Sin procesar";
+            case 3: return "Voz/AEC";
+            case 4: return "Ambiente";
+            default: return "Auto";
+        }
+    }
 
     private String detectBlockedPlaybackSource() {
         Context ctx = context != null ? context : ObsHost.getAppContext();
@@ -110,8 +172,21 @@ final class AudioCaptureController {
         this.context = context;
         this.projection = projection;
         this.preferredDeviceSpec = (preferredDeviceSpec == null || preferredDeviceSpec.isEmpty()) ? "default" : preferredDeviceSpec;
+        this.baseDeviceSpec = stripSpecSuffix(this.preferredDeviceSpec);
+        this.requestedMode = parseModeFromSpec(this.preferredDeviceSpec);
+        this.requestedChannels = parseChannelsFromSpec(this.preferredDeviceSpec);
         this.kind = projection == null ? 1 : 3;
         this.failure = failure;
+    }
+
+    static boolean isExternalOrHeadsetAudio(int type) {
+        if (isUsbOrExternalAudio(type)
+            || type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+            || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= 31 && type == AudioDeviceInfo.TYPE_BLE_HEADSET) return true;
+        return false;
     }
 
     static boolean isUsbOrExternalAudio(int type) {
@@ -239,32 +314,40 @@ final class AudioCaptureController {
 
     private static String makeDeviceToken(AudioDeviceInfo dev) {
         String name = normalizeName(dev.getProductName());
+        String addr = normalizeName(dev.getAddress());
         if (!name.isEmpty()) {
+            if (!addr.isEmpty() && dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
+                return "dev:" + dev.getType() + "|" + name + "|" + addr;
+            }
             return "dev:" + dev.getType() + "|" + name;
         }
         return "id:" + dev.getId();
     }
 
     static boolean matchesDeviceSpec(String spec, AudioDeviceInfo dev) {
-        if (spec == null || spec.isEmpty() || "default".equals(spec) || dev == null) return false;
-        if ("builtin".equals(spec)) return dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC;
-        if (spec.startsWith("dev:")) {
-            String[] parts = spec.substring(4).split("\\|", 2);
-            if (parts.length == 2 && !parts[1].isEmpty()) {
+        String base = stripSpecSuffix(spec);
+        if (base.isEmpty() || "default".equals(base) || dev == null) return false;
+        if ("builtin".equals(base)) return dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_MIC;
+        if (base.startsWith("dev:")) {
+            String[] parts = base.substring(4).split("\\|", 3);
+            if (parts.length >= 2 && !parts[1].isEmpty()) {
                 try {
                     int wantType = Integer.parseInt(parts[0]);
                     if (dev.getType() == wantType && parts[1].equalsIgnoreCase(normalizeName(dev.getProductName()))) {
+                        if (parts.length == 3 && !parts[2].isEmpty()) {
+                            return parts[2].equalsIgnoreCase(normalizeName(dev.getAddress()));
+                        }
                         return true;
                     }
                 } catch (NumberFormatException ignored) {}
             }
             return false;
         }
-        if (spec.startsWith("id:")) {
-            try { return Integer.parseInt(spec.substring(3)) == dev.getId(); } catch (NumberFormatException ignored) { return false; }
+        if (base.startsWith("id:")) {
+            try { return Integer.parseInt(base.substring(3)) == dev.getId(); } catch (NumberFormatException ignored) { return false; }
         }
         try {
-            return Integer.parseInt(spec) == dev.getId();
+            return Integer.parseInt(base) == dev.getId();
         } catch (NumberFormatException ignored) {
             return false;
         }
@@ -339,7 +422,7 @@ final class AudioCaptureController {
         for (AudioDeviceInfo dev : devs) {
             int type = dev.getType();
             if (isIgnoredInputType(type)) continue;
-            if (matchesDeviceSpec(preferredDeviceSpec, dev)) {
+            if (matchesDeviceSpec(baseDeviceSpec, dev)) {
                 return dev;
             }
             if (firstBuiltin == null && type == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
@@ -349,7 +432,7 @@ final class AudioCaptureController {
                 firstDedicatedUsb = dev;
             }
         }
-        if ("builtin".equals(preferredDeviceSpec)) return firstBuiltin;
+        if ("builtin".equals(baseDeviceSpec)) return firstBuiltin;
         // On default (or if a previously selected USB device is unplugged): prefer a dedicated USB audio interface;
         // if only a USB webcam is connected, explicitly stay on the phone's built-in microphone instead of hijacking!
         return firstDedicatedUsb != null ? firstDedicatedUsb : firstBuiltin;
@@ -394,28 +477,37 @@ final class AudioCaptureController {
 
     private List<Integer> candidateSampleRates(AudioDeviceInfo dev) {
         Set<Integer> rates = new LinkedHashSet<>();
+        final boolean isBt = BluetoothMicRoute.isBluetooth(dev);
+        final int[] prefs = isBt
+            ? new int[]{16000, 48000, 44100, 8000}
+            : new int[]{48000, 44100, 32000, 16000};
         if (dev != null) {
             int[] supported = dev.getSampleRates();
             if (supported != null && supported.length > 0) {
-                // Prefer 48000 / 44100 first if device natively supports them, then remaining native rates
-                for (int pref : new int[]{48000, 44100, 32000, 16000}) {
+                for (int pref : prefs) {
                     for (int r : supported) {
                         if (r == pref) rates.add(r);
                     }
                 }
                 for (int r : supported) {
-                    if (r >= 8000 && r <= 96000) rates.add(r);
+                    if (r >= 8000 && r <= 96000 && rates.size() < 4) rates.add(r);
                 }
             }
         }
-        rates.add(48000);
-        rates.add(44100);
-        rates.add(32000);
-        rates.add(16000);
-        return new ArrayList<>(rates);
+        if (isBt) {
+            rates.add(16000);
+            rates.add(48000);
+        } else {
+            rates.add(48000);
+            rates.add(44100);
+        }
+        List<Integer> list = new ArrayList<>(rates);
+        return list.size() > 2 ? list.subList(0, 2) : list;
     }
 
     private int[] candidateChannels(AudioDeviceInfo dev, boolean ext, boolean webcam) {
+        if (requestedChannels == 1) return new int[]{1, 2};
+        if (requestedChannels == 2) return new int[]{2, 1};
         if (dev != null) {
             int[] chs = dev.getChannelCounts();
             if (chs != null && chs.length > 0) {
@@ -431,14 +523,44 @@ final class AudioCaptureController {
         return (ext && !webcam) ? new int[]{2, 1} : new int[]{1, 2};
     }
 
-    static boolean needsBluetoothPermission(Context context, String spec) {
-        return Build.VERSION.SDK_INT >= 31 && BluetoothMicRoute.isBluetooth(
-            new AudioCaptureController(context, null, spec, () -> {}).findPreferredDevice());
+    private int[] candidateAudioSources(boolean btActive, boolean ext) {
+        if (btActive) return new int[]{MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC};
+        switch (requestedMode) {
+            case 1: return new int[]{MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT};
+            case 2: return new int[]{MediaRecorder.AudioSource.UNPROCESSED, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT};
+            case 3: return new int[]{MediaRecorder.AudioSource.VOICE_COMMUNICATION, MediaRecorder.AudioSource.MIC};
+            case 4: return new int[]{MediaRecorder.AudioSource.CAMCORDER, MediaRecorder.AudioSource.MIC};
+            default:
+                return ext
+                    ? new int[]{MediaRecorder.AudioSource.UNPROCESSED, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT}
+                    : new int[]{MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT};
+        }
+    }
+
+    static boolean needsBluetoothPermission(Context context, String specList) {
+        if (Build.VERSION.SDK_INT < 31 || context == null || specList == null || specList.isEmpty()) return false;
+        for (String line : specList.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            if (BluetoothMicRoute.isBluetooth(new AudioCaptureController(context, null, trimmed, () -> {}).findPreferredDevice())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void publishMicStatus(AudioDeviceInfo routed, int sampleRate, int outChannels) {
+        if (kind != 1) return;
+        String devName = routed != null ? normalizeName(routed.getProductName()) : "Micrófono";
+        if (devName.isEmpty()) devName = "Micrófono";
+        String chLabel = outChannels == 1 ? "Mono" : "Estéreo";
+        ACTIVE_MIC_STATUS.put(preferredDeviceSpec,
+            "Activo · " + devName + " · " + sampleRate + " Hz · " + chLabel + " · " + modeLabel(requestedMode));
     }
 
     @SuppressWarnings("MissingPermission") void start() {
         running = true;
-        EngineRuntime.EXECUTOR.execute(() -> {
+        AUDIO_START_EXECUTOR.execute(() -> {
             synchronized (lifecycle) {
                 if (!running) return;
                 try {
@@ -447,14 +569,13 @@ final class AudioCaptureController {
                     int sampleRate = 48000;
                     if (projection == null) {
                         AudioDeviceInfo preferred = findPreferredDevice();
-                        bluetoothRoute = BluetoothMicRoute.acquire(context.getSystemService(AudioManager.class), preferred);
+                        AudioManager am = context != null ? context.getSystemService(AudioManager.class) : null;
+                        bluetoothRoute = BluetoothMicRoute.acquire(am, preferred);
                         boolean ext = preferred != null && isUsbOrExternalAudio(preferred.getType());
                         boolean webcam = preferred != null && isWebcamAudioDevice(context, preferred);
                         List<Integer> rates = candidateSampleRates(preferred);
                         int[] chOrder = candidateChannels(preferred, ext, webcam);
-                        int[] srcOrder = bluetoothRoute != null ? new int[]{MediaRecorder.AudioSource.VOICE_COMMUNICATION} : ext
-                            ? new int[]{MediaRecorder.AudioSource.UNPROCESSED, MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT, MediaRecorder.AudioSource.CAMCORDER}
-                            : new int[]{MediaRecorder.AudioSource.MIC, MediaRecorder.AudioSource.DEFAULT, MediaRecorder.AudioSource.CAMCORDER};
+                        int[] srcOrder = candidateAudioSources(bluetoothRoute != null, ext);
                         // For USB/external audio devices (interfaces AND webcams), try channelIndexMask first!
                         // On Android AIDL/Qualcomm/Samsung HALs, "primary input" has maxActiveCount=1 and shares
                         // Built-In Mic + USB, whereas "hifi_input" is a dedicated USB-only MixPort that supports
@@ -465,12 +586,16 @@ final class AudioCaptureController {
                         int fallbackCh = channels;
                         int fallbackSr = sampleRate;
                         boolean matchedExact = false;
+                        int probeAttempts = 0;
+                        final int maxProbeAttempts = 12;
 
                         outer:
-                        for (boolean useIdx : idxOrder) {
-                            for (int src : srcOrder) {
+                        for (int src : srcOrder) {
+                            for (boolean useIdx : idxOrder) {
                                 for (int ch : chOrder) {
                                     for (int sr : rates) {
+                                        if (!running) break outer;
+                                        if (++probeAttempts > maxProbeAttempts) break outer;
                                         AudioRecord cand = buildMicRecorder(preferred, sr, ch, src, useIdx);
                                         if (cand == null) continue;
                                         try {
@@ -519,11 +644,14 @@ final class AudioCaptureController {
                             sampleRate = fallbackSr;
                         }
                         if (recorder != null) {
+                            final int statusSr = sampleRate > 0 ? sampleRate : 48000;
+                            final int statusOutCh = (requestedChannels == 1) ? 1 : channels;
                             try {
                                 recorder.addOnRoutingChangedListener(routing -> {
                                     AudioDeviceInfo r = routing != null ? routing.getRoutedDevice() : null;
                                     Log.i("ObsAudio", "Routing changed for spec=" + preferredDeviceSpec
                                         + " -> " + (r != null ? (r.getProductName() + " id=" + r.getId() + " type=" + r.getType()) : "null"));
+                                    if (running && r != null) publishMicStatus(r, statusSr, statusOutCh);
                                 }, null);
                             } catch (Throwable ignored) {}
                         }
@@ -553,14 +681,17 @@ final class AudioCaptureController {
                     AudioRecord active = recorder;
                     int finalChannels = channels;
                     int finalSr = sampleRate > 0 ? sampleRate : 48000;
+                    AudioDeviceInfo routed = recorder.getRoutedDevice();
+                    if (kind == 1) publishMicStatus(routed, finalSr, (requestedChannels == 1) ? 1 : finalChannels);
                     thread = new Thread(() -> capture(active, finalChannels, finalSr),
                         kind == 1 ? ("OBS-Mic-" + preferredDeviceSpec) : "OBS-PlaybackAudio");
                     thread.start();
-                    AudioDeviceInfo routed = recorder.getRoutedDevice();
                     Log.i("ObsAudio", "AudioRecord started kind=" + kind + " preferredSpec=" + preferredDeviceSpec
                         + " routed=" + (routed != null ? (routed.getProductName() + " id=" + routed.getId() + " type=" + routed.getType()) : "null")
-                        + " sampleRate=" + finalSr + " channels=" + finalChannels);
+                        + " sampleRate=" + finalSr + " channels=" + finalChannels
+                        + (kind == 1 && requestedChannels == 1 && finalChannels == 2 ? " (downmix->mono)" : ""));
                 } catch (Exception error) {
+                    if (kind == 1) ACTIVE_MIC_STATUS.remove(preferredDeviceSpec);
                     if (bluetoothRoute != null) { bluetoothRoute.close(); bluetoothRoute = null; }
                     Log.e("ObsAudio", "Audio capture start failed", error);
                     failure.run();
@@ -571,9 +702,14 @@ final class AudioCaptureController {
 
     private void capture(AudioRecord active, int channels, int sampleRate) {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
-        ByteBuffer buffer = ByteBuffer.allocateDirect(1024 * channels * 2).order(ByteOrder.nativeOrder());
+        // Align capture reads to exact 20 ms HAL burst (960 frames @ 48 kHz, 882 @ 44.1 kHz, 320 @ 16 kHz BT SCO).
+        int chunkFrames = Math.max(160, Math.min(2048, sampleRate / 50));
+        ByteBuffer buffer = ByteBuffer.allocateDirect(chunkFrames * channels * 2).order(ByteOrder.nativeOrder());
+        boolean downmixMono = (kind == 1 && requestedChannels == 1 && channels == 2);
+        ByteBuffer monoBuffer = downmixMono ? ByteBuffer.allocateDirect(chunkFrames * 2).order(ByteOrder.nativeOrder()) : null;
         AudioTimestamp timestamp = new AudioTimestamp();
         long framesRead = 0;
+        long lastSentTsNs = 0;
         long silentPlaybackFrames = 0;
         long lastSilenceCheckMs = 0L;
         boolean loggedSilence = false;
@@ -588,11 +724,32 @@ final class AudioCaptureController {
                 int bytes = active.read(buffer, buffer.capacity(), AudioRecord.READ_BLOCKING);
                 if (bytes <= 0) { if (running) throw new IllegalStateException("AudioRecord read " + bytes); break; }
                 int frames = bytes / (2 * channels);
-                long start = System.nanoTime() - frames * 1_000_000_000L / sampleRate;
-                if (kind == 1 && active.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS)
-                    start = timestamp.nanoTime + (framesRead - timestamp.framePosition) * 1_000_000_000L / sampleRate;
+                long wallStart = System.nanoTime() - frames * 1_000_000_000L / sampleRate;
+                long start = wallStart;
+                if (kind == 1 && active.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS
+                        && timestamp.nanoTime > 0) {
+                    long halStart = timestamp.nanoTime + (framesRead - timestamp.framePosition) * 1_000_000_000L / sampleRate;
+                    // Guard against 32-bit HAL framePosition wrap or stale post-routing timestamps (>250 ms drift).
+                    if (Math.abs(halStart - wallStart) <= 250_000_000L) {
+                        start = halStart;
+                    }
+                }
+                if (lastSentTsNs > 0 && start <= lastSentTsNs) {
+                    start = lastSentTsNs + 1_000L;
+                }
+                lastSentTsNs = start;
                 if (kind == 1) {
-                    NativeBridge.audioFrameForDevice(preferredDeviceSpec, buffer, bytes, channels, sampleRate, start);
+                    if (downmixMono && monoBuffer != null) {
+                        monoBuffer.clear();
+                        for (int i = 0; i < frames; ++i) {
+                            int l = buffer.getShort(i * 4);
+                            int r = buffer.getShort(i * 4 + 2);
+                            monoBuffer.putShort(i * 2, (short) ((l + r) >> 1));
+                        }
+                        NativeBridge.audioFrameForDevice(preferredDeviceSpec, monoBuffer, frames * 2, 1, sampleRate, start);
+                    } else {
+                        NativeBridge.audioFrameForDevice(preferredDeviceSpec, buffer, bytes, channels, sampleRate, start);
+                    }
                     CaptureService.inputSubmitted(false);
                 } else {
                     // Low-overhead silence probe (16 sample points) to detect apps blocking AudioPlaybackCapture
@@ -634,6 +791,7 @@ final class AudioCaptureController {
             }
         } catch (Exception error) { if (running) { Log.e("ObsAudio", "Audio capture failed", error); failure.run(); } }
         finally {
+            if (kind == 1) ACTIVE_MIC_STATUS.remove(preferredDeviceSpec);
             if (kind == 3) {
                 sPlaybackCaptureActive = false;
                 sPlaybackCaptureSilenced = false;
@@ -656,6 +814,7 @@ final class AudioCaptureController {
     }
 
     void stop(boolean notifyDisable) {
+        if (kind == 1) ACTIVE_MIC_STATUS.remove(preferredDeviceSpec);
         AudioRecord active;
         Thread worker;
         synchronized (lifecycle) {

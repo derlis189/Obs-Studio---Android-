@@ -322,6 +322,10 @@ public final class QtObsActivity extends QtActivity {
         return ScreenCaptureController.statusDescription();
     }
 
+    public static String getMicrophoneStatus(String spec) {
+        return AudioCaptureController.statusDescription(spec);
+    }
+
     public static void pickNdiLibrary() { ObsHost.pickNdiLibrary(); }
 
     public static void openWebRemoteQr() {
@@ -655,10 +659,17 @@ public final class QtObsActivity extends QtActivity {
                     requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 201);
                     return;
                 }
+                if (enabled && Build.VERSION.SDK_INT >= 31
+                        && checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+                        && AudioCaptureController.needsBluetoothPermission(this, pendingMicDevice)) {
+                    requestPermissions(new String[]{Manifest.permission.BLUETOOTH_CONNECT}, 202);
+                    return;
+                }
                 Intent micIntent = new Intent(this, CaptureService.class)
                     .setAction(CaptureService.MIC_CONFIG)
                     .putExtra("enabled", enabled)
-                    .putExtra("deviceId", pendingMicDevice);
+                    .putExtra("deviceId", pendingMicDevice)
+                    .putExtra("forceReconnect", exposure == 1);
                 if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     try { startForegroundService(micIntent); } catch (Throwable ignored) { startService(micIntent); }
                 } else {
@@ -699,7 +710,7 @@ public final class QtObsActivity extends QtActivity {
                 .putExtra("deviceId", pendingCameraDevice)
                 .putExtra("zoom", pendingCameraZoom)
                 .putExtra("exposure", pendingCameraExposure), true);
-        } else if (requestCode == 201) {
+        } else if (requestCode == 201 || requestCode == 202) {
             CaptureService.startAction(this, new Intent(this, CaptureService.class)
                 .setAction(CaptureService.MIC_CONFIG)
                 .putExtra("enabled", true)

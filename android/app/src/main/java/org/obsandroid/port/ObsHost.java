@@ -157,6 +157,10 @@ public final class ObsHost {
         return ScreenCaptureController.statusDescription();
     }
 
+    public static String getMicrophoneStatus(String spec) {
+        return AudioCaptureController.statusDescription(spec);
+    }
+
     public static void openPictureInPicture(int mode) {
         Activity act = getActiveActivity();
         Context ctx = act != null ? act : getAppContext();
@@ -372,7 +376,8 @@ public final class ObsHost {
                     Intent micIntent = new Intent(ctx, CaptureService.class)
                         .setAction(CaptureService.MIC_CONFIG)
                         .putExtra("enabled", enabled)
-                        .putExtra("deviceId", sPendingMicDevice);
+                        .putExtra("deviceId", sPendingMicDevice)
+                        .putExtra("forceReconnect", exposure == 1);
                     if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         try { ctx.startForegroundService(micIntent); } catch (Throwable ignored) { ctx.startService(micIntent); }
                     } else {
