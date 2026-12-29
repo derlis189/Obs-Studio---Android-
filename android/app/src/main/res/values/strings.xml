@@ -12,4 +12,8 @@
     <string name="qs_tile_stream">OBS Transmitir</string>
     <string name="qs_tile_record">OBS Grabar</string>
     <string name="qs_tile_replay">OBS Replay</string>
+    <string name="title_feature_qt">Modo Escritorio (Qt)</string>
+    <string name="title_feature_vlc">Reproductor VLC</string>
+    <string name="title_feature_ai">IA VTuber y Fondo (MediaPipe)</string>
+    <string name="title_feature_ndi">Red de video NDI</string>
 </resources>

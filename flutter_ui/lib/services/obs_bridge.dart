@@ -464,6 +464,8 @@ class ObsStudioState {
   final bool canRedo;
   final bool lowMemory;
   final String screenCaptureStatus;
+  final bool playbackSilenced;
+  final String playbackBlockedSource;
   final String appVersion;
   final String activeScene;
   final String previewScene;
@@ -531,6 +533,8 @@ class ObsStudioState {
     this.canRedo = false,
     this.lowMemory = false,
     this.screenCaptureStatus = 'stopped',
+    this.playbackSilenced = false,
+    this.playbackBlockedSource = '',
     this.appVersion = '',
     this.activeScene = '',
     this.previewScene = '',
@@ -577,6 +581,8 @@ class ObsStudioState {
     canUndo,
     canRedo,
     screenCaptureStatus,
+    playbackSilenced,
+    playbackBlockedSource,
     theme,
     transitionId,
     transitionName,
@@ -696,6 +702,9 @@ class ObsStudioState {
       canRedo: (j['canRedo'] as bool?) ?? false,
       lowMemory: (health['low_memory'] as bool?) ?? false,
       screenCaptureStatus: (health['screen_capture'] as String?) ?? 'stopped',
+      playbackSilenced: (health['playback_silenced'] as bool?) ?? false,
+      playbackBlockedSource:
+          (health['playback_blocked_source'] as String?) ?? '',
       appVersion:
           (health['app_version'] as String?) ??
           (j['appVersion'] as String?) ??
@@ -1348,6 +1357,42 @@ class ObsBridge {
       return (ok: false, message: 'Error al importar backup: $e');
     }
     return (ok: false, message: 'No se pudo completar la importación.');
+  }
+
+  Future<List<Map<String, dynamic>>> getOnDemandModules() async {
+    try {
+      final raw = await _channel.invokeMethod<String>('getOnDemandModules');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is List) {
+          return decoded
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+        }
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<({bool ok, String message})> installOnDemandModule(
+    String moduleId,
+  ) async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>(
+        'installOnDemandModule',
+        {'moduleId': moduleId},
+      );
+      if (raw is Map) {
+        return (
+          ok: (raw['ok'] as bool?) ?? false,
+          message: (raw['message'] as String?) ?? 'Operación completada.',
+        );
+      }
+    } catch (e) {
+      return (ok: false, message: 'No se pudo descargar el módulo: $e');
+    }
+    return (ok: false, message: 'No se pudo descargar el módulo.');
   }
 
   Future<void> toggleFloatingOverlay() async {

@@ -5,6 +5,7 @@ val withOmt = providers.gradleProperty("withOmt").map(String::toBoolean).orElse(
 val withVoice = providers.gradleProperty("withMobileVoice").map(String::toBoolean).orElse(false)
 val withSceneSwitcher = providers.gradleProperty("withSceneSwitcher").map(String::toBoolean).orElse(false)
 val obsCoreOnly = providers.gradleProperty("obsCoreOnly").map(String::toBoolean).orElse(false)
+val obsDynamicFeatures = providers.gradleProperty("obsDynamicFeatures").map(String::toBoolean).orElse(false)
 val obsLegacyJniPackaging = providers.gradleProperty("obsLegacyJniPackaging").map(String::toBoolean).orElse(false)
 val isReleaseRequested = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
 val allowProprietaryRelease = providers.gradleProperty("allowProprietaryRelease").map(String::toBoolean).orElse(false)
@@ -61,6 +62,14 @@ val distributableAssets = tasks.register<Sync>("stageDistributableAssets") {
     if (obsCoreOnly.get()) {
         exclude("models/selfie_segmenter_landscape.tflite", "obs-modules/core/vlc-video/**")
     }
+    if (obsDynamicFeatures.get()) {
+        exclude(
+            "models/hand_landmarker.task",
+            "models/face_landmarker.task",
+            "models/selfie_segmenter_landscape.tflite",
+            "obs-modules/core/vlc-video/**",
+        )
+    }
     into(layout.buildDirectory.dir("generated/distributableAssets"))
 }
 
@@ -84,6 +93,7 @@ android {
             require(it.matches(Regex("[a-zA-Z0-9.-]{1,48}"))) { "Invalid build revision" }
         }
         buildConfigField("String", "OBS_PGO_MODE", "\"$obsPgoMode\"")
+        buildConfigField("boolean", "OBS_DYNAMIC_FEATURES", obsDynamicFeatures.get().toString())
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { arguments += "-DANDROID_STL=c++_shared" } }
         externalNativeBuild { cmake {
@@ -140,6 +150,9 @@ android {
     sourceSets.getByName("main").assets.setSrcDirs(
         listOf(layout.buildDirectory.dir("generated/distributableAssets"))
     )
+    if (obsDynamicFeatures.get()) {
+        dynamicFeatures += setOf(":feature_qt", ":feature_vlc", ":feature_ai", ":feature_ndi")
+    }
     packaging {
         dex {
             // Direct mmap from APK on minSdk >= 29 (eliminates DEX decompression RAM & cold-start overhead).
@@ -148,16 +161,24 @@ android {
         jniLibs {
             // Direct 16 KB-aligned mmap from APK (saves ~160 MB on internal storage; opt into legacy via -PobsLegacyJniPackaging=true).
             useLegacyPackaging = obsLegacyJniPackaging.get()
-            if (excludeProprietary.get() || !withNdi.get() || obsCoreOnly.get()) {
+            if (excludeProprietary.get() || !withNdi.get() || obsCoreOnly.get() || obsDynamicFeatures.get()) {
                 excludes += "**/libndi.so"
             }
-            if (obsCoreOnly.get()) {
+            if (obsCoreOnly.get() || obsDynamicFeatures.get()) {
                 excludes += listOf(
                     "**/libvlc.so",
                     "**/libvlc-video.so",
                     "**/libQt6*.so",
                     "**/libplugins_*.so",
                     "**/libobs-qt*.so",
+                )
+            }
+            if (obsDynamicFeatures.get()) {
+                excludes += listOf(
+                    "**/libobs-studio_arm64-v8a.so",
+                    "**/libfrontend-tools.so",
+                    "**/libdownstream-keyer.so",
+                    "**/libmediapipe_tasks_jni.so",
                 )
             }
             pickFirsts += "**/libc++_shared.so"
@@ -184,8 +205,10 @@ dependencies {
         "$qt6AndroidDir/jar/Qt6Android.jar",
         "$qt6AndroidDir/jar/Qt6AndroidNetwork.jar"
     ))
-    // Apache-2.0 MediaPipe Tasks runtime. The TFLite model is bundled in assets.
+    // Apache-2.0 MediaPipe Tasks runtime. The TFLite/task models are bundled in assets (or :feature_ai on Play Feature Delivery builds).
     implementation("com.google.mediapipe:tasks-vision:0.10.35")
+    // Play Feature Delivery runtime for on-demand heavy modules (Qt, VLC, MediaPipe AI, NDI)
+    implementation("com.google.android.play:feature-delivery:2.1.0")
     // Flutter Add-to-App Studio UI (AOT release ARM64 for smooth 60 FPS UI & low RAM)
     implementation("org.obsandroid.obs_flutter_ui:flutter_release:1.0")
     androidTestImplementation("junit:junit:4.13.2")

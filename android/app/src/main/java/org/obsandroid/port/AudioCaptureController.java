@@ -11,6 +11,7 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioPlaybackCaptureConfiguration;
+import android.media.AudioPlaybackConfiguration;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
 import android.media.MediaRecorder;
@@ -37,9 +38,65 @@ final class AudioCaptureController {
     private final Object lifecycle = new Object();
     private static volatile boolean sPlaybackCaptureActive = false;
     private static volatile boolean sPlaybackCaptureSilenced = false;
+    private static volatile String sPlaybackBlockedSource = "";
 
     static boolean isPlaybackCaptureActive() { return sPlaybackCaptureActive; }
     static boolean isPlaybackCaptureSilenced() { return sPlaybackCaptureActive && sPlaybackCaptureSilenced; }
+    static String playbackBlockedSource() { return isPlaybackCaptureSilenced() ? sPlaybackBlockedSource : ""; }
+
+    private String detectBlockedPlaybackSource() {
+        Context ctx = context != null ? context : ObsHost.getAppContext();
+        if (ctx == null) return "";
+        try {
+            AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return "";
+            String bestLabel = "";
+            boolean explicitBlock = false;
+            List<AudioPlaybackConfiguration> configs = am.getActivePlaybackConfigurations();
+            if (configs != null) {
+                for (AudioPlaybackConfiguration cfg : configs) {
+                    if (cfg == null) continue;
+                    AudioAttributes attrs = cfg.getAudioAttributes();
+                    if (attrs == null) continue;
+                    int usage = attrs.getUsage();
+                    String label;
+                    switch (usage) {
+                        case AudioAttributes.USAGE_GAME:
+                            label = "el juego abierto";
+                            break;
+                        case AudioAttributes.USAGE_MEDIA:
+                            label = "la app multimedia activa";
+                            break;
+                        case AudioAttributes.USAGE_VOICE_COMMUNICATION:
+                        case AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING:
+                            label = "la llamada o chat de voz";
+                            break;
+                        case AudioAttributes.USAGE_ASSISTANT:
+                            label = "el asistente de voz";
+                            break;
+                        case AudioAttributes.USAGE_UNKNOWN:
+                            label = "la app que reproduce audio";
+                            break;
+                        default:
+                            continue;
+                    }
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        int policy = attrs.getAllowedCapturePolicy();
+                        if (policy == AudioAttributes.ALLOW_CAPTURE_BY_NONE
+                                || policy == AudioAttributes.ALLOW_CAPTURE_BY_SYSTEM) {
+                            explicitBlock = true;
+                            bestLabel = label;
+                            break;
+                        }
+                    }
+                    if (bestLabel.isEmpty()) bestLabel = label;
+                }
+            }
+            if (explicitBlock || !bestLabel.isEmpty()) return bestLabel;
+            if (am.isMusicActive()) return "la app que reproduce audio";
+        } catch (Throwable ignored) {}
+        return "";
+    }
 
     AudioCaptureController(MediaProjection projection, Runnable failure) {
         this(null, projection, "default", failure);
@@ -479,10 +536,12 @@ final class AudioCaptureController {
         AudioTimestamp timestamp = new AudioTimestamp();
         long framesRead = 0;
         long silentPlaybackFrames = 0;
+        long lastSilenceCheckMs = 0L;
         boolean loggedSilence = false;
         if (kind == 3) {
             sPlaybackCaptureActive = true;
             sPlaybackCaptureSilenced = false;
+            sPlaybackBlockedSource = "";
         }
         try {
             while (running) {
@@ -507,14 +566,26 @@ final class AudioCaptureController {
                     if (anySignal) {
                         silentPlaybackFrames = 0;
                         sPlaybackCaptureSilenced = false;
+                        sPlaybackBlockedSource = "";
                         loggedSilence = false;
                     } else {
                         silentPlaybackFrames += frames;
                         if (silentPlaybackFrames >= (long) sampleRate * 3L) {
-                            sPlaybackCaptureSilenced = true;
-                            if (!loggedSilence) {
-                                loggedSilence = true;
-                                Log.w("ObsAudio", "AudioPlaybackCapture sustained digital silence (>3s): target app may disallow playback capture.");
+                            long nowMs = android.os.SystemClock.elapsedRealtime();
+                            if (nowMs - lastSilenceCheckMs >= 1500L) {
+                                lastSilenceCheckMs = nowMs;
+                                String blockedSource = detectBlockedPlaybackSource();
+                                if (!blockedSource.isEmpty()) {
+                                    sPlaybackBlockedSource = blockedSource;
+                                    sPlaybackCaptureSilenced = true;
+                                    if (!loggedSilence) {
+                                        loggedSilence = true;
+                                        Log.w("ObsAudio", "AudioPlaybackCapture sustained digital silence (>3s) while active playback detected (" + blockedSource + "): target app disallows playback capture.");
+                                    }
+                                } else {
+                                    sPlaybackCaptureSilenced = false;
+                                    sPlaybackBlockedSource = "";
+                                }
                             }
                         }
                     }
@@ -527,6 +598,7 @@ final class AudioCaptureController {
             if (kind == 3) {
                 sPlaybackCaptureActive = false;
                 sPlaybackCaptureSilenced = false;
+                sPlaybackBlockedSource = "";
             }
             synchronized (lifecycle) {
                 // stop() may time out while a blocking AudioRecord read is unwinding.

@@ -38,6 +38,8 @@
 -keep class org.obsandroid.port.StreamQuickTileService { *; }
 -keep class org.obsandroid.port.RecordQuickTileService { *; }
 -keep class org.obsandroid.port.ReplayQuickTileService { *; }
+-keep class org.obsandroid.port.OnDemandModuleManager { *; }
+-dontwarn com.google.android.play.core.**
 
 # Keep native methods everywhere
 -keepclasseswithmembernames,includedescriptorclasses class * {

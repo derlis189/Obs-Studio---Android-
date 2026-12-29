@@ -6,6 +6,7 @@
 /android/.kotlin/
 /android/build/
 /android/app/build/
+/android/feature_*/build/
 /android/compose-studio/build/
 /android/app/.cxx/
 /android/app/src/main/assets/libobs/

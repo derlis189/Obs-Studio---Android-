@@ -126,6 +126,12 @@ public final class FlutterStudioActivity extends FlutterActivity {
     }
 
     @Override
+    protected void attachBaseContext(android.content.Context newBase) {
+        super.attachBaseContext(newBase);
+        try { com.google.android.play.core.splitcompat.SplitCompat.installActivity(this); } catch (Throwable ignored) {}
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         sForeground = true;
         ObsHost.setActiveActivity(this);
@@ -698,8 +704,27 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 ObsHost.pickRecordingDirectory(path -> result.success(path));
                 break;
 
+            case "getOnDemandModules":
+                result.success(OnDemandModuleManager.getModulesStatusJson(this));
+                break;
+
+            case "installOnDemandModule": {
+                final String moduleId = call.argument("moduleId");
+                OnDemandModuleManager.requestInstall(this, moduleId, (ok, msg) -> runOnUiThread(() -> {
+                    Map<String, Object> resp = new HashMap<>();
+                    resp.put("ok", ok);
+                    resp.put("message", msg);
+                    result.success(resp);
+                }));
+                break;
+            }
+
             case "switchToQt":
                 if (mSwitchingMode) { result.error("busy", "Ya se está cambiando la interfaz", null); break; }
+                if (!OnDemandModuleManager.isModuleReady(this, OnDemandModuleManager.MODULE_QT)) {
+                    result.error("module_missing", "El módulo Escritorio (Qt) aún no está descargado. Descárgalo desde Ajustes → Módulos bajo demanda.", null);
+                    break;
+                }
                 mSwitchingMode = true;
                 shutdownAndSwitchToMode("qt", result);
                 break;

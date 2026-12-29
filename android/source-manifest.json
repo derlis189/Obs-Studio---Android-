@@ -674,11 +674,11 @@
     },
     {
       "path": "shared/media-playback/media-playback/decode.c",
-      "sha256Lf": "69077ef2be105d8f9592cae263f3d619b7a04fdf0d7bcf66408dfb2d4ed095e1"
+      "sha256Lf": "6ca353f48265b7f745947d60c3aa076b7b8a7015cfb864e7a611e4f9fd16c95e"
     },
     {
       "path": "shared/media-playback/media-playback/decode.h",
-      "sha256Lf": "658d52c98372702e8f09b6ea12db608fe87b33a01ff1a4904b222cf7c2e596d5"
+      "sha256Lf": "638069049c294a9d49e7b707bec73ab21ef1cb15ef94f80971add128434eefd7"
     },
     {
       "path": "shared/media-playback/media-playback/media-playback.h",

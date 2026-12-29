@@ -11,3 +11,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ObsAndroidPort"
 include(":app")
+val obsDynamicFeatures = providers.gradleProperty("obsDynamicFeatures").map(String::toBoolean).orElse(false).get()
+if (obsDynamicFeatures) {
+    include(":feature_qt", ":feature_vlc", ":feature_ai", ":feature_ndi")
+}

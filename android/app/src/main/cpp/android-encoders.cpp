@@ -655,6 +655,7 @@ struct Encoder {
     uint32_t thermal_check_frames{0};
     std::string codec_name;
     bool hardware{true};
+    bool is_cpu_sw{false};
     bool budget_reserved{false};
     bool counted_surface{false};
     bool counted_buffer{false};
@@ -894,6 +895,9 @@ struct Encoder {
                                  : "No hay códec software CPU compatible con los ajustes seleccionados");
         codec_name = choice.value("codec", "");
         hdr10_profile = choice.value("hdr10_profile", 0);
+        if (choice.contains("bitrate_mode")) {
+            bitrate_mode = choice.value("bitrate_mode", bitrate_mode);
+        }
         const int max_br_bps = choice.value("max_bitrate", 0);
         if (max_br_bps >= 500000) max_codec_bitrate_kbps = max_br_bps / 1000;
         const int limit = choice.value("max_instances", 1);
@@ -904,7 +908,8 @@ struct Encoder {
             ++count;
             budget_reserved = true;
         }
-        blog(LOG_INFO, "[android-encoder] Verified hardware codec %s; Surface %ux%u; concurrency hint=%d", codec_name.c_str(), width, height, limit);
+        blog(LOG_INFO, "[android-encoder] Verified %s codec %s; Surface %ux%u mode=%d; concurrency hint=%d",
+             hardware ? "hardware" : "software-CPU", codec_name.c_str(), width, height, bitrate_mode, limit);
         if (!codec_name.empty()) codec = AMediaCodec_createCodecByName(codec_name.c_str());
         if (!codec) {
             reset_codec(); // Release the concurrency reservation before a later retry.
@@ -1085,16 +1090,49 @@ struct Encoder {
         if (started) reset_codec();
         if (!audio && !hardware) return fail("Video codec must be hardware accelerated");
         const char *mime = mime_type();
-        if (!audio && !codec_name.empty()) {
-            std::lock_guard<std::mutex> lock(codec_budget_mutex);
-            ++active_codec_counts[codec_name];
-            budget_reserved = true;
-        }
-        if (!codec_name.empty()) {
+        if (!audio) {
+            if (!resolve_video_params()) return fail("Invalid encoder video dimensions");
+            max_codec_bitrate_kbps = 0;
+            nlohmann::json req{{"mime", mime}, {"width", width}, {"height", height},
+                {"fps", double(fps_num) / std::max(1u, fps_den)}, {"bitrate", configured_bitrate() * 1000},
+                {"mode", bitrate_mode}, {"codec", codec_name}, {"hardware", true},
+                {"surface", false}, {"hdr10", hdr_10bit}};
+            char selected[1024] = {};
+            if (!obs_android_select_video_codec(req.dump().c_str(), selected, sizeof(selected)))
+                return fail("No se pudieron verificar las capacidades MediaCodec de Android");
+            auto choice = nlohmann::json::parse(selected, nullptr, false);
+            if ((choice.is_discarded() || !choice.contains("codec")) && hdr_10bit) {
+                hdr_10bit = false;
+                req["hdr10"] = false;
+                std::memset(selected, 0, sizeof(selected));
+                if (obs_android_select_video_codec(req.dump().c_str(), selected, sizeof(selected))) {
+                    choice = nlohmann::json::parse(selected, nullptr, false);
+                }
+            }
+            if (choice.is_discarded() || !choice.contains("codec"))
+                return fail("No hay codificador hardware compatible con buffers YUV");
+            codec_name = choice.value("codec", "");
+            hdr10_profile = choice.value("hdr10_profile", 0);
+            if (choice.contains("bitrate_mode")) bitrate_mode = choice.value("bitrate_mode", bitrate_mode);
+            if (choice.contains("color_format")) color_format = choice.value("color_format", color_format);
+            const int max_br_bps = choice.value("max_bitrate", 0);
+            if (max_br_bps >= 500000) max_codec_bitrate_kbps = max_br_bps / 1000;
+            const int limit = choice.value("max_instances", 1);
+            {
+                std::lock_guard<std::mutex> lock(codec_budget_mutex);
+                int &count = active_codec_counts[codec_name];
+                if (count >= limit) return fail("Límite de codificadores hardware simultáneos alcanzado");
+                ++count;
+                budget_reserved = true;
+            }
             codec = AMediaCodec_createCodecByName(codec_name.c_str());
-        }
-        if (!codec) {
-            codec = AMediaCodec_createEncoderByType(mime);
+        } else {
+            if (!codec_name.empty()) {
+                codec = AMediaCodec_createCodecByName(codec_name.c_str());
+            }
+            if (!codec) {
+                codec = AMediaCodec_createEncoderByType(mime);
+            }
         }
         if (!codec) {
             reset_codec();
@@ -1288,7 +1326,7 @@ struct Encoder {
         allow_thermal_bitrate.store(obs_data_get_bool(settings, "android_thermal_bitrate"), std::memory_order_release);
         int64_t aprof = obs_data_get_int(settings, "aac_profile");
         if (aprof == 2 || aprof == 5) aac_profile = int32_t(aprof);
-        hardware = obs_data_get_bool(settings, "hardware");
+        hardware = audio ? obs_data_get_bool(settings, "hardware") : !is_cpu_sw;
         planar = color_format == 19;
     }
 };
@@ -1309,7 +1347,7 @@ void *create(obs_data_t *settings, obs_encoder_t *obs) {
     const char *id = obs_encoder_get_id(obs);
     encoder->av1 = (!encoder->audio && id && std::strcmp(id, "android_mediacodec_av1") == 0);
     encoder->hevc = (!encoder->audio && id && std::strcmp(id, "android_mediacodec_hevc") == 0);
-    const bool is_cpu_sw = (!encoder->audio && id && std::strcmp(id, "android_cpu_h264") == 0);
+    encoder->is_cpu_sw = (!encoder->audio && id && std::strcmp(id, "android_cpu_h264") == 0);
     encoder->bitrate_kbps = encoder->audio ? 160 : 2500;
     encoder->apply_settings(settings);
     if (encoder->audio) {
@@ -1336,7 +1374,7 @@ void *create(obs_data_t *settings, obs_encoder_t *obs) {
         encoder->extra = {uint8_t((asc >> 8) & 0xFF), uint8_t(asc & 0xFF)};
         encoder->extra_ready.store(true, std::memory_order_release);
     }
-    if (is_cpu_sw) encoder->hardware = false;
+    if (encoder->is_cpu_sw) encoder->hardware = false;
     const char *explicit_codec = obs_data_get_string(settings, "codec_name");
     bool has_explicit_codec = explicit_codec && *explicit_codec && strcmp(explicit_codec, "auto") != 0;
     if (has_explicit_codec && encoder->audio) {

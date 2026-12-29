@@ -16,14 +16,12 @@ final class NativeBridge {
      */
     static synchronized boolean ensureVlcLoaded() {
         if (sVlcLoaded) return true;
-        try {
-            System.loadLibrary("vlc");
+        if (OnDemandModuleManager.loadNativeLibrary(ObsHost.getAppContext(), "vlc")) {
             sVlcLoaded = true;
             return true;
-        } catch (UnsatisfiedLinkError e) {
-            android.util.Log.w("ObsVlc", "libvlc preload unavailable: " + e.getMessage());
-            return false;
         }
+        android.util.Log.w("ObsVlc", "libvlc preload unavailable (module not installed or excluded)");
+        return false;
     }
     static native void configurePaths(String files, String data, String libraries);
     static native void registerCaptureHost(Class<?> hostClass);

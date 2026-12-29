@@ -227,6 +227,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   String _lastShownStreamErrorText = '';
   bool _streamErrorDialogOpen = false;
 
+  // Compact non-intrusive screen-authorization & silent-audio notice state
+  bool _screenAuthDismissed = false;
+  Timer? _screenAuthHideTimer;
+  String _lastScreenAuthScene = '';
+  bool _playbackSilenceDismissed = false;
+  Timer? _playbackSilenceHideTimer;
+
   TcPalette get _tc => TcThemeController.instance.palette;
   ObsThemePalette get _p => TcThemeController.instance.obsPalette;
 
@@ -742,11 +749,55 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         !next.reconnecting &&
         incomingErr.isEmpty &&
         _activeStreamError.isNotEmpty;
+    final bool prevNeedsScreenAuth = !const [
+      'stopped',
+      'active',
+    ].contains(_state.screenCaptureStatus);
+    final bool nextNeedsScreenAuth = !const [
+      'stopped',
+      'active',
+    ].contains(next.screenCaptureStatus);
+    final bool screenSceneSwitched =
+        nextNeedsScreenAuth &&
+        next.activeScene.isNotEmpty &&
+        next.activeScene != _lastScreenAuthScene;
+    bool screenAuthChanged = false;
+    if (!nextNeedsScreenAuth) {
+      _screenAuthHideTimer?.cancel();
+      _screenAuthHideTimer = null;
+      _lastScreenAuthScene = '';
+      if (_screenAuthDismissed) {
+        _screenAuthDismissed = false;
+        screenAuthChanged = true;
+      }
+    } else if (!prevNeedsScreenAuth || screenSceneSwitched) {
+      _lastScreenAuthScene = next.activeScene;
+      _screenAuthDismissed = false;
+      screenAuthChanged = true;
+      _scheduleScreenAuthAutoHide();
+    }
+
+    bool silenceNoticeChanged = false;
+    if (!next.playbackSilenced) {
+      _playbackSilenceHideTimer?.cancel();
+      _playbackSilenceHideTimer = null;
+      if (_playbackSilenceDismissed) {
+        _playbackSilenceDismissed = false;
+        silenceNoticeChanged = true;
+      }
+    } else if (!_state.playbackSilenced) {
+      _playbackSilenceDismissed = false;
+      silenceNoticeChanged = true;
+      _schedulePlaybackSilenceAutoHide();
+    }
+
     final editorChanged =
         next.editorState != _state.editorState ||
         extra != _extraActiveStreams ||
         isNewStreamError ||
         clearBanner ||
+        screenAuthChanged ||
+        silenceNoticeChanged ||
         (selected != null && !keepSelection);
     if (editorChanged) {
       setState(() {
@@ -933,6 +984,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     _pcProgramShot.dispose();
     _pcPreviewShot.dispose();
     _vuTimer?.cancel();
+    _screenAuthHideTimer?.cancel();
+    _playbackSilenceHideTimer?.cancel();
     unawaited(_vuSub?.cancel());
     _audioLevels.dispose();
     _statusBarState.dispose();
@@ -3395,38 +3448,161 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     );
   }
 
-  Widget _buildScreenCaptureBanner() => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-    decoration: BoxDecoration(
-      color: _tc.panelBlack.withValues(alpha: 0.94),
-      borderRadius: BorderRadius.circular(TcUi.sectionRadius),
-      border: Border.all(color: _tc.statusWarn),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(Icons.screen_share_rounded, size: 17, color: _tc.statusWarn),
-        const SizedBox(width: 8),
-        const Flexible(
-          child: Text(
-            'La fuente Pantalla necesita autorización',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+  void _scheduleScreenAuthAutoHide() {
+    _screenAuthHideTimer?.cancel();
+    _screenAuthHideTimer = Timer(const Duration(seconds: 8), () {
+      if (!mounted) return;
+      if (!_screenAuthDismissed) {
+        setState(() => _screenAuthDismissed = true);
+      }
+    });
+  }
+
+  void _schedulePlaybackSilenceAutoHide() {
+    _playbackSilenceHideTimer?.cancel();
+    _playbackSilenceHideTimer = Timer(const Duration(seconds: 12), () {
+      if (!mounted) return;
+      if (!_playbackSilenceDismissed) {
+        setState(() => _playbackSilenceDismissed = true);
+      }
+    });
+  }
+
+  Widget _buildScreenCaptureChip() {
+    final requesting = _state.screenCaptureStatus == 'requesting';
+    return Material(
+      key: const ValueKey('screen-auth-compact-chip'),
+      color: _tc.panelBlack.withValues(alpha: 0.88),
+      shape: StadiumBorder(
+        side: BorderSide(color: _tc.statusWarn.withValues(alpha: 0.85)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            borderRadius: const BorderRadius.horizontal(
+              left: Radius.circular(999),
+            ),
+            onTap: requesting ? null : _bridge.requestScreenCapture,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(9, 4, 6, 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.screen_share_rounded,
+                    size: 13,
+                    color: _tc.statusWarn,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    requesting ? 'Pantalla…' : 'Pantalla · Activar',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _tc.textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
-        ),
-        const SizedBox(width: 8),
-        TextButton(
-          onPressed: _state.screenCaptureStatus == 'requesting'
-              ? null
-              : _bridge.requestScreenCapture,
-          child: Text(
-            _state.screenCaptureStatus == 'requesting'
-                ? 'Esperando...'
-                : 'Activar',
+          InkWell(
+            key: const ValueKey('screen-auth-dismiss'),
+            borderRadius: const BorderRadius.horizontal(
+              right: Radius.circular(999),
+            ),
+            onTap: () {
+              _screenAuthHideTimer?.cancel();
+              setState(() => _screenAuthDismissed = true);
+            },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
+              child: Icon(
+                Icons.close_rounded,
+                size: 13,
+                color: _tc.textSecondary,
+              ),
+            ),
           ),
-        ),
-      ],
-    ),
-  );
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPlaybackSilencedChip() {
+    final src = _state.playbackBlockedSource.trim();
+    final shortText = src.isNotEmpty
+        ? 'Audio interno bloqueado ($src)'
+        : 'Audio interno bloqueado por la app abierta';
+    return Material(
+      key: const ValueKey('playback-silenced-chip'),
+      color: _tc.panelBlack.withValues(alpha: 0.9),
+      shape: StadiumBorder(
+        side: BorderSide(color: _tc.statusWarn.withValues(alpha: 0.9)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            borderRadius: const BorderRadius.horizontal(
+              left: Radius.circular(999),
+            ),
+            onTap: () {
+              _showSnack(
+                'Android bloquea el audio interno de ${src.isNotEmpty ? src : "la app abierta"} por política DRM/privacidad. Usa el micrófono o una app que permita captura interna.',
+                isError: true,
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(9, 4, 6, 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.volume_off_rounded,
+                    size: 13,
+                    color: _tc.statusWarn,
+                  ),
+                  const SizedBox(width: 5),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 250),
+                    child: Text(
+                      shortText,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: _tc.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          InkWell(
+            key: const ValueKey('playback-silenced-dismiss'),
+            borderRadius: const BorderRadius.horizontal(
+              right: Radius.circular(999),
+            ),
+            onTap: () {
+              _playbackSilenceHideTimer?.cancel();
+              setState(() => _playbackSilenceDismissed = true);
+            },
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
+              child: Icon(
+                Icons.close_rounded,
+                size: 13,
+                color: _tc.textSecondary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   // ===========================================================================
   // MAIN BUILD — TC STUDIO FULLSCREEN PRODUCTION CONSOLE
@@ -3765,24 +3941,35 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   ),
                                 ),
 
-                                // 3. SCREEN CAPTURE PERMISSION BANNER (IF NEEDED)
-                                if (!const [
-                                  'stopped',
-                                  'active',
-                                ].contains(_state.screenCaptureStatus))
+                                // 3. COMPACT STATUS-BAR CHIPS (SCREEN AUTH & SILENT INTERNAL AUDIO)
+                                if ((!const [
+                                      'stopped',
+                                      'active',
+                                    ].contains(_state.screenCaptureStatus) &&
+                                        !_screenAuthDismissed) ||
+                                    (_state.playbackSilenced &&
+                                        !_playbackSilenceDismissed))
                                   Positioned(
-                                    left: portrait ? 12 : 60,
-                                    right: portrait ? 12 : 60,
+                                    left: portrait ? 10 : 62,
                                     top: portrait
-                                        ? productionMenuTop +
-                                              (_activeCameraSource != null
-                                                  ? 72
-                                                  : 48)
-                                        : (_activeCameraSource != null
-                                              ? 64
-                                              : 38),
-                                    child: Center(
-                                      child: _buildScreenCaptureBanner(),
+                                        ? productionMenuTop + 44
+                                        : 6,
+                                    child: Wrap(
+                                      spacing: 6,
+                                      runSpacing: 4,
+                                      children: [
+                                        if (!const [
+                                              'stopped',
+                                              'active',
+                                            ].contains(
+                                              _state.screenCaptureStatus,
+                                            ) &&
+                                            !_screenAuthDismissed)
+                                          _buildScreenCaptureChip(),
+                                        if (_state.playbackSilenced &&
+                                            !_playbackSilenceDismissed)
+                                          _buildPlaybackSilencedChip(),
+                                      ],
                                     ),
                                   ),
 

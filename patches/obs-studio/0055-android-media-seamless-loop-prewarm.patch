@@ -1,0 +1,227 @@
+diff --git a/shared/media-playback/media-playback/decode.h b/shared/media-playback/media-playback/decode.h
+--- a/shared/media-playback/media-playback/decode.h
++++ b/shared/media-playback/media-playback/decode.h
+@@ -92,6 +92,18 @@ struct mp_decode {
+ 	bool android_mc_active;
+ 	bool android_mc_failed;
+ 	bool android_mc_logged;
++	/* Seamless-loop prewarm: a spare, already started MediaCodec + AImageReader
++	 * is created on a helper thread as soon as the demuxer reaches EOF on a
++	 * looping local file, so the Qualcomm-safe recreate at the loop point
++	 * becomes a pointer swap instead of a blocking codec allocation. */
++	void *android_spare_mc;
++	void *android_spare_reader;
++	uint8_t *android_csd;
++	int android_csd_size;
++	int android_fps;
++	const char *android_mime;
++	pthread_t android_prewarm_thread;
++	bool android_prewarm_running;
+ #endif
+ };
+ 
+diff --git a/shared/media-playback/media-playback/decode.c b/shared/media-playback/media-playback/decode.c
+--- a/shared/media-playback/media-playback/decode.c
++++ b/shared/media-playback/media-playback/decode.c
+@@ -322,6 +322,102 @@ static bool android_mc_update_format(struct mp_decode *d, AMediaFormat *fmt)
+ 	return true;
+ }
+ 
++/* Creates a started zero-copy OES decoder bound to a fresh AImageReader.
++ * Returns 0 on success, 1 if no decoder could be created, 2 if the OES
++ * reader/configure path failed (caller disables OES for this stream). */
++static int android_mc_create_oes(const char *mime, int w, int h, int fps, const uint8_t *csd, int csd_size,
++				 AMediaCodec **out_mc, struct mp_android_reader_ref **out_ref)
++{
++	*out_mc = NULL;
++	*out_ref = NULL;
++	AImageReader *reader = NULL;
++	ANativeWindow *win = NULL;
++	if (AImageReader_newWithUsage(w, h, AIMAGE_FORMAT_PRIVATE, AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, 5,
++				      &reader) != AMEDIA_OK ||
++	    !reader || AImageReader_getWindow(reader, &win) != AMEDIA_OK || !win) {
++		if (reader)
++			AImageReader_delete(reader);
++		return 2;
++	}
++	AMediaCodec *mc = AMediaCodec_createDecoderByType(mime);
++	if (!mc) {
++		AImageReader_delete(reader);
++		return 1;
++	}
++	AMediaFormat *fmt = AMediaFormat_new();
++	AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, mime);
++	AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, w);
++	AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, h);
++	if (fps > 0)
++		AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
++	if (csd && csd_size > 0)
++		AMediaFormat_setBuffer(fmt, "csd-0", (void *)csd, (size_t)csd_size);
++	media_status_t st = AMediaCodec_configure(mc, fmt, win, NULL, 0);
++	AMediaFormat_delete(fmt);
++	if (st != AMEDIA_OK || AMediaCodec_start(mc) != AMEDIA_OK) {
++		AMediaCodec_delete(mc);
++		AImageReader_delete(reader);
++		return 2;
++	}
++	struct mp_android_reader_ref *ref = bzalloc(sizeof(*ref));
++	ref->reader = reader;
++	ref->window = win;
++	atomic_init(&ref->refs, 1);
++	*out_mc = mc;
++	*out_ref = ref;
++	return 0;
++}
++
++static void *android_mc_prewarm_thread(void *arg)
++{
++	struct mp_decode *d = arg;
++	os_set_thread_name("mp_mc_prewarm");
++	AMediaCodec *mc = NULL;
++	struct mp_android_reader_ref *ref = NULL;
++	const AVCodecParameters *par = d->stream->codecpar;
++	if (android_mc_create_oes(d->android_mime, par->width, par->height, d->android_fps, d->android_csd,
++				  d->android_csd_size, &mc, &ref) == 0) {
++		d->android_spare_mc = mc;
++		d->android_spare_reader = ref;
++	}
++	return NULL;
++}
++
++static void android_mc_join_prewarm(struct mp_decode *d)
++{
++	if (d->android_prewarm_running) {
++		pthread_join(d->android_prewarm_thread, NULL);
++		d->android_prewarm_running = false;
++	}
++}
++
++static void android_mc_free_spare(struct mp_decode *d)
++{
++	android_mc_join_prewarm(d);
++	if (d->android_spare_mc) {
++		AMediaCodec *mc = (AMediaCodec *)d->android_spare_mc;
++		AMediaCodec_stop(mc);
++		AMediaCodec_delete(mc);
++		d->android_spare_mc = NULL;
++	}
++	if (d->android_spare_reader) {
++		mp_android_reader_release((struct mp_android_reader_ref *)d->android_spare_reader);
++		d->android_spare_reader = NULL;
++	}
++}
++
++/* Looping local files always hit EOS, and Qualcomm C2 requires a full codec
++ * recreate after EOS. Build the replacement decoder in the background while
++ * the tail of the clip is still being drained/displayed. */
++static void android_mc_start_prewarm(struct mp_decode *d)
++{
++	if (d->audio || !d->android_mc_active || !d->android_oes_mode || d->android_prewarm_running ||
++	    d->android_spare_mc || !d->android_mime || !d->m->looping || !d->m->is_local_file)
++		return;
++	if (pthread_create(&d->android_prewarm_thread, NULL, android_mc_prewarm_thread, d) == 0)
++		d->android_prewarm_running = true;
++}
++
+ static bool android_mc_try_init(struct mp_decode *d)
+ {
+ 	if (d->audio || d->m->full_decode || d->android_mc_failed || !d->stream || !d->stream->codecpar)
+@@ -382,44 +478,32 @@ static bool android_mc_try_init(struct mp_decode *d)
+ 	struct mp_android_reader_ref *reader_ref = NULL;
+ 	bool oes_mode = false;
+ 
++	/* Remember codec config so a seamless-loop spare decoder can be prewarmed.
++	 * Join first: the prewarm thread reads android_csd. */
++	android_mc_join_prewarm(d);
++	bfree(d->android_csd);
++	d->android_csd = (csd && csd_size > 0) ? bmemdup(csd, (size_t)csd_size) : NULL;
++	d->android_csd_size = d->android_csd ? csd_size : 0;
++	d->android_fps = fps;
++	d->android_mime = mime;
++
+ 	/* Tier 1: Zero-Copy AImageReader (AHardwareBuffer -> EGLImage -> GL_TEXTURE_EXTERNAL_OES) */
+ 	if (d->m->v_oes_cb && !d->android_oes_failed) {
+-		AImageReader *reader = NULL;
+-		ANativeWindow *win = NULL;
+-		if (AImageReader_newWithUsage(par->width, par->height, AIMAGE_FORMAT_PRIVATE,
+-					      AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, 5, &reader) == AMEDIA_OK &&
+-		    reader && AImageReader_getWindow(reader, &win) == AMEDIA_OK && win) {
+-			mc = AMediaCodec_createDecoderByType(mime);
+-			if (mc) {
+-				AMediaFormat *fmt = AMediaFormat_new();
+-				AMediaFormat_setString(fmt, AMEDIAFORMAT_KEY_MIME, mime);
+-				AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_WIDTH, par->width);
+-				AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_HEIGHT, par->height);
+-				if (fps > 0)
+-					AMediaFormat_setInt32(fmt, AMEDIAFORMAT_KEY_FRAME_RATE, fps);
+-				if (csd && csd_size > 0)
+-					AMediaFormat_setBuffer(fmt, "csd-0", (void *)csd, (size_t)csd_size);
+-				media_status_t st = AMediaCodec_configure(mc, fmt, win, NULL, 0);
+-				AMediaFormat_delete(fmt);
+-				if (st == AMEDIA_OK && AMediaCodec_start(mc) == AMEDIA_OK) {
+-					reader_ref = bzalloc(sizeof(*reader_ref));
+-					reader_ref->reader = reader;
+-					reader_ref->window = win;
+-					atomic_init(&reader_ref->refs, 1);
+-					oes_mode = true;
+-				} else {
+-					AMediaCodec_delete(mc);
+-					mc = NULL;
+-					AImageReader_delete(reader);
+-					d->android_oes_failed = true;
+-				}
+-			} else {
+-				AImageReader_delete(reader);
+-			}
++		android_mc_join_prewarm(d);
++		if (d->android_spare_mc && d->android_spare_reader) {
++			mc = (AMediaCodec *)d->android_spare_mc;
++			reader_ref = (struct mp_android_reader_ref *)d->android_spare_reader;
++			d->android_spare_mc = NULL;
++			d->android_spare_reader = NULL;
++			oes_mode = true;
+ 		} else {
+-			if (reader)
+-				AImageReader_delete(reader);
+-			d->android_oes_failed = true;
++			android_mc_free_spare(d);
++			int rc = android_mc_create_oes(mime, par->width, par->height, fps, csd, csd_size, &mc,
++						       &reader_ref);
++			if (rc == 0)
++				oes_mode = true;
++			else if (rc == 2)
++				d->android_oes_failed = true;
+ 		}
+ 	}
+ 
+@@ -488,6 +572,7 @@ static bool android_mc_try_init(struct mp_decode *d)
+ 
+ static bool android_mc_fallback_to_sw(struct mp_decode *d)
+ {
++	android_mc_free_spare(d);
+ 	android_mc_free(d);
+ 	d->android_mc_failed = true;
+ 	if (!d->decoder) {
+@@ -1071,7 +1156,10 @@ void mp_decode_free(struct mp_decode *d)
+ #ifdef __ANDROID__
+ 	av_frame_free(&d->android_alpha_frame);
+ 	avcodec_free_context(&d->android_alpha_decoder);
++	android_mc_free_spare(d);
+ 	android_mc_free(d);
++	bfree(d->android_csd);
++	d->android_csd = NULL;
+ #endif
+ 	av_packet_free(&d->pkt);
+ 	av_packet_free(&d->orig_pkt);
+@@ -1207,6 +1295,11 @@ bool mp_decode_next(struct mp_decode *d)
+ 
+ 	d->frame_ready = false;
+ 
++#ifdef __ANDROID__
++	if (eof)
++		android_mc_start_prewarm(d);
++#endif
++
+ 	if (!eof && !d->packets.size)
+ 		return true;
+ 

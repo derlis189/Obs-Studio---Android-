@@ -51,6 +51,12 @@ public final class BgSegmenterManager {
             // Initialize MediaPipe/TFLite GPU delegate off the OBS render thread so opening the filter never stalls frames.
             this.executor.execute(() -> {
                 if (closed.get()) return;
+                if (!OnDemandModuleManager.isModuleReady(appCtx, OnDemandModuleManager.MODULE_AI)) {
+                    Log.w(TAG, "AI feature module not installed yet; skipping ImageSegmenter init");
+                    initFailed.set(true);
+                    return;
+                }
+                OnDemandModuleManager.loadNativeLibrary(appCtx, "mediapipe_tasks_jni");
                 ImageSegmenter created = null;
                 try {
                     BaseOptions gpuBase = BaseOptions.builder()

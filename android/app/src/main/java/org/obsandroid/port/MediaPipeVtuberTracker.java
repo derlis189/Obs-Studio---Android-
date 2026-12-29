@@ -221,6 +221,8 @@ final class MediaPipeVtuberTracker {
     }
 
     private static FaceLandmarker createFaceLandmarker(Context app, boolean useGpu) {
+        if (!OnDemandModuleManager.isModuleReady(app, OnDemandModuleManager.MODULE_AI)) return null;
+        OnDemandModuleManager.loadNativeLibrary(app, "mediapipe_tasks_jni");
         try {
             BaseOptions base = BaseOptions.builder()
                 .setModelAssetPath(FACE_MODEL)

@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 package org.obsandroid.port;
 
+import android.content.Context;
 import android.system.Os;
 import android.util.Log;
+import com.google.android.play.core.splitcompat.SplitCompat;
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /** Configure profiling before either Qt or Flutter loads native libraries. */
 public final class ObsApplication extends org.qtproject.qt.android.bindings.QtApplication {
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        try { SplitCompat.install(this); } catch (Throwable ignored) {}
+    }
+
     private static volatile CountDownLatch sPreloadLatch = new CountDownLatch(0);
     private static volatile boolean sFfmpegLoaded = false;
 

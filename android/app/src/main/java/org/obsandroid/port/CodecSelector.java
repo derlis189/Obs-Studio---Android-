@@ -16,6 +16,21 @@ final class CodecSelector {
         return cached;
     }
 
+    private static boolean isSoftwareCodecName(String name) {
+        if (name == null) return true;
+        String lower = name.toLowerCase(java.util.Locale.ROOT);
+        return lower.startsWith("c2.android.")
+            || lower.startsWith("omx.google.")
+            || lower.contains(".sw.");
+    }
+
+    private static int hardwareCodecRank(MediaCodecInfo codec) {
+        String lower = codec.getName().toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("c2.") && !isSoftwareCodecName(lower)) return 0;
+        if (lower.startsWith("omx.") && !isSoftwareCodecName(lower)) return 1;
+        return 2;
+    }
+
     static String videoConfig(String json) {
         JSONObject out = new JSONObject();
         try {
@@ -26,65 +41,113 @@ final class CodecSelector {
             int bitrate = req.getInt("bitrate");
             int mode = req.getInt("mode");
             boolean wantHardware = req.optBoolean("hardware", true);
+            boolean wantSurface = req.optBoolean("surface", true);
             boolean wantHdr10 = req.optBoolean("hdr10", false);
             String requested = req.optString("codec", "");
-            for (MediaCodecInfo codec : getRegularCodecs()) {
-                if (!codec.isEncoder() || codec.isAlias()) continue;
-                if (wantHardware != codec.isHardwareAccelerated()) continue;
-                if (!requested.isEmpty() && !"auto".equals(requested) && !requested.equals(codec.getName())) continue;
-                try {
-                    MediaCodecInfo.CodecCapabilities caps = codec.getCapabilitiesForType(mime);
-                    MediaCodecInfo.VideoCapabilities vc = caps.getVideoCapabilities();
-                    if (vc == null) continue;
-                    if (wantHardware) {
-                        if (!vc.areSizeAndRateSupported(w, h, fps) || !vc.getBitrateRange().contains(bitrate)) continue;
-                    } else {
-                        // Android software H.264 (c2.android.avc.encoder) advertises nominal 30fps / 12Mbps caps
-                        // in XML even when it handles 1080p60 on flagship CPUs; check size and clamp bitrate.
-                        if (!vc.isSizeSupported(w, h)) continue;
-                    }
-                    boolean surface = false;
-                    boolean supportsP010 = false;
-                    for (int cf : caps.colorFormats) {
-                        if (cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) surface = true;
-                        if (cf == 0x36) supportsP010 = true; // COLOR_FormatYUVP010
-                    }
-                    if (!surface) continue;
-                    if (wantHardware && !caps.getEncoderCapabilities().isBitrateModeSupported(mode)) continue;
-                    int hdr10Profile = 0;
-                    if (wantHdr10 && caps.profileLevels != null) {
-                        for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
-                            if ("video/hevc".equals(mime)) {
-                                if (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10) {
-                                    hdr10Profile = pl.profile;
-                                    break;
-                                }
-                                if (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10) {
-                                    hdr10Profile = pl.profile;
-                                }
-                            } else if ("video/av01".equals(mime)) {
-                                if (pl.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10) {
-                                    hdr10Profile = pl.profile;
-                                    break;
-                                }
-                                if (pl.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10) {
-                                    hdr10Profile = pl.profile;
-                                }
+
+            // Prefer native Codec2 vendor hardware encoders over legacy OMX wrappers.
+            // Try the requested bitrate mode first; if a hardware VPU only exposes VBR,
+            // fall back to VBR on hardware rather than failing or falling back to CPU.
+            int[] modesToTry = (wantHardware && mode != MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+                ? new int[] { mode, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR }
+                : new int[] { mode };
+
+            for (int tryMode : modesToTry) {
+                MediaCodecInfo bestCodec = null;
+                MediaCodecInfo.CodecCapabilities bestCaps = null;
+                MediaCodecInfo.VideoCapabilities bestVc = null;
+                int bestRank = Integer.MAX_VALUE;
+                int bestHdr10Profile = 0;
+                int bestColorFormat = 0;
+                boolean bestP010 = false;
+
+                for (MediaCodecInfo codec : getRegularCodecs()) {
+                    if (!codec.isEncoder() || codec.isAlias()) continue;
+                    boolean isHw = codec.isHardwareAccelerated() && !isSoftwareCodecName(codec.getName());
+                    if (wantHardware != isHw) continue;
+                    if (!requested.isEmpty() && !"auto".equals(requested) && !requested.equals(codec.getName())) continue;
+                    try {
+                        MediaCodecInfo.CodecCapabilities caps = codec.getCapabilitiesForType(mime);
+                        MediaCodecInfo.VideoCapabilities vc = caps.getVideoCapabilities();
+                        if (vc == null) continue;
+                        if (wantHardware) {
+                            if (!vc.areSizeAndRateSupported(w, h, fps)) continue;
+                            if (bitrate < vc.getBitrateRange().getLower()) continue;
+                        } else {
+                            // Android software H.264 (c2.android.avc.encoder) advertises nominal 30fps / 12Mbps caps
+                            // in XML even when it handles 1080p60 on flagship CPUs; check size and clamp bitrate.
+                            if (!vc.isSizeSupported(w, h)) continue;
+                        }
+                        boolean surface = false;
+                        boolean supportsP010 = false;
+                        int yuvFormat = 0;
+                        for (int cf : caps.colorFormats) {
+                            if (cf == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) surface = true;
+                            if (cf == 0x36) supportsP010 = true; // COLOR_FormatYUVP010
+                            if (cf == 21) yuvFormat = 21; // NV12 preferred
+                            else if (cf == 19 && yuvFormat == 0) yuvFormat = 19; // I420 fallback
+                        }
+                        if (wantSurface) {
+                            if (!surface) continue;
+                        } else {
+                            if (wantHdr10 && supportsP010) {
+                                yuvFormat = 0x36;
+                            } else if (yuvFormat == 0) {
+                                continue;
                             }
                         }
-                        if (hdr10Profile == 0) continue;
-                    }
-                    out.put("codec", codec.getName());
-                    out.put("max_instances", Math.max(1, caps.getMaxSupportedInstances()));
-                    out.put("max_bitrate", vc.getBitrateRange().getUpper());
-                    out.put("hardware", codec.isHardwareAccelerated());
-                    if (hdr10Profile != 0) out.put("hdr10_profile", hdr10Profile);
-                    out.put("supports_p010", supportsP010);
+                        if (wantHardware && !caps.getEncoderCapabilities().isBitrateModeSupported(tryMode)) continue;
+                        int hdr10Profile = 0;
+                        if (wantHdr10 && caps.profileLevels != null) {
+                            for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels) {
+                                if ("video/hevc".equals(mime)) {
+                                    if (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10) {
+                                        hdr10Profile = pl.profile;
+                                        break;
+                                    }
+                                    if (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10) {
+                                        hdr10Profile = pl.profile;
+                                    }
+                                } else if ("video/av01".equals(mime)) {
+                                    if (pl.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10) {
+                                        hdr10Profile = pl.profile;
+                                        break;
+                                    }
+                                    if (pl.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10) {
+                                        hdr10Profile = pl.profile;
+                                    }
+                                }
+                            }
+                            if (hdr10Profile == 0) continue;
+                        }
+                        int rank = wantHardware ? hardwareCodecRank(codec) : 0;
+                        if (bestCodec == null || rank < bestRank) {
+                            bestCodec = codec;
+                            bestCaps = caps;
+                            bestVc = vc;
+                            bestRank = rank;
+                            bestHdr10Profile = hdr10Profile;
+                            bestColorFormat = yuvFormat;
+                            bestP010 = supportsP010;
+                            if (rank == 0) break;
+                        }
+                    } catch (IllegalArgumentException ignored) { }
+                }
+
+                if (bestCodec != null && bestCaps != null && bestVc != null) {
+                    out.put("codec", bestCodec.getName());
+                    out.put("max_instances", Math.max(1, bestCaps.getMaxSupportedInstances()));
+                    out.put("max_bitrate", bestVc.getBitrateRange().getUpper());
+                    out.put("hardware", wantHardware);
+                    out.put("bitrate_mode", tryMode);
+                    if (bestColorFormat != 0) out.put("color_format", bestColorFormat);
+                    if (bestHdr10Profile != 0) out.put("hdr10_profile", bestHdr10Profile);
+                    out.put("supports_p010", bestP010);
                     return out.toString();
-                } catch (IllegalArgumentException ignored) { }
+                }
             }
             out.put("error", wantHardware
-                ? "No hay codificador hardware Surface compatible con la resolución, FPS, bitrate y modo seleccionados"
+                ? "No hay codificador hardware compatible con la resolución, FPS, bitrate y modo seleccionados"
                 : "No hay codificador software CPU compatible con la resolución, FPS y bitrate seleccionados");
         } catch (Exception e) {
             try { out.put("error", "No se pudieron consultar las capacidades del codificador"); } catch (Exception ignored) { }

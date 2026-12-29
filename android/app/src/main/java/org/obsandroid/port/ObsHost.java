@@ -484,11 +484,17 @@ public final class ObsHost {
         Context ctx = getAppContext();
         long now = SystemClock.elapsedRealtime();
         String screenCapture = ScreenCaptureController.status();
+        boolean playbackSilenced = AudioCaptureController.isPlaybackCaptureSilenced();
+        String playbackBlockedSource = AudioCaptureController.playbackBlockedSource();
         DeviceHealthSample last = sDeviceHealth;
         if (last != null && now - last.sampledAt < DEVICE_HEALTH_SAMPLE_MS) {
-            if (screenCapture.equals(last.screenCapture)) return last.json;
+            if (screenCapture.equals(last.screenCapture) && !playbackSilenced) return last.json;
             try {
-                return new org.json.JSONObject(last.json).put("screen_capture", screenCapture).toString();
+                return new org.json.JSONObject(last.json)
+                    .put("screen_capture", screenCapture)
+                    .put("playback_silenced", playbackSilenced)
+                    .put("playback_blocked_source", playbackBlockedSource)
+                    .toString();
             } catch (org.json.JSONException ignored) { }
         }
         String json = sampleDeviceHealth(ctx, screenCapture);
@@ -597,6 +603,8 @@ public final class ObsHost {
             if (Float.isFinite(headroom)) result.put("thermal_headroom", headroom);
             result.put("thermal", thermal);
             result.put("screen_capture", screenCapture);
+            result.put("playback_silenced", AudioCaptureController.isPlaybackCaptureSilenced());
+            result.put("playback_blocked_source", AudioCaptureController.playbackBlockedSource());
             result.put("app_version", BuildConfig.VERSION_NAME);
             result.put("adaptive_performance", new org.json.JSONObject(NativeBridge.getPerformanceHintsStats()));
             org.json.JSONObject transfers = new org.json.JSONObject(NativeBridge.getGpuTransferStats());

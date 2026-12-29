@@ -64,6 +64,12 @@ public final class QtObsActivity extends QtActivity {
     private static volatile boolean sUserChoseQtForSession = false;
     private static volatile boolean sAutoLaunchedFlutter = false;
 
+    @Override
+    protected void attachBaseContext(Context newBase) {
+        super.attachBaseContext(newBase);
+        try { com.google.android.play.core.splitcompat.SplitCompat.installActivity(this); } catch (Throwable ignored) {}
+    }
+
     static void setUserChoseQtForSession(boolean choseQt) {
         sUserChoseQtForSession = choseQt;
     }

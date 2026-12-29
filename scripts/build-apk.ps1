@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 [CmdletBinding()]
 param([string]$SdkRoot, [string]$GradlePath, [string]$FlutterPath, [switch]$WithOmt, [switch]$WithSceneSwitcher, [switch]$WithNdi, [switch]$ExcludeProprietary, [switch]$AllowProprietaryRelease, [switch]$RegressionApp,
-      [switch]$WithMobilePlugins, [switch]$Bundle,
+      [switch]$WithMobilePlugins, [switch]$Bundle, [switch]$DynamicFeatures,
       [ValidateSet('Debug', 'Release')][string]$BuildType = 'Debug',
       [ValidateSet('OFF', 'GENERATE', 'USE')][string]$PgoMode = 'OFF', [string]$PgoProfile)
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -269,11 +269,10 @@ $buildIdentityHasher = [System.Security.Cryptography.SHA256]::Create()
 try { $buildRevision = [BitConverter]::ToString($buildIdentityHasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($buildIdentityText))).Replace('-', '').Substring(0, 12).ToLowerInvariant() }
 finally { $buildIdentityHasher.Dispose() }
 $assembleTask = if ($BuildType -eq 'Release') { ':app:assembleRelease' } else { ':app:assembleDebug' }
-$gradleTasks = @($assembleTask)
-if ($Bundle) {
-    $gradleTasks += if ($BuildType -eq 'Release') { ':app:bundleRelease' } else { ':app:bundleDebug' }
-}
+$bundleTask = if ($BuildType -eq 'Release') { ':app:bundleRelease' } else { ':app:bundleDebug' }
+$gradleTasks = if ($DynamicFeatures -and $Bundle) { @($bundleTask) } elseif ($Bundle) { @($assembleTask, $bundleTask) } else { @($assembleTask) }
 $gradleArgs = @('-p', (Join-Path $ProjectRoot 'android')) + $gradleTasks + @('--console=plain', "-PobsBuildRevision=$buildRevision")
+if ($DynamicFeatures) { $gradleArgs += '-PobsDynamicFeatures=true' }
 $gradleArgs += @("-PobsPgoMode=$PgoMode", "-PobsPgoProfile=$PgoProfile")
 if ($RegressionApp) { $gradleArgs += '-PegmRegressionApp=true' }
 if ($WithMobilePlugins) { $gradleArgs += '-PwithMobileVoice=true' }
@@ -327,8 +326,10 @@ if ($BuildType -eq 'Release') {
 } else {
     $apk = Join-Path $ProjectRoot 'android/app/build/outputs/apk/debug/app-debug.apk'
 }
-Write-Host "Built APK ($BuildType): $apk"
-Get-FileHash -LiteralPath $apk -Algorithm SHA256 | Select-Object Hash,Path
+if ($apk -and (Test-Path -LiteralPath $apk)) {
+    Write-Host "Built APK ($BuildType): $apk"
+    Get-FileHash -LiteralPath $apk -Algorithm SHA256 | Select-Object Hash,Path
+}
 if ($Bundle) {
     $aab = if ($BuildType -eq 'Release') {
         Join-Path $ProjectRoot 'android/app/build/outputs/bundle/release/app-release.aab'

@@ -161,6 +161,92 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Compact screen auth chip auto-hides and silent internal audio chip shows blocked source', (tester) async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('org.obsandroid.port/studio');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    int screenReqCount = 0;
+
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'getState':
+        case 'getStateCompact':
+          return jsonEncode({
+            'connected': true,
+            'baseW': 1920,
+            'baseH': 1080,
+            'fps': 30.0,
+            'activeScene': 'captura de pantalla',
+            'previewScene': 'captura de pantalla',
+            'scenes': ['captura de pantalla'],
+            'sources': [],
+            'audio': [],
+            'health': {
+              'screen_capture': 'needs_permission',
+              'playback_silenced': true,
+              'playback_blocked_source': 'el juego abierto',
+            },
+          });
+        case 'requestScreenCapture':
+          screenReqCount++;
+          return null;
+        case 'getMultistream':
+          return jsonEncode({'targets': [], 'vertical': {'scenes': [], 'links': {}, 'stats': {}}});
+        case 'attachPreview':
+          return 77;
+        case 'getBrowserDocks':
+          return '[]';
+        case 'hasDesktopFallback':
+          return true;
+        case 'getDefaultUiMode':
+          return 'flutter';
+        case 'oneHand':
+          return false;
+        case 'uiPrefs':
+          return {'tcTheme': 'dark', 'operatorDock': true, 'previewMaxEdge': 1920};
+        case 'getMobilePluginsState':
+        case 'getAudioLevels':
+        case 'getDeviceTelemetry':
+          return '{}';
+        default:
+          return null;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    tester.view.physicalSize = const Size(900, 420);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const ObsMobileStudioApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    // Compact screen authorization chip is visible (old bulky banner text is gone).
+    expect(find.byKey(const ValueKey('screen-auth-compact-chip')), findsOneWidget);
+    expect(find.text('La fuente Pantalla necesita autorización'), findsNothing);
+    // Silent internal audio chip names the blocked source category.
+    expect(find.byKey(const ValueKey('playback-silenced-chip')), findsOneWidget);
+    expect(find.textContaining('el juego abierto'), findsOneWidget);
+
+    // Tapping the compact screen chip triggers requestScreenCapture.
+    await tester.tap(find.text('Pantalla · Activar'));
+    await tester.pump();
+    expect(screenReqCount, 1);
+
+    // Auto-hide hides the screen auth chip after 8 seconds without blocking Program.
+    await tester.pump(const Duration(seconds: 9));
+    expect(find.byKey(const ValueKey('screen-auth-compact-chip')), findsNothing);
+
+    // Dismissing the playback silence chip hides it cleanly.
+    await tester.tap(find.byKey(const ValueKey('playback-silenced-dismiss')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('playback-silenced-chip')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('ObsMobileStudioApp attaches vertical preview textures for vertical base canvas', (tester) async {
     TestWidgetsFlutterBinding.ensureInitialized();
     const channel = MethodChannel('org.obsandroid.port/studio');

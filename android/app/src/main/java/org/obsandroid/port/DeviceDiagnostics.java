@@ -195,10 +195,13 @@ public final class DeviceDiagnostics {
             JSONObject audio = new JSONObject();
             boolean pbActive = AudioCaptureController.isPlaybackCaptureActive();
             boolean pbSilenced = AudioCaptureController.isPlaybackCaptureSilenced();
+            String pbSource = AudioCaptureController.playbackBlockedSource();
             audio.put("playbackCaptureActive", pbActive);
             audio.put("playbackSilenced", pbSilenced);
+            audio.put("playbackBlockedSource", pbSource);
             audio.put("playbackWarning", pbSilenced
-                ? "Audio interno en silencio digital: la app abierta puede estar bloqueando AudioPlaybackCapture por políticas de Android."
+                ? ("Audio interno bloqueado por " + (pbSource.isEmpty() ? "la app abierta" : pbSource)
+                    + ": no permite captura interna por políticas de Android/DRM.")
                 : "");
             root.put("audio", audio);
 

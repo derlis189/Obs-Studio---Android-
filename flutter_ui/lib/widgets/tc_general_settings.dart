@@ -85,6 +85,8 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
   bool _backupIncludeKeys = false;
   Map<String, dynamic> _encoderCaps = const {};
   String _hlsBaseUrl = '';
+  List<Map<String, dynamic>> _onDemandModules = const [];
+  String? _installingModuleId;
 
   @override
   void initState() {
@@ -124,11 +126,26 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
   Future<void> _loadHardwareCapabilities() async {
     final caps = await widget.bridge.getEncoderCapabilities();
     final hls = await widget.bridge.getHlsBaseUrl();
+    final modules = await widget.bridge.getOnDemandModules();
     if (!mounted) return;
     setState(() {
       _encoderCaps = caps;
       _hlsBaseUrl = hls;
+      _onDemandModules = modules;
     });
+  }
+
+  Future<void> _installModule(String moduleId) async {
+    if (_installingModuleId != null) return;
+    setState(() => _installingModuleId = moduleId);
+    final res = await widget.bridge.installOnDemandModule(moduleId);
+    final refreshed = await widget.bridge.getOnDemandModules();
+    if (!mounted) return;
+    setState(() {
+      _installingModuleId = null;
+      _onDemandModules = refreshed;
+    });
+    widget.onSnack(res.message, isError: !res.ok);
   }
 
   Future<void> _runRemux() async {
@@ -1497,6 +1514,108 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                       ],
                     ),
+
+                    // 10C. MÓDULOS BAJO DEMANDA (PLAY FEATURE DELIVERY)
+                    if (_onDemandModules.isNotEmpty)
+                      TcSettingsSection(
+                        key: const ValueKey('settings-ondemand-modules-section'),
+                        title: 'Módulos opcionales (descarga bajo demanda)',
+                        children: [
+                          Text(
+                            'En compilaciones Google Play (AAB), Qt/Escritorio, VLC, modelos IA y NDI se descargan solo al usarlos. Firefox siempre permanece integrado para tus inicios de sesión.',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: palette.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final mod in _onDemandModules)
+                            Builder(
+                              builder: (_) {
+                                final id = (mod['id'] as String?) ?? '';
+                                final label = (mod['label'] as String?) ?? id;
+                                final desc = (mod['description'] as String?) ?? '';
+                                final sizeMb = (mod['sizeMb'] as num?)?.toInt() ?? 0;
+                                final installed = mod['installed'] == true;
+                                final bundled = mod['bundled'] == true;
+                                final busy =
+                                    _installingModuleId == id ||
+                                    mod['installing'] == true;
+                                return Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: palette.panelRaised,
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: palette.borderGray),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          installed
+                                              ? Icons.check_circle_rounded
+                                              : Icons.cloud_download_rounded,
+                                          size: 18,
+                                          color: installed
+                                              ? palette.statusReady
+                                              : palette.accent,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                '$label (~$sizeMb MB)',
+                                                style: const TextStyle(
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                              if (desc.isNotEmpty)
+                                                Text(
+                                                  desc,
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    color: palette.textSecondary,
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        if (installed)
+                                          Text(
+                                            bundled ? 'Incluido' : 'Instalado',
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: palette.statusReady,
+                                            ),
+                                          )
+                                        else
+                                          FilledButton.tonal(
+                                            onPressed: busy || _installingModuleId != null
+                                                ? null
+                                                : () => _installModule(id),
+                                            child: Text(
+                                              busy ? 'Descargando...' : 'Descargar',
+                                              style: const TextStyle(fontSize: 11.5),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                        ],
+                      ),
 
                     // 11. RUNTIMES NDI & LIVE2D
                     TcSettingsSection(
