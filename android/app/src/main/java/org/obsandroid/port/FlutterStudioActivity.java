@@ -881,8 +881,11 @@ public final class FlutterStudioActivity extends FlutterActivity {
 
             case "requestScreenCapture": {
                 Number modeArg = call.argument("mode");
-                int mode = modeArg != null ? modeArg.intValue() : 0;
-                ScreenCaptureController.requestFromSource(this, true, 1920, mode);
+                if (modeArg != null) {
+                    ScreenCaptureController.requestWithMode(this, modeArg.intValue());
+                } else {
+                    ScreenCaptureController.request(this);
+                }
                 result.success(null);
                 break;
             }
@@ -2603,7 +2606,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         mMainHandler.removeCallbacks(stopProfiler);
         stopProfiler.run();
         if (mEngineReady) {
-            try { NativeBridge.setScreenTouchCursor(0.5f, 0.5f, false); } catch (Throwable ignored) {}
+            try { NativeBridge.setScreenTouchCursor(-1.0f, -1.0f, false); } catch (Throwable ignored) {}
         }
         if (mEngineReady && !mSwitchingMode) {
             try {

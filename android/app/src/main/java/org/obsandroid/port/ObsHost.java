@@ -149,6 +149,14 @@ public final class ObsHost {
         ScreenCaptureController.requestFromSource(getActiveActivity(), audio, maxDimension, mode);
     }
 
+    public static void stopScreenCaptureFromSource() {
+        ScreenCaptureController.stop(getAppContext());
+    }
+
+    public static String getScreenCaptureStatus() {
+        return ScreenCaptureController.statusDescription();
+    }
+
     public static void openPictureInPicture(int mode) {
         Activity act = getActiveActivity();
         Context ctx = act != null ? act : getAppContext();

@@ -37,9 +37,11 @@ final class ScreenController {
     private volatile boolean videoEnabled = true;
     private volatile boolean audioEnabled;
     private volatile boolean stopped;
+    private volatile boolean gpuOnlyReader;
     private volatile int maxDimension = 1920;
     private int lastRawWidth = 0;
     private int lastRawHeight = 0;
+    private boolean hasExplicitContentResize;
     private LatestImagePump pump;
     private long lastFpsCheck;
     private long minFrameIntervalNs = FrameCadence.FPS_30;
@@ -47,6 +49,16 @@ final class ScreenController {
     private int readerMaxImages = 5;
     private long lastBusyDropLogMs;
     ScreenController(Context context, Runnable stoppedCallback) { this.context = context; this.stoppedCallback = stoppedCallback; }
+
+    private boolean postToHandler(Runnable task) {
+        Handler h = handler;
+        if (stopped || h == null || !thread.isAlive()) return false;
+        try {
+            return h.post(task);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
     void start(int resultCode, Intent permission, boolean captureAudio) {
         start(resultCode, permission, captureAudio, 1920);
     }
@@ -57,14 +69,19 @@ final class ScreenController {
         EngineRuntime.EXECUTOR.execute(() -> {
             if (stopped) return;
             if (!NativeBridge.enableCapture(2, true)) { stoppedCallback.run(); return; }
-            handler.post(() -> {
+            postToHandler(() -> {
                 if (stopped) return;
                 try {
                     projection = context.getSystemService(MediaProjectionManager.class).getMediaProjection(resultCode, permission);
                     if (projection == null) throw new IllegalStateException("MediaProjection was not granted");
                     projection.registerCallback(new MediaProjection.Callback() {
                         @Override public void onStop() { if (!stopped) stoppedCallback.run(); }
-                        @Override public void onCapturedContentResize(int width, int height) { if (!stopped) resize(width, height); }
+                        @Override public void onCapturedContentResize(int width, int height) {
+                            if (!stopped) {
+                                hasExplicitContentResize = true;
+                                resize(width, height);
+                            }
+                        }
                         @Override public void onCapturedContentVisibilityChanged(boolean isVisible) {
                             if (!stopped) Log.i("ObsScreen", "Captured content visibility changed: visible=" + isVisible);
                         }
@@ -130,11 +147,13 @@ final class ScreenController {
             if (reader != null) {
                 closeReaderSafely();
             }
+            boolean createdGpuOnly = false;
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 try {
                     readerMaxImages = 5;
                     next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, readerMaxImages,
                         android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
+                    createdGpuOnly = (next != null);
                 } catch (Exception ignored) {
                     next = null;
                 }
@@ -143,6 +162,7 @@ final class ScreenController {
                 readerMaxImages = 4;
                 next = ImageReader.newInstance(outputWidth, outputHeight, PixelFormat.RGBA_8888, readerMaxImages);
             }
+            gpuOnlyReader = createdGpuOnly;
             next.setOnImageAvailableListener(this::frame, handler);
             int density = context.getResources().getDisplayMetrics().densityDpi;
             if (display == null) display = projection.createVirtualDisplay("OBS Android screen", outputWidth, outputHeight, density,
@@ -154,7 +174,7 @@ final class ScreenController {
             lastFpsCheck = 0;
             next = null;
             if (!videoEnabled) detachVideo();
-            Log.i("ObsScreen", "Projection size=" + outputWidth + "x" + outputHeight + " zeroCopyGpu=" + (android.os.Build.VERSION.SDK_INT >= 29));
+            Log.i("ObsScreen", "Projection size=" + outputWidth + "x" + outputHeight + " zeroCopyGpu=" + gpuOnlyReader);
         } catch (Exception error) {
             Log.e("ObsScreen", "Projection resize failed", error);
             stoppedCallback.run();
@@ -165,10 +185,22 @@ final class ScreenController {
     void setVideoEnabled(boolean enabled) {
         if (stopped || handler == null || videoEnabled == enabled) return;
         videoEnabled = enabled;
-        handler.post(() -> {
+        postToHandler(() -> {
             if (stopped || display == null || enabled != videoEnabled) return;
-            if (enabled) resize(lastRawWidth, lastRawHeight);
-            else detachVideo();
+            if (enabled) {
+                int w = lastRawWidth;
+                int h = lastRawHeight;
+                int[] dims = queryScreenDimensions();
+                // If the device rotated while video surface was detached (Android 14+ may not fire
+                // onCapturedContentResize while VirtualDisplay has a null surface), refresh swapped full-display dims.
+                if (w <= 0 || h <= 0 || !hasExplicitContentResize || (w == dims[1] && h == dims[0])) {
+                    w = dims[0];
+                    h = dims[1];
+                }
+                resize(w, h);
+            } else {
+                detachVideo();
+            }
         });
     }
 
@@ -249,6 +281,16 @@ final class ScreenController {
                     }
                     if (deliveredZeroCopy) return;
                 }
+                if (gpuOnlyReader) {
+                    // USAGE_GPU_SAMPLED_IMAGE-only readers cannot be CPU-mapped via getPlanes();
+                    // drop this single transient frame instead of throwing and killing MediaProjection.
+                    long nowMs = android.os.SystemClock.uptimeMillis();
+                    if (nowMs - lastBusyDropLogMs >= 5000) {
+                        lastBusyDropLogMs = nowMs;
+                        Log.w("ObsScreen", "Transient GPU screen blit rejected; dropping frame while keeping projection alive");
+                    }
+                    return;
+                }
             }
             Image.Plane plane = image.getPlanes()[0];
             if (plane.getPixelStride() != 4) throw new IllegalStateException("Unsupported projection pixel stride");
@@ -279,7 +321,7 @@ final class ScreenController {
         if (clamped == maxDimension) return;
         maxDimension = clamped;
         if (stopped || handler == null) return;
-        handler.post(() -> {
+        postToHandler(() -> {
             if (!stopped && projection != null && lastRawWidth > 0 && lastRawHeight > 0) {
                 resize(lastRawWidth, lastRawHeight);
             }
@@ -288,7 +330,7 @@ final class ScreenController {
     void setAudioEnabled(boolean enableAudio) {
         if (stopped || handler == null) return;
         audioEnabled = enableAudio;
-        handler.post(() -> updatePlaybackAudio(audioEnabled));
+        postToHandler(() -> updatePlaybackAudio(audioEnabled));
     }
 
     private void updatePlaybackAudio(boolean enable) {
@@ -299,7 +341,7 @@ final class ScreenController {
         }
         if (audio != null) return;
         int generation = ++audioGeneration;
-        audio = new AudioCaptureController(projection, () -> handler.post(() -> {
+        audio = new AudioCaptureController(context, projection, "default", () -> postToHandler(() -> {
             if (stopped || generation != audioGeneration) return;
             Log.w("ObsScreen", "Playback audio unavailable; continuing MediaProjection video");
             stopPlaybackAudio();
@@ -316,32 +358,44 @@ final class ScreenController {
     }
 
     void stop() {
+        stop(true);
+    }
+
+    void stop(boolean notifyNativeDisable) {
         if (stopped) return;
         stopped = true;
-        if (handler != null) {
+        Handler h = handler;
+        if (h != null && thread.isAlive()) {
             CountDownLatch closed = new CountDownLatch(1);
-            handler.post(() -> {
-                try {
-                    if (displayManager != null && displayListener != null) {
-                        displayManager.unregisterDisplayListener(displayListener);
+            boolean posted = false;
+            try {
+                posted = h.post(() -> {
+                    try {
+                        if (displayManager != null && displayListener != null) {
+                            displayManager.unregisterDisplayListener(displayListener);
+                        }
+                        displayListener = null;
+                        displayManager = null;
+                        stopPlaybackAudio();
+                        if (display != null) display.release();
+                        display = null;
+                        if (pump != null) pump.close();
+                        pump = null;
+                        closeReaderSafely();
+                        if (projection != null) projection.stop();
+                        projection = null;
+                    } finally {
+                        closed.countDown();
                     }
-                    displayListener = null;
-                    displayManager = null;
-                    stopPlaybackAudio();
-                    if (display != null) display.release();
-                    display = null;
-                    if (pump != null) pump.close();
-                    pump = null;
-                    closeReaderSafely();
-                    if (projection != null) projection.stop();
-                    projection = null;
-                } finally {
-                    closed.countDown();
-                }
-            });
-            try { closed.await(2, TimeUnit.SECONDS); } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+                });
+            } catch (Throwable ignored) {}
+            if (posted) {
+                try { closed.await(2, TimeUnit.SECONDS); } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+            }
             thread.quitSafely();
         }
-        EngineRuntime.EXECUTOR.execute(() -> { NativeBridge.enableCapture(2, false); NativeBridge.enableCapture(3, false); });
+        if (notifyNativeDisable) {
+            EngineRuntime.EXECUTOR.execute(() -> { NativeBridge.enableCapture(2, false); NativeBridge.enableCapture(3, false); });
+        }
     }
 }

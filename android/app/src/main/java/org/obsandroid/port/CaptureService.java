@@ -1003,20 +1003,41 @@ public final class CaptureService extends Service {
                 }
             } else if (STOP_SCREEN.equals(action)) {
                 endProjection();
-            } else if (SCREEN.equals(action) && !screenActive) {
+            } else if (SCREEN.equals(action)) {
                 Intent consent = intent.getParcelableExtra("consent");
                 if (consent == null) throw new IllegalArgumentException("A fresh MediaProjection consent is required");
+                final int resultCode = intent.getIntExtra("resultCode", 0);
+                final boolean captureAudio = intent.getBooleanExtra("audio", false);
+                final int captureMaxDim = intent.getIntExtra("maxDim", 1920);
                 screenActive = true;
                 screenProducing = true;
                 try {
                     foreground();
                     final ScreenController[] ref = new ScreenController[1];
                     ref[0] = new ScreenController(this, () -> failed("screen", ref[0]));
-                    synchronized (producerLock) { screen = ref[0]; }
-                    ref[0].start(intent.getIntExtra("resultCode", 0), consent,
-                                 intent.getBooleanExtra("audio", false),
-                                 intent.getIntExtra("maxDim", 1920));
-                    ScreenCaptureController.started();
+                    final ScreenController replaced;
+                    synchronized (producerLock) {
+                        replaced = screen;
+                        screen = ref[0];
+                    }
+                    if (replaced != null) {
+                        // Hot-replacing an active projection (e.g. switching captured app or mode):
+                        // release old VirtualDisplay/AudioRecord off the main thread before starting new one.
+                        STOP_EXECUTOR.execute(() -> {
+                            try { replaced.stop(false); } catch (Throwable ignored) {}
+                            main.post(() -> {
+                                boolean stillCurrent;
+                                synchronized (producerLock) { stillCurrent = (screen == ref[0]); }
+                                if (stillCurrent && screenActive && !nativeShutdownRequested) {
+                                    ref[0].start(resultCode, consent, captureAudio, captureMaxDim);
+                                    ScreenCaptureController.started();
+                                }
+                            });
+                        });
+                    } else {
+                        ref[0].start(resultCode, consent, captureAudio, captureMaxDim);
+                        ScreenCaptureController.started();
+                    }
                 } catch (RuntimeException error) {
                     ScreenController previous;
                     synchronized (producerLock) { previous = screen; screen = null; }

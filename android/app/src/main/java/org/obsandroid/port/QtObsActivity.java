@@ -310,6 +310,18 @@ public final class QtObsActivity extends QtActivity {
         ScreenCaptureController.requestFromSource(sInstance, audio, maxDimension);
     }
 
+    public static void requestScreenCaptureFromSourceMode(boolean audio, int maxDimension, int mode) {
+        ScreenCaptureController.requestFromSource(sInstance, audio, maxDimension, mode);
+    }
+
+    public static void stopScreenCaptureFromSource() {
+        ScreenCaptureController.stop(sAppCtx != null ? sAppCtx : sInstance);
+    }
+
+    public static String getScreenCaptureStatus() {
+        return ScreenCaptureController.statusDescription();
+    }
+
     public static void pickNdiLibrary() { ObsHost.pickNdiLibrary(); }
 
     public static void openWebRemoteQr() {
@@ -991,6 +1003,7 @@ public final class QtObsActivity extends QtActivity {
 
     @Override
     protected void onPause() {
+        try { NativeBridge.setScreenTouchCursor(-1.0f, -1.0f, false); } catch (Throwable ignored) {}
         try { NativeBridge.setAppForeground(false); } catch (Throwable ignored) {}
         StudioIdle.visible(false);
         CustomBrowserDockManager.onActivityPaused(true);
@@ -1082,6 +1095,18 @@ public final class QtObsActivity extends QtActivity {
     @Override
     public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
         StudioIdle.interact();
+        if (CaptureService.screenActive && ev != null) {
+            android.view.View decor = getWindow() != null ? getWindow().getDecorView() : null;
+            int w = decor != null ? decor.getWidth() : 0;
+            int h = decor != null ? decor.getHeight() : 0;
+            if (w > 0 && h > 0) {
+                int act = ev.getActionMasked();
+                boolean pressed = (act == android.view.MotionEvent.ACTION_DOWN || act == android.view.MotionEvent.ACTION_MOVE);
+                if (pressed || act == android.view.MotionEvent.ACTION_UP || act == android.view.MotionEvent.ACTION_CANCEL) {
+                    try { NativeBridge.setScreenTouchCursor(ev.getRawX() / w, ev.getRawY() / h, pressed); } catch (Throwable ignored) {}
+                }
+            }
+        }
         return super.dispatchTouchEvent(ev);
     }
 

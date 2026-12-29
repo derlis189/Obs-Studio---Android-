@@ -122,6 +122,8 @@ struct SourceInstance {
     uint64_t last_shown_ns{0};
     bool capture_audio{true};
     bool keep_projection{true};
+    int screen_max_res{1920};
+    int screen_capture_mode{0};
     std::atomic<bool> show_touch_cursor{false};
     bool auto_fit{true};
     int fit_mode{0}; // 0=inner (no crop), 1=outer (fill)
@@ -160,6 +162,8 @@ std::atomic<float> g_touch_cursor_y{0.5f};
 std::atomic<bool> g_touch_cursor_pressed{false};
 std::atomic<uint64_t> g_touch_cursor_ns{0};
 jmethodID g_host_screen_permission_mode{nullptr};
+jmethodID g_host_screen_stop{nullptr};
+jmethodID g_host_screen_status{nullptr};
 
 std::string camera_selector(const std::string &spec)
 {
@@ -463,6 +467,73 @@ std::string query_java_devices(int kind)
     return result;
 }
 
+void notify_screen_configuration();
+
+std::string query_java_screen_status()
+{
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(source_mutex);
+        jvm = g_jvm;
+        cls = g_host_class;
+        mid = g_host_screen_status;
+    }
+    if (!jvm || !cls || !mid) return {};
+    JNIEnv *env = nullptr;
+    bool detach = false;
+    int status = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return {};
+        detach = true;
+    } else if (status != JNI_OK) {
+        return {};
+    }
+    std::string result;
+    auto jStr = static_cast<jstring>(env->CallStaticObjectMethod(cls, mid));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    } else if (jStr) {
+        const char *utf = env->GetStringUTFChars(jStr, nullptr);
+        if (utf) {
+            result = utf;
+            env->ReleaseStringUTFChars(jStr, utf);
+        }
+        env->DeleteLocalRef(jStr);
+    }
+    if (detach) jvm->DetachCurrentThread();
+    return result;
+}
+
+bool stop_screen_capture_from_source(obs_properties_t *, obs_property_t *, void *data)
+{
+    auto *source = static_cast<SourceInstance *>(data);
+    if (!source || source->kind != 2) return false;
+    JavaVM *jvm = nullptr;
+    jclass host = nullptr;
+    jmethodID method = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(source_mutex);
+        jvm = g_jvm;
+        host = g_host_class;
+        method = g_host_screen_stop;
+    }
+    if (!jvm || !host || !method) return false;
+    JNIEnv *env = nullptr;
+    const auto status = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    const bool detach = status == JNI_EDETACHED;
+    if (detach) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+    } else if (status != JNI_OK) {
+        return false;
+    }
+    env->CallStaticVoidMethod(host, method);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (detach) jvm->DetachCurrentThread();
+    return true;
+}
+
 bool request_screen_permission(obs_properties_t *, obs_property_t *, void *data)
 {
     auto *source = static_cast<SourceInstance *>(data);
@@ -473,6 +544,8 @@ bool request_screen_permission(obs_properties_t *, obs_property_t *, void *data)
     jmethodID method_mode;
     {
         const std::lock_guard<std::mutex> lock(source_mutex);
+        source->enabled = true;
+        source->enabled_atomic.store(true, std::memory_order_relaxed);
         jvm = g_jvm;
         host = g_host_class;
         method = g_host_screen_permission;
@@ -481,10 +554,12 @@ bool request_screen_permission(obs_properties_t *, obs_property_t *, void *data)
     if (!jvm || !host || (!method && !method_mode)) return false;
 
     obs_data_t *settings = obs_source_get_settings(source->source);
+    obs_data_set_bool(settings, "enabled", true);
     const bool audio = obs_data_get_bool(settings, "capture_audio");
     const int max_dimension = int(obs_data_get_int(settings, "screen_max_res"));
     const int capture_mode = int(obs_data_get_int(settings, "screen_capture_mode"));
     obs_data_release(settings);
+    notify_screen_configuration();
 
     JNIEnv *env = nullptr;
     const auto status = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
@@ -504,8 +579,7 @@ bool request_screen_permission(obs_properties_t *, obs_property_t *, void *data)
         blog(LOG_WARNING, "Could not request Android screen capture from source properties");
     }
     if (detach) jvm->DetachCurrentThread();
-    // This action changes the system capture session. The source settings stay intact.
-    return false;
+    return true;
 }
 
 const char *source_name(void *kind) { return names[reinterpret_cast<uintptr_t>(kind)]; }
@@ -514,7 +588,7 @@ void source_defaults(void *type_data, obs_data_t *settings)
 {
     int kind = static_cast<int>(reinterpret_cast<uintptr_t>(type_data));
     obs_data_set_default_string(settings, "device_id", "default");
-    obs_data_set_default_bool(settings, "enabled", kind == 0 || kind == 1 || kind == 4);
+    obs_data_set_default_bool(settings, "enabled", kind == 0 || kind == 1 || kind == 2 || kind == 4);
     obs_data_set_default_bool(settings, "front_camera", false);
     if (kind == 0 || kind == 4) {
         obs_data_set_default_bool(settings, "deactivate_when_hidden", false);
@@ -568,8 +642,17 @@ obs_properties_t *source_properties2(void *data, void *type_data)
     int kind = data ? static_cast<SourceInstance *>(data)->kind
                     : static_cast<int>(reinterpret_cast<uintptr_t>(type_data));
     if (kind == 2) {
-        obs_properties_add_button(props, "request_screen_permission", "Autorizar captura de pantalla",
+        std::string screenStatus = query_java_screen_status();
+        if (screenStatus.empty()) {
+            screenStatus = "Pulsa 'Autorizar / Cambiar captura de pantalla' para iniciar la captura.";
+        }
+        auto *infoProp = obs_properties_add_text(props, "screen_status_info", screenStatus.c_str(), OBS_TEXT_INFO);
+        obs_property_text_set_info_type(infoProp, screenStatus.rfind("Activa", 0) == 0
+            ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
+        obs_properties_add_button(props, "request_screen_permission", "Autorizar / Cambiar captura de pantalla",
                                   request_screen_permission);
+        obs_properties_add_button(props, "stop_screen_capture", "Detener captura de pantalla",
+                                  stop_screen_capture_from_source);
     }
     if (kind == 4) {
         std::string curSel = data ? static_cast<SourceInstance *>(data)->uvc_selector : "default";
@@ -601,18 +684,18 @@ obs_properties_t *source_properties2(void *data, void *type_data)
                 return true;
             });
     }
-    obs_property_t *dev = obs_properties_add_list(props, "device_id", "Dispositivo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-    if (kind == 1) {
-        obs_property_list_add_string(dev, "Predeterminado (Interfaz USB o Micrófono del celular)", "default");
-        obs_property_list_add_string(dev, "Micrófono del celular (integrado)", "builtin");
-    } else {
-        obs_property_list_add_string(dev, "Predeterminado (automático)", "default");
-    }
-    if (kind == 0) {
-        obs_property_list_add_string(dev, "Cámara frontal", "front");
-        obs_property_list_add_string(dev, "Cámara trasera", "back");
-    }
     if (kind == 0 || kind == 1 || kind == 4) {
+        obs_property_t *dev = obs_properties_add_list(props, "device_id", "Dispositivo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+        if (kind == 1) {
+            obs_property_list_add_string(dev, "Predeterminado (Interfaz USB o Micrófono del celular)", "default");
+            obs_property_list_add_string(dev, "Micrófono del celular (integrado)", "builtin");
+        } else {
+            obs_property_list_add_string(dev, "Predeterminado (automático)", "default");
+        }
+        if (kind == 0) {
+            obs_property_list_add_string(dev, "Cámara frontal", "front");
+            obs_property_list_add_string(dev, "Cámara trasera", "back");
+        }
         std::string listed = query_java_devices(kind);
         std::istringstream ss(listed);
         std::string line;
@@ -644,6 +727,7 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         obs_properties_add_bool(props, "capture_audio", "Capturar audio de la pantalla (control independiente en Mezclador)");
         obs_property_t *sr = obs_properties_add_list(props, "screen_max_res", "Resolucion maxima de pantalla",
                                                      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(sr, "1440p (QHD · Máxima nitidez)", 2560);
         obs_property_list_add_int(sr, "1080p (Full HD nitido · GPU zero-copy)", 1920);
         obs_property_list_add_int(sr, "720p (HD · Menor consumo)", 1280);
         obs_property_t *sm = obs_properties_add_list(props, "screen_capture_mode", "Modo de captura (Android 14+)",
@@ -917,7 +1001,7 @@ bool collect_visible_video_capture_locked(int kind, std::string &device_id, floa
 // the capture callback carries screen flags instead of camera exposure.
 void notify_screen_configuration()
 {
-    constexpr int audio = 1, visible = 2, keep = 4, present = 8;
+    constexpr int audio = 1, visible = 2, keep = 4, present = 8, mode_fullscreen = 16;
     int flags = 0, max_dim = 0;
     bool enabled = false;
     {
@@ -931,7 +1015,8 @@ void notify_screen_configuration()
             if (!inst->visible) continue;
             flags |= visible;
             if (inst->capture_audio) flags |= audio;
-            max_dim = std::max(max_dim, inst->device_id == "1280" ? 1280 : 1920);
+            if (inst->screen_capture_mode == 1) flags |= mode_fullscreen;
+            max_dim = std::max(max_dim, inst->screen_max_res);
         }
     }
     notify_java_capture(2, enabled, std::to_string(max_dim), 1.f, flags);
@@ -1014,7 +1099,9 @@ void source_update(void *data, obs_data_t *settings)
             inst->exposure = pack_camera_controls(settings);
         } else if (inst->kind == 2) {
             int max_res = int(obs_data_get_int(settings, "screen_max_res"));
-            if (max_res != 1280 && max_res != 1920) max_res = 1920;
+            if (max_res != 1280 && max_res != 1920 && max_res != 2560) max_res = 1920;
+            inst->screen_max_res = max_res;
+            inst->screen_capture_mode = int(obs_data_get_int(settings, "screen_capture_mode"));
             inst->device_id = std::to_string(max_res);
             inst->exposure = inst->capture_audio ? 1 : 0;
             inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
@@ -1077,7 +1164,9 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         inst->exposure = pack_camera_controls(settings);
     } else if (kind == 2) {
         int max_res = int(obs_data_get_int(settings, "screen_max_res"));
-        if (max_res != 1280 && max_res != 1920) max_res = 1920;
+        if (max_res != 1280 && max_res != 1920 && max_res != 2560) max_res = 1920;
+        inst->screen_max_res = max_res;
+        inst->screen_capture_mode = int(obs_data_get_int(settings, "screen_capture_mode"));
         inst->device_id = std::to_string(max_res);
         inst->exposure = inst->capture_audio ? 1 : 0;
         inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
@@ -1170,7 +1259,7 @@ uint32_t gpu_source_get_width(void *data)
 {
     auto *inst = static_cast<SourceInstance *>(data);
     if (!inst || (inst->kind != 0 && inst->kind != 2)) return 0;
-    if (inst->kind == 0 && !inst->enabled_atomic.load(std::memory_order_relaxed)) return 0;
+    if (!inst->enabled_atomic.load(std::memory_order_relaxed)) return 0;
     std::shared_ptr<GpuCaptureState> hold;
     const auto *gpu = source_gpu(*inst, hold);
     if (!gpu) return 0;
@@ -1182,7 +1271,7 @@ uint32_t gpu_source_get_height(void *data)
 {
     auto *inst = static_cast<SourceInstance *>(data);
     if (!inst || (inst->kind != 0 && inst->kind != 2)) return 0;
-    if (inst->kind == 0 && !inst->enabled_atomic.load(std::memory_order_relaxed)) return 0;
+    if (!inst->enabled_atomic.load(std::memory_order_relaxed)) return 0;
     std::shared_ptr<GpuCaptureState> hold;
     const auto *gpu = source_gpu(*inst, hold);
     if (!gpu) return 0;
@@ -1209,7 +1298,7 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
 {
     auto *inst = static_cast<SourceInstance *>(data);
     if (!inst || (inst->kind != 0 && inst->kind != 2)) return;
-    if (inst->kind == 0 && !inst->enabled_atomic.load(std::memory_order_relaxed)) return;
+    if (!inst->enabled_atomic.load(std::memory_order_relaxed)) return;
     std::shared_ptr<GpuCaptureState> hold;
     auto *feed = source_gpu(*inst, hold);
     if (!feed) return;
@@ -1253,6 +1342,7 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
     }
 
     if (!gpu.obs_tex || gpu.tex_w == 0 || gpu.tex_h == 0) return;
+    if (gpu.reported_w.load(std::memory_order_relaxed) == 0 || gpu.reported_h.load(std::memory_order_relaxed) == 0) return;
     gs_effect_t *eff = effect ? effect : obs_get_base_effect(OBS_EFFECT_DEFAULT);
     const bool linear_srgb = gs_get_linear_srgb();
     const bool previous_srgb = gs_framebuffer_srgb_enabled();
@@ -1928,11 +2018,26 @@ Java_org_obsandroid_port_NativeBridge_registerCaptureHost(JNIEnv *env, jclass, j
         env->ExceptionClear();
         g_host_screen_permission_mode = nullptr;
     }
+    g_host_screen_stop = env->GetStaticMethodID(g_host_class, "stopScreenCaptureFromSource", "()V");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_host_screen_stop = nullptr;
+    }
+    g_host_screen_status = env->GetStaticMethodID(g_host_class, "getScreenCaptureStatus", "()Ljava/lang/String;");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_host_screen_status = nullptr;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_obsandroid_port_NativeBridge_setScreenTouchCursor(JNIEnv *, jclass, jfloat normX, jfloat normY, jboolean pressed)
 {
+    if (normX < 0.0f || normY < 0.0f) {
+        g_touch_cursor_pressed.store(false, std::memory_order_relaxed);
+        g_touch_cursor_ns.store(0, std::memory_order_relaxed);
+        return;
+    }
     g_touch_cursor_x.store(normX, std::memory_order_relaxed);
     g_touch_cursor_y.store(normY, std::memory_order_relaxed);
     g_touch_cursor_pressed.store(pressed == JNI_TRUE, std::memory_order_relaxed);
@@ -1946,7 +2051,22 @@ Java_org_obsandroid_port_NativeBridge_enableCapture(JNIEnv *, jclass, jint kind,
     if (kind < 0 || kind >= kNumCaptureKinds) return false;
     std::unique_lock<std::mutex> guard(source_mutex);
     auto &capture = captures[kind];
-    if (!enabled) { remove_capture(capture); return true; }
+    if (!enabled) {
+        remove_capture(capture);
+        if (kind == 2) {
+            // Clear frozen last screen frame immediately on projection stop/revocation.
+            capture.gpu.clear_pending();
+            guard.unlock();
+            if (obs_initialized()) {
+                obs_queue_task(OBS_TASK_GRAPHICS, [](void *) {
+                    if (captures[2].gpu.reported_w.load(std::memory_order_relaxed) == 0) {
+                        captures[2].gpu.destroy_gl_resources();
+                    }
+                }, nullptr, false);
+            }
+        }
+        return true;
+    }
     if (capture.source) return true;
     if (!obs_initialized()) return false;
     if (scenes.empty()) {
@@ -2222,17 +2342,17 @@ Java_org_obsandroid_port_NativeBridge_audioFrame(JNIEnv *env, jclass, jint kind,
         std::lock_guard<std::mutex> guard(source_mutex);
         auto &capture = captures[kind];
         if (kind == 3) {
-            bool delivered_to_screen = false;
+            bool delivered_to_visible_screen = false;
             for (SourceInstance *inst : captures[2].active_instances) {
-                if (inst && inst->source && inst->capture_audio) {
+                if (inst && inst->source && inst->capture_audio && inst->enabled && inst->visible) {
                     obs_source_t *ref = obs_source_get_ref(inst->source);
                     if (ref) {
                         targets.push_back(ref);
-                        delivered_to_screen = true;
+                        delivered_to_visible_screen = true;
                     }
                 }
             }
-            if (!delivered_to_screen) {
+            if (!delivered_to_visible_screen) {
                 for (obs_source_t *src : capture.active_sources) {
                     if (src) {
                         obs_source_t *ref = obs_source_get_ref(src);
