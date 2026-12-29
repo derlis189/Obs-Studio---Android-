@@ -674,22 +674,28 @@ struct Encoder {
     PFN_eglPresentationTimeANDROID set_pts_fn{};
     video_colorspace colorspace{VIDEO_CS_709};
     video_range_type range{VIDEO_RANGE_PARTIAL};
-    std::unordered_map<const gs_texture_t *, GLuint> tex_cache;
+    struct CachedTex {
+        GLuint id{0};
+        enum gs_color_format fmt{GS_UNKNOWN};
+    };
+    std::unordered_map<const gs_texture_t *, CachedTex> tex_cache;
+    bool logged_rgba_shader{false};
     bool has_last_video_dts{false};
     int64_t last_video_dts{0};
 
-    GLuint resolve_gl_tex(gs_texture_t *tex) {
-        if (!tex) return 0;
+    CachedTex resolve_gl_tex(gs_texture_t *tex) {
+        if (!tex) return {};
         auto it = tex_cache.find(tex);
         if (it != tex_cache.end()) return it->second;
         if (tex_cache.size() >= 16) tex_cache.clear();
-        GLuint id = 0;
+        CachedTex res{};
         obs_enter_graphics();
         const auto *ptr = static_cast<const GLuint *>(gs_texture_get_obj(tex));
-        if (ptr) id = *ptr;
+        if (ptr) res.id = *ptr;
+        res.fmt = gs_texture_get_color_format(tex);
         obs_leave_graphics();
-        if (id) tex_cache[tex] = id;
-        return id;
+        if (res.id) tex_cache[tex] = res;
+        return res;
     }
 
     ~Encoder() { reset_codec(); }
@@ -715,6 +721,7 @@ struct Encoder {
             input_window = nullptr;
         }
         tex_cache.clear();
+        logged_rgba_shader = false;
         surface_mode = false;
     }
 
@@ -767,6 +774,7 @@ struct Encoder {
         if (counted_surface) { --active_surface_codecs; counted_surface = false; }
         if (counted_buffer) { --active_buffer_codecs; counted_buffer = false; }
         started = false;
+        logged_rgba_shader = false;
         has_last_video_dts = false;
         last_video_dts = 0;
         output_queue.clear();
@@ -1449,8 +1457,10 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
 
     if (!encoder.drain_outputs(0)) return false;
 
-    const GLuint tex0 = encoder.resolve_gl_tex(texture->tex[0]);
-    const GLuint tex1 = is_rgba_fast_path ? 0 : encoder.resolve_gl_tex(texture->tex[1]);
+    const Encoder::CachedTex t0 = encoder.resolve_gl_tex(texture->tex[0]);
+    const Encoder::CachedTex t1 = is_rgba_fast_path ? Encoder::CachedTex{} : encoder.resolve_gl_tex(texture->tex[1]);
+    const GLuint tex0 = t0.id;
+    const GLuint tex1 = t1.id;
     if (!tex0 || (!is_rgba_fast_path && !tex1))
         return encoder.fail(is_rgba_fast_path ? "Invalid RGBA GL texture handle" : "Invalid NV12 GL texture handles");
 
@@ -1475,9 +1485,15 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
             tls_encoder_egl.ensure_sampler0(tls_encoder_egl.sampler);
             tls_encoder_egl.use_rgba_hdr(encoder.colorspace, obs_get_video_sdr_white_level());
         } else {
-            const enum gs_color_format fmt = gs_texture_get_color_format(texture->tex[0]);
-            const bool is_8bit_srgb = (fmt == GS_RGBA || fmt == GS_RGBA_UNORM);
+            const bool is_8bit_srgb = (t0.fmt == GS_RGBA || t0.fmt == GS_BGRA || t0.fmt == GS_BGRX ||
+                                       t0.fmt == GS_RGBA_UNORM || t0.fmt == GS_BGRA_UNORM || t0.fmt == GS_BGRX_UNORM);
             tls_encoder_egl.use_rgba(is_8bit_srgb);
+            if (!encoder.logged_rgba_shader) {
+                encoder.logged_rgba_shader = true;
+                blog(LOG_INFO, "[android-encoder] RGBA SDR shader active: fmt=%d skip_srgb=%d passthrough=%d",
+                     int(t0.fmt), is_8bit_srgb ? 1 : 0,
+                     (is_8bit_srgb && tls_encoder_egl.srgb_skip_supported && tls_encoder_egl.rgba_pass_prog) ? 1 : 0);
+            }
         }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tex0);
