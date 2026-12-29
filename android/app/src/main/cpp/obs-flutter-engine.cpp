@@ -2714,6 +2714,7 @@ std::string execute_direct_action_locked(const std::string &raw)
         ok = true;
     } else if (act == "set_source_visible") {
         int64_t id = obs_data_get_int(req, "id");
+        int64_t groupId = obs_data_has_user_value(req, "groupId") ? obs_data_get_int(req, "groupId") : -1;
         bool vis = obs_data_get_bool(req, "visible");
         const std::string &targetScene = (g_fe_studio_mode && !g_preview_scene_name.empty())
             ? g_preview_scene_name : g_active_scene_name;
@@ -2721,7 +2722,16 @@ std::string execute_direct_action_locked(const std::string &raw)
         if (sc) {
             obs_scene_t *scene = obs_scene_from_source(sc);
             if (scene) {
-                obs_sceneitem_t *it = obs_scene_find_sceneitem_by_id(scene, id);
+                obs_sceneitem_t *it = nullptr;
+                if (groupId > 0) {
+                    obs_sceneitem_t *grp = obs_scene_find_sceneitem_by_id(scene, groupId);
+                    if (grp && obs_sceneitem_is_group(grp)) {
+                        obs_scene_t *gs = obs_sceneitem_group_get_scene(grp);
+                        if (gs) it = obs_scene_find_sceneitem_by_id(gs, id);
+                    }
+                } else {
+                    it = obs_scene_find_sceneitem_by_id(scene, id);
+                }
                 if (it) {
                     obs_sceneitem_set_visible(it, vis);
                     g_fe_scenes_dirty = true;
@@ -3512,59 +3522,99 @@ void obs_flutter_report_stream_error(const std::string &error)
     set_stream_error(error);
 }
 
+static obs_data_t *serialize_scene_item_entry(obs_sceneitem_t *item, int64_t parentGroupId,
+                                              const char *parentGroupName)
+{
+    obs_source_t *s = obs_sceneitem_get_source(item);
+    if (!s) return nullptr;
+    obs_data_t *e = obs_data_create();
+    const int64_t itemId = obs_sceneitem_get_id(item);
+    obs_data_set_int(e, "id", itemId);
+    const char *nm = obs_source_get_name(s);
+    obs_data_set_string(e, "name", nm ? nm : "");
+    const char *kindId = obs_source_get_id(s);
+    obs_data_set_string(e, "kind", kindId ? kindId : "");
+    const bool isGroup = obs_sceneitem_is_group(item);
+    obs_data_set_bool(e, "isGroup", isGroup);
+    obs_data_set_int(e, "parentGroupId", parentGroupId);
+    obs_data_set_string(e, "parentGroupName", parentGroupName ? parentGroupName : "");
+    if (isGroup) {
+        obs_data_t *priv = obs_sceneitem_get_private_settings(item);
+        const bool collapsed = priv && obs_data_get_bool(priv, "collapse");
+        if (priv) obs_data_release(priv);
+        obs_data_set_bool(e, "groupCollapsed", collapsed);
+    }
+    if (kindId && std::strcmp(kindId, "android_camera") == 0) {
+        obs_data_t *cs = obs_source_get_settings(s);
+        double cz = cs ? obs_data_get_double(cs, "zoom") : 1.0;
+        int64_t cev = cs ? obs_data_get_int(cs, "exposure") : 0;
+        bool cstab = cs && (obs_data_get_bool(cs, "cam_stab") || obs_data_get_bool(cs, "cam_stabilization"));
+        bool caelock = cs && obs_data_get_bool(cs, "cam_ae_lock");
+        bool ctorch = cs && obs_data_get_bool(cs, "cam_torch");
+        if (cs) obs_data_release(cs);
+        obs_data_set_double(e, "cameraZoom", cz > 0.1 ? cz : 1.0);
+        obs_data_set_int(e, "cameraEv", std::clamp<int64_t>(cev, -6, 6));
+        obs_data_set_bool(e, "cameraStab", cstab);
+        obs_data_set_bool(e, "cameraAeLock", caelock);
+        obs_data_set_bool(e, "cameraTorch", ctorch);
+    }
+    obs_data_set_bool(e, "visible", obs_sceneitem_visible(item));
+    obs_data_set_bool(e, "locked", obs_sceneitem_locked(item));
+    float vx = 0, vy = 0, vw = 0, vh = 0;
+    obs_transform_info tf{};
+    obs_sceneitem_crop crop{};
+    uint32_t sw = 0, sh = 0;
+    compute_sceneitem_visual_rect(item, vx, vy, vw, vh, tf, crop, sw, sh);
+    obs_data_set_double(e, "x", vx);
+    obs_data_set_double(e, "y", vy);
+    obs_data_set_double(e, "w", vw);
+    obs_data_set_double(e, "h", vh);
+    obs_data_set_double(e, "posX", tf.pos.x);
+    obs_data_set_double(e, "posY", tf.pos.y);
+    obs_data_set_double(e, "scaleX", tf.scale.x);
+    obs_data_set_double(e, "scaleY", tf.scale.y);
+    obs_data_set_double(e, "rot", tf.rot);
+    obs_data_set_int(e, "boundsType", int64_t(tf.bounds_type));
+    obs_data_set_double(e, "boundsW", tf.bounds.x);
+    obs_data_set_double(e, "boundsH", tf.bounds.y);
+    obs_data_set_int(e, "cropLeft", crop.left);
+    obs_data_set_int(e, "cropTop", crop.top);
+    obs_data_set_int(e, "cropRight", crop.right);
+    obs_data_set_int(e, "cropBottom", crop.bottom);
+    obs_data_set_int(e, "srcW", int64_t(sw));
+    obs_data_set_int(e, "srcH", int64_t(sh));
+    if (isGroup && parentGroupId < 0) {
+        struct GroupChildCtx {
+            obs_data_array_t *arr;
+            int64_t groupId;
+            const char *groupName;
+        } ctx{obs_data_array_create(), itemId, nm ? nm : ""};
+        obs_sceneitem_group_enum_items(
+            item,
+            [](obs_scene_t *, obs_sceneitem_t *child, void *param) -> bool {
+                auto *c = static_cast<GroupChildCtx *>(param);
+                obs_data_t *ce = serialize_scene_item_entry(child, c->groupId, c->groupName);
+                if (ce) {
+                    obs_data_array_push_back(c->arr, ce);
+                    obs_data_release(ce);
+                }
+                return true;
+            },
+            &ctx);
+        obs_data_set_array(e, "children", ctx.arr);
+        obs_data_array_release(ctx.arr);
+    }
+    return e;
+}
+
 void obs_flutter_collect_scene_items(obs_scene_t *scene, obs_data_array_t *srcArr)
 {
     obs_scene_enum_items(
         scene,
         [](obs_scene_t *, obs_sceneitem_t *item, void *param) -> bool {
             auto *arr = static_cast<obs_data_array_t *>(param);
-            obs_source_t *s = obs_sceneitem_get_source(item);
-            if (s) {
-                obs_data_t *e = obs_data_create();
-                obs_data_set_int(e, "id", obs_sceneitem_get_id(item));
-                const char *nm = obs_source_get_name(s);
-                obs_data_set_string(e, "name", nm ? nm : "");
-                const char *kindId = obs_source_get_id(s);
-                obs_data_set_string(e, "kind", kindId ? kindId : "");
-                if (kindId && std::strcmp(kindId, "android_camera") == 0) {
-                    obs_data_t *cs = obs_source_get_settings(s);
-                    double cz = cs ? obs_data_get_double(cs, "zoom") : 1.0;
-                    int64_t cev = cs ? obs_data_get_int(cs, "exposure") : 0;
-                    bool cstab = cs && (obs_data_get_bool(cs, "cam_stab") || obs_data_get_bool(cs, "cam_stabilization"));
-                    bool caelock = cs && obs_data_get_bool(cs, "cam_ae_lock");
-                    bool ctorch = cs && obs_data_get_bool(cs, "cam_torch");
-                    if (cs) obs_data_release(cs);
-                    obs_data_set_double(e, "cameraZoom", cz > 0.1 ? cz : 1.0);
-                    obs_data_set_int(e, "cameraEv", std::clamp<int64_t>(cev, -6, 6));
-                    obs_data_set_bool(e, "cameraStab", cstab);
-                    obs_data_set_bool(e, "cameraAeLock", caelock);
-                    obs_data_set_bool(e, "cameraTorch", ctorch);
-                }
-                obs_data_set_bool(e, "visible", obs_sceneitem_visible(item));
-                obs_data_set_bool(e, "locked", obs_sceneitem_locked(item));
-                float vx = 0, vy = 0, vw = 0, vh = 0;
-                obs_transform_info tf{};
-                obs_sceneitem_crop crop{};
-                uint32_t sw = 0, sh = 0;
-                compute_sceneitem_visual_rect(item, vx, vy, vw, vh, tf, crop, sw, sh);
-                obs_data_set_double(e, "x", vx);
-                obs_data_set_double(e, "y", vy);
-                obs_data_set_double(e, "w", vw);
-                obs_data_set_double(e, "h", vh);
-                obs_data_set_double(e, "posX", tf.pos.x);
-                obs_data_set_double(e, "posY", tf.pos.y);
-                obs_data_set_double(e, "scaleX", tf.scale.x);
-                obs_data_set_double(e, "scaleY", tf.scale.y);
-                obs_data_set_double(e, "rot", tf.rot);
-                obs_data_set_int(e, "boundsType", int64_t(tf.bounds_type));
-                obs_data_set_double(e, "boundsW", tf.bounds.x);
-                obs_data_set_double(e, "boundsH", tf.bounds.y);
-                obs_data_set_int(e, "cropLeft", crop.left);
-                obs_data_set_int(e, "cropTop", crop.top);
-                obs_data_set_int(e, "cropRight", crop.right);
-                obs_data_set_int(e, "cropBottom", crop.bottom);
-                obs_data_set_int(e, "srcW", int64_t(sw));
-                obs_data_set_int(e, "srcH", int64_t(sh));
+            obs_data_t *e = serialize_scene_item_entry(item, -1, "");
+            if (e) {
                 obs_data_array_push_back(arr, e);
                 obs_data_release(e);
             }

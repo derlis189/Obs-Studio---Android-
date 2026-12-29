@@ -41,6 +41,14 @@ class TcProductionPanel extends StatefulWidget {
     required this.onOpenCollections,
     required this.onSelectSource,
     required this.onAddSource,
+    this.onCreateGroup,
+    this.onToggleGroupCollapsed,
+    this.onUngroupSource,
+    this.onGroupSingleSource,
+    this.onAddSourceToGroup,
+    this.onMoveSourceToGroup,
+    this.onRemoveFromGroup,
+    this.onRenameSource,
     required this.onToggleSourceVisible,
     required this.onToggleSourceLock,
     required this.onOpenSourceProperties,
@@ -122,6 +130,14 @@ class TcProductionPanel extends StatefulWidget {
   final VoidCallback onOpenCollections;
   final ValueChanged<int?> onSelectSource;
   final VoidCallback onAddSource;
+  final VoidCallback? onCreateGroup;
+  final ValueChanged<ObsSourceItem>? onToggleGroupCollapsed;
+  final ValueChanged<ObsSourceItem>? onUngroupSource;
+  final ValueChanged<ObsSourceItem>? onGroupSingleSource;
+  final ValueChanged<ObsSourceItem>? onAddSourceToGroup;
+  final ValueChanged<ObsSourceItem>? onMoveSourceToGroup;
+  final ValueChanged<ObsSourceItem>? onRemoveFromGroup;
+  final ValueChanged<ObsSourceItem>? onRenameSource;
   final ValueChanged<ObsSourceItem> onToggleSourceVisible;
   final ValueChanged<ObsSourceItem> onToggleSourceLock;
   final ValueChanged<ObsSourceItem> onOpenSourceProperties;
@@ -576,10 +592,25 @@ class _TcProductionPanelState extends State<TcProductionPanel>
   }
 
   // ---------------------------------------------------------------------------
-  // TAB 1: FUENTES (TC Studio style rows + OBS properties, filters & crop)
+  // TAB 1: FUENTES (TC Studio style rows + OBS Groups, properties, filters & crop)
   // ---------------------------------------------------------------------------
   Widget _buildSourcesTab(TcPalette palette) {
     final sources = widget.state.sources;
+    final hasAnyGroup = sources.any((s) => s.isGroup);
+    final totalCount = sources.fold<int>(
+      0,
+      (sum, s) => sum + 1 + (s.isGroup ? s.children.length : 0),
+    );
+    final visibleRows = <ObsSourceItem>[];
+    for (int i = sources.length - 1; i >= 0; i--) {
+      final top = sources[i];
+      visibleRows.add(top);
+      if (top.isGroup && !top.groupCollapsed) {
+        for (int c = top.children.length - 1; c >= 0; c--) {
+          visibleRows.add(top.children[c]);
+        }
+      }
+    }
     return Column(
       children: [
         Padding(
@@ -588,7 +619,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
             children: [
               Expanded(
                 child: Text(
-                  'Fuentes (${sources.length})',
+                  'Fuentes ($totalCount)',
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
@@ -596,6 +627,35 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                   ),
                 ),
               ),
+              if (widget.onCreateGroup != null && !widget.state.pcRemoteMode)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Tooltip(
+                    message: 'Crear grupo de fuentes',
+                    child: InkWell(
+                      key: const ValueKey('btn-create-source-group'),
+                      onTap: widget.state.connected
+                          ? widget.onCreateGroup
+                          : null,
+                      borderRadius: BorderRadius.circular(99),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: palette.panelRaised,
+                          border: Border.all(
+                            color: palette.borderGray,
+                          ),
+                        ),
+                        padding: const EdgeInsets.all(4),
+                        child: Icon(
+                          Icons.create_new_folder_rounded,
+                          size: 18,
+                          color: palette.accent,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               Tooltip(
                 message: 'Agregar fuente a la escena',
                 child: InkWell(
@@ -622,7 +682,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
           ),
         ),
         Expanded(
-          child: sources.isEmpty
+          child: visibleRows.isEmpty
               ? Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
@@ -643,15 +703,47 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                 )
               : ListView.builder(
                   padding: const EdgeInsets.symmetric(horizontal: 8),
-                  itemCount: sources.length,
+                  itemCount: visibleRows.length,
                   itemBuilder: (context, i) {
-                    final src = sources[sources.length - 1 - i];
-                    final selected = src.id == widget.selectedSourceId;
+                    final src = visibleRows[i];
+                    final isChild = src.parentGroupId > 0;
+                    final selected = !isChild && src.id == widget.selectedSourceId;
                     return _ObsSourceRow(
                       source: src,
                       selected: selected,
-                      onTap: () =>
-                          widget.onSelectSource(selected ? null : src.id),
+                      hasAnyGroup: hasAnyGroup,
+                      canManageGroups: !widget.state.pcRemoteMode,
+                      onTap: () => isChild
+                          ? widget.onOpenSourceProperties(src)
+                          : widget.onSelectSource(selected ? null : src.id),
+                      onToggleGroupCollapsed: src.isGroup &&
+                              widget.onToggleGroupCollapsed != null
+                          ? () => widget.onToggleGroupCollapsed!(src)
+                          : null,
+                      onUngroup: src.isGroup && widget.onUngroupSource != null
+                          ? () => widget.onUngroupSource!(src)
+                          : null,
+                      onAddToThisGroup: src.isGroup &&
+                              widget.onAddSourceToGroup != null
+                          ? () => widget.onAddSourceToGroup!(src)
+                          : null,
+                      onGroupSingle: !src.isGroup &&
+                              !isChild &&
+                              widget.onGroupSingleSource != null
+                          ? () => widget.onGroupSingleSource!(src)
+                          : null,
+                      onMoveToGroup: !src.isGroup &&
+                              hasAnyGroup &&
+                              widget.onMoveSourceToGroup != null
+                          ? () => widget.onMoveSourceToGroup!(src)
+                          : null,
+                      onRemoveFromGroup: isChild &&
+                              widget.onRemoveFromGroup != null
+                          ? () => widget.onRemoveFromGroup!(src)
+                          : null,
+                      onRename: widget.onRenameSource != null
+                          ? () => widget.onRenameSource!(src)
+                          : null,
                       onToggleVisible: () => widget.onToggleSourceVisible(src),
                       onToggleLock: () => widget.onToggleSourceLock(src),
                       onProperties: () => widget.onOpenSourceProperties(src),
@@ -983,7 +1075,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
           title: 'Moscas globales (Downstream Keyer)',
           children: [
             Text(
-              'Se muestran siempre encima de cualquier escena y se sincronizan con Escritorio (Qt).',
+              'Se muestran siempre encima de cualquier escena y se sincronizan con Escritorio.',
               style: TextStyle(fontSize: 11.5, color: palette.textSecondary),
             ),
             const SizedBox(height: 10),
@@ -1425,7 +1517,16 @@ class _ObsSourceRow extends StatelessWidget {
   const _ObsSourceRow({
     required this.source,
     required this.selected,
+    required this.hasAnyGroup,
+    required this.canManageGroups,
     required this.onTap,
+    this.onToggleGroupCollapsed,
+    this.onUngroup,
+    this.onAddToThisGroup,
+    this.onGroupSingle,
+    this.onMoveToGroup,
+    this.onRemoveFromGroup,
+    this.onRename,
     required this.onToggleVisible,
     required this.onToggleLock,
     required this.onProperties,
@@ -1439,7 +1540,16 @@ class _ObsSourceRow extends StatelessWidget {
 
   final ObsSourceItem source;
   final bool selected;
+  final bool hasAnyGroup;
+  final bool canManageGroups;
   final VoidCallback onTap;
+  final VoidCallback? onToggleGroupCollapsed;
+  final VoidCallback? onUngroup;
+  final VoidCallback? onAddToThisGroup;
+  final VoidCallback? onGroupSingle;
+  final VoidCallback? onMoveToGroup;
+  final VoidCallback? onRemoveFromGroup;
+  final VoidCallback? onRename;
   final VoidCallback onToggleVisible;
   final VoidCallback onToggleLock;
   final VoidCallback onProperties;
@@ -1453,8 +1563,10 @@ class _ObsSourceRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = TcThemeController.instance.palette;
+    final isChild = source.parentGroupId > 0;
+    final isGroup = source.isGroup;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 4),
+      padding: EdgeInsets.only(left: isChild ? 16 : 0, bottom: 4),
       child: DecoratedBox(
         decoration: BoxDecoration(
           gradient: LinearGradient(
@@ -1462,6 +1574,11 @@ class _ObsSourceRow extends StatelessWidget {
                 ? [
                     palette.accent.withValues(alpha: 0.22),
                     palette.accent.withValues(alpha: 0.08),
+                  ]
+                : isGroup
+                ? [
+                    palette.accent.withValues(alpha: 0.12),
+                    palette.panelRaised.withValues(alpha: 0.96),
                   ]
                 : [
                     palette.panelRaised.withValues(alpha: 0.96),
@@ -1472,72 +1589,145 @@ class _ObsSourceRow extends StatelessWidget {
           border: Border.all(
             color: selected
                 ? palette.accent.withValues(alpha: 0.65)
+                : isChild
+                ? palette.accent.withValues(alpha: 0.35)
+                : isGroup
+                ? palette.accent.withValues(alpha: 0.45)
                 : palette.borderGray,
           ),
         ),
         child: Material(
           color: Colors.transparent,
           borderRadius: BorderRadius.circular(10),
-          child: InkWell(
-            onTap: onTap,
-            onDoubleTap: onProperties,
-            borderRadius: BorderRadius.circular(10),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          source.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                            color: source.visible
-                                ? palette.textPrimary
-                                : palette.textSecondary,
-                          ),
-                        ),
-                        if (source.kind.isNotEmpty)
-                          Text(
-                            source.kind,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 9,
-                              color: palette.textSecondary,
-                            ),
-                          ),
-                      ],
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 5),
+            child: Row(
+              children: [
+                if (isGroup)
+                  InkResponse(
+                    key: ValueKey('group-toggle-${source.id}'),
+                    onTap: onToggleGroupCollapsed,
+                    radius: 18,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 3,
+                        vertical: 4,
+                      ),
+                      child: Icon(
+                        source.groupCollapsed
+                            ? Icons.chevron_right_rounded
+                            : Icons.expand_more_rounded,
+                        size: 18,
+                        color: palette.textPrimary,
+                      ),
                     ),
                   ),
+                Expanded(
+                  child: InkWell(
+                    onTap: onTap,
+                    onDoubleTap: isGroup ? onToggleGroupCollapsed : onProperties,
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 2,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        children: [
+                          if (isGroup)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: Icon(
+                                source.groupCollapsed
+                                    ? Icons.folder_rounded
+                                    : Icons.folder_open_rounded,
+                                size: 17,
+                                color: palette.accent,
+                              ),
+                            )
+                          else if (isChild)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 5),
+                              child: Icon(
+                                Icons.subdirectory_arrow_right_rounded,
+                                size: 14,
+                                color: palette.accent.withValues(alpha: 0.8),
+                              ),
+                            ),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  isGroup
+                                      ? '${source.name} (${source.children.length})'
+                                      : source.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: source.visible
+                                        ? palette.textPrimary
+                                        : palette.textSecondary,
+                                  ),
+                                ),
+                                if (isGroup)
+                                  Text(
+                                    source.groupCollapsed
+                                        ? 'Grupo · contraído'
+                                        : 'Grupo',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      color: palette.accent.withValues(
+                                        alpha: 0.9,
+                                      ),
+                                    ),
+                                  )
+                                else if (source.kind.isNotEmpty)
+                                  Text(
+                                    source.kind,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      color: palette.textSecondary,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                if (!isGroup)
                   _miniIcon(
                     tooltip: 'Propiedades',
                     icon: Icons.tune_rounded,
                     color: palette.accent,
                     onTap: onProperties,
                   ),
-                  _miniIcon(
-                    tooltip: 'Filtros',
-                    icon: Icons.auto_fix_high_rounded,
-                    color: palette.accent,
-                    onTap: onFilters,
-                  ),
-                  _miniIcon(
-                    tooltip: source.visible ? 'Ocultar' : 'Mostrar',
-                    icon: source.visible
-                        ? Icons.visibility_rounded
-                        : Icons.visibility_off_rounded,
-                    color: source.visible
-                        ? palette.statusReady
-                        : palette.textSecondary,
-                    onTap: onToggleVisible,
-                  ),
-                  PopupMenuButton<String>(
+                _miniIcon(
+                  tooltip: 'Filtros',
+                  icon: Icons.auto_fix_high_rounded,
+                  color: palette.accent,
+                  onTap: onFilters,
+                ),
+                _miniIcon(
+                  tooltip: source.visible ? 'Ocultar' : 'Mostrar',
+                  icon: source.visible
+                      ? Icons.visibility_rounded
+                      : Icons.visibility_off_rounded,
+                  color: source.visible
+                      ? palette.statusReady
+                      : palette.textSecondary,
+                  onTap: onToggleVisible,
+                ),
+                PopupMenuButton<String>(
                     tooltip: 'Más acciones',
                     padding: EdgeInsets.zero,
                     icon: Icon(
@@ -1551,6 +1741,18 @@ class _ObsSourceRow extends StatelessWidget {
                     ),
                     onSelected: (cmd) {
                       switch (cmd) {
+                        case 'add_to_this_group':
+                          onAddToThisGroup?.call();
+                        case 'group_single':
+                          onGroupSingle?.call();
+                        case 'move_to_group':
+                          onMoveToGroup?.call();
+                        case 'remove_from_group':
+                          onRemoveFromGroup?.call();
+                        case 'ungroup':
+                          onUngroup?.call();
+                        case 'rename':
+                          onRename?.call();
                         case 'transform':
                           onTransform();
                         case 'lock':
@@ -1566,6 +1768,39 @@ class _ObsSourceRow extends StatelessWidget {
                       }
                     },
                     itemBuilder: (_) => [
+                      if (canManageGroups && isGroup && onAddToThisGroup != null)
+                        const PopupMenuItem(
+                          value: 'add_to_this_group',
+                          child: Text('Meter fuentes en este grupo…'),
+                        ),
+                      if (canManageGroups && !isGroup && !isChild && onGroupSingle != null)
+                        const PopupMenuItem(
+                          value: 'group_single',
+                          child: Text('Agrupar en nuevo grupo…'),
+                        ),
+                      if (canManageGroups && !isGroup && hasAnyGroup && onMoveToGroup != null)
+                        const PopupMenuItem(
+                          value: 'move_to_group',
+                          child: Text('Mover a grupo…'),
+                        ),
+                      if (canManageGroups && isChild && onRemoveFromGroup != null)
+                        const PopupMenuItem(
+                          value: 'remove_from_group',
+                          child: Text('Sacar del grupo'),
+                        ),
+                      if (canManageGroups && isGroup && onUngroup != null)
+                        PopupMenuItem(
+                          value: 'ungroup',
+                          child: Text(
+                            'Desagrupar',
+                            style: TextStyle(color: palette.accent),
+                          ),
+                        ),
+                      if (canManageGroups && onRename != null)
+                        PopupMenuItem(
+                          value: 'rename',
+                          child: Text(isGroup ? 'Renombrar grupo' : 'Renombrar'),
+                        ),
                       const PopupMenuItem(
                         value: 'transform',
                         child: Text('Transformar / Recortar'),
@@ -1591,7 +1826,7 @@ class _ObsSourceRow extends StatelessWidget {
                       PopupMenuItem(
                         value: 'remove',
                         child: Text(
-                          'Quitar de la escena',
+                          isGroup ? 'Eliminar grupo' : 'Quitar de la escena',
                           style: TextStyle(color: palette.liveRed),
                         ),
                       ),
@@ -1602,8 +1837,7 @@ class _ObsSourceRow extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 
   Widget _miniIcon({

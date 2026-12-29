@@ -341,13 +341,13 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // 1. INTERFAZ DE USUARIO (CAMBIO A QT)
+                    // 1. INTERFAZ DE USUARIO (MÓVIL / ESCRITORIO)
                     TcSettingsSection(
                       key: const ValueKey('settings-qt-interface-section'),
-                      title: 'Interfaz de usuario (TC Studio / Qt Escritorio)',
+                      title: 'Interfaz de usuario',
                       children: [
                         Text(
-                          'Elige qué interfaz abre OBS al iniciar o cambia en este momento al modo Escritorio completo Qt 6.9.3.',
+                          'Elige qué interfaz abre OBS al iniciar o cambia en este momento al modo Escritorio.',
                           style: TextStyle(
                             fontSize: 12,
                             color: palette.textSecondary,
@@ -360,7 +360,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                             ButtonSegment(
                               value: 'flutter',
                               icon: Icon(Icons.phone_android_rounded, size: 16),
-                              label: Text('TC Studio (Flutter)'),
+                              label: Text('Móvil'),
                             ),
                             ButtonSegment(
                               value: 'qt',
@@ -368,7 +368,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                 Icons.desktop_windows_rounded,
                                 size: 16,
                               ),
-                              label: Text('Escritorio (Qt)'),
+                              label: Text('Escritorio'),
                             ),
                           ],
                           selected: {_uiMode == 'qt' ? 'qt' : 'flutter'},
@@ -391,9 +391,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               Icons.desktop_windows_rounded,
                               size: 18,
                             ),
-                            label: const Text(
-                              'Cambiar ahora a interfaz Qt (Escritorio)',
-                            ),
+                            label: const Text('Cambiar ahora a Escritorio'),
                           ),
                         ],
                       ],

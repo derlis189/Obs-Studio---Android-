@@ -203,8 +203,12 @@ void main() {
           findsOneWidget,
         );
 
-        // Select Qt as default UI mode.
-        await tester.tap(find.text('Escritorio (Qt)'));
+        // Select Escritorio as default UI mode and verify Móvil / Escritorio labels.
+        expect(find.text('Móvil'), findsOneWidget);
+        expect(find.text('Escritorio'), findsOneWidget);
+        expect(find.text('TC Studio (Flutter)'), findsNothing);
+        expect(find.text('Escritorio (Qt)'), findsNothing);
+        await tester.tap(find.text('Escritorio'));
         await tester.pump();
         expect(savedUiMode, 'qt');
 
@@ -277,6 +281,129 @@ void main() {
       expect(moved.sources.single.id, 2);
       expect(moved.editorState, isNot(live.editorState));
       expect(calls, [true, false, false, true]);
+    },
+  );
+
+  testWidgets(
+    'Sources tab renders OBS groups, expands/collapses children, and creates groups',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(840, 480);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final sceneOps = <Map<String, dynamic>>[];
+      var collapsed = false;
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'getState':
+            return jsonEncode({
+              'connected': true,
+              'baseW': 1920,
+              'baseH': 1080,
+              'fps': 30.0,
+              'activeScene': 'Principal',
+              'previewScene': 'Principal',
+              'scenes': ['Principal'],
+              'sources': [
+                {'id': 1, 'name': 'Cámara', 'kind': 'android_camera', 'visible': true},
+                {
+                  'id': 2,
+                  'name': 'Overlays',
+                  'kind': 'group',
+                  'isGroup': true,
+                  'groupCollapsed': collapsed,
+                  'visible': true,
+                  'children': [
+                    {
+                      'id': 1,
+                      'name': 'Logo PNG',
+                      'kind': 'image_source',
+                      'parentGroupId': 2,
+                      'parentGroupName': 'Overlays',
+                      'visible': true,
+                    },
+                  ],
+                },
+              ],
+              'audio': const [],
+            });
+          case 'sceneSourceAction':
+            final payload =
+                jsonDecode(call.arguments['json'] as String)
+                    as Map<String, dynamic>;
+            sceneOps.add(payload);
+            if (payload['action'] == 'toggle_group_collapsed') {
+              collapsed = payload['collapsed'] == true;
+            }
+            return jsonEncode({'ok': true, 'name': payload['name'] ?? 'Grupo'});
+          case 'getBrowserDocks':
+            return '[]';
+          case 'hasQtFallback':
+            return true;
+          case 'getDefaultUiMode':
+            return 'flutter';
+          case 'uiPrefs':
+            return {'tcTheme': 'dark', 'operatorDock': true};
+          case 'attachPreview':
+            return 1;
+          case 'getAudioLevels':
+            return '{}';
+          default:
+            return null;
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await tester.pumpWidget(const ObsMobileStudioApp());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Open Producción -> Fuentes tab
+      await tester.tap(find.byKey(const ValueKey('production-menu-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.text('Fuentes').first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Group header and indented child are visible
+      expect(find.text('Overlays (1)'), findsOneWidget);
+      expect(find.text('Logo PNG'), findsOneWidget);
+      expect(find.text('Cámara'), findsOneWidget);
+
+      // Collapse group via chevron
+      await tester.tap(find.byIcon(Icons.expand_more_rounded));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+      expect(
+        sceneOps.any(
+          (op) =>
+              op['action'] == 'toggle_group_collapsed' &&
+              op['id'] == 2 &&
+              op['collapsed'] == true,
+        ),
+        isTrue,
+      );
+      expect(find.text('Logo PNG'), findsNothing);
+
+      // Open Create Group dialog and create a group
+      await tester.tap(find.byKey(const ValueKey('btn-create-source-group')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('group-name-field')),
+        'Escena Pro',
+      );
+      await tester.tap(find.byKey(const ValueKey('group-confirm-create')));
+      await tester.pumpAndSettle();
+      expect(
+        sceneOps.any(
+          (op) => op['action'] == 'create_group' && op['name'] == 'Escena Pro',
+        ),
+        isTrue,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 }

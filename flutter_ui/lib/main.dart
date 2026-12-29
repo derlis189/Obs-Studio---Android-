@@ -1875,6 +1875,196 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     });
   }
 
+  Future<void> _openCreateGroupDialog({ObsSourceItem? initialSource}) async {
+    final topLevelSources = _state.sources
+        .where((s) => !s.isGroup && s.parentGroupId < 0)
+        .toList();
+    await _withDockSuspended(() async {
+      final result = await showDialog<({String name, List<int> itemIds})>(
+        context: context,
+        builder: (_) => _CreateGroupDialog(
+          initialName:
+              initialSource != null ? 'Grupo ${initialSource.name}' : 'Grupo',
+          initialSelectedIds: {
+            if (initialSource != null && !initialSource.isGroup)
+              initialSource.id,
+          },
+          candidates: topLevelSources,
+          secondaryTextColor: _tc.textSecondary,
+        ),
+      );
+      if (result == null || !mounted) return;
+      final grpName = result.name.trim().isEmpty ? 'Grupo' : result.name.trim();
+      final res = await _bridge.sceneSourceAction({
+        'action': 'create_group',
+        'name': grpName,
+        if (result.itemIds.isNotEmpty) 'itemIds': result.itemIds,
+      });
+      if (res['ok'] == true) {
+        await _refreshState();
+        _showSnack('Grupo "${res['name'] ?? grpName}" creado');
+      } else {
+        _showSnack(
+          (res['error'] as String?) ?? 'No se pudo crear el grupo',
+          isError: true,
+        );
+      }
+    });
+  }
+
+  Future<void> _openAddSourceToGroupDialog(ObsSourceItem group) async {
+    final candidates = _state.sources
+        .where((s) => !s.isGroup && s.parentGroupId < 0)
+        .toList();
+    if (candidates.isEmpty) {
+      _showSnack(
+        'No hay fuentes sueltas en esta escena para meter en "${group.name}"',
+        isError: true,
+      );
+      return;
+    }
+    final picked = <int>{};
+    await _withDockSuspended(() async {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: Text('Meter en "${group.name}"'),
+            content: SizedBox(
+              width: 340,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final src in candidates.reversed)
+                      CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: picked.contains(src.id),
+                        title: Text(
+                          src.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onChanged: (v) => setDlg(() {
+                          if (v == true) {
+                            picked.add(src.id);
+                          } else {
+                            picked.remove(src.id);
+                          }
+                        }),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: picked.isEmpty
+                    ? null
+                    : () => Navigator.of(ctx).pop(true),
+                child: Text('Agregar (${picked.length})'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirmed != true || picked.isEmpty || !mounted) return;
+      for (final id in picked) {
+        await _bridge.sceneSourceAction({
+          'action': 'add_to_group',
+          'id': id,
+          'targetGroupId': group.id,
+        });
+      }
+      await _refreshState();
+      _showSnack('Fuentes agregadas a "${group.name}"');
+    });
+  }
+
+  Future<void> _openMoveSourceToGroupDialog(ObsSourceItem source) async {
+    final groups = _state.sources
+        .where((s) => s.isGroup && s.id != source.parentGroupId)
+        .toList();
+    if (groups.isEmpty) {
+      await _openCreateGroupDialog(initialSource: source);
+      return;
+    }
+    await _withDockSuspended(() async {
+      final targetGroup = await showDialog<ObsSourceItem>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: Text('Mover "${source.name}" a grupo'),
+          children: [
+            for (final grp in groups.reversed)
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(ctx).pop(grp),
+                child: Row(
+                  children: [
+                    Icon(Icons.folder_rounded, size: 18, color: _tc.accent),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '${grp.name} (${grp.children.length})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      );
+      if (targetGroup == null || !mounted) return;
+      final res = await _bridge.sceneSourceAction({
+        'action': 'add_to_group',
+        'id': source.id,
+        if (source.parentGroupId > 0) 'groupId': source.parentGroupId,
+        'targetGroupId': targetGroup.id,
+      });
+      if (res['ok'] == true) {
+        await _refreshState();
+        _showSnack('"${source.name}" movida a "${targetGroup.name}"');
+      } else {
+        _showSnack(
+          (res['error'] as String?) ?? 'No se pudo mover la fuente al grupo',
+          isError: true,
+        );
+      }
+    });
+  }
+
+  Future<void> _openRenameSourceDialog(ObsSourceItem source) async {
+    await _withDockSuspended(() async {
+      final raw = await _showTextPromptDialog(
+        title: source.isGroup ? 'Renombrar grupo' : 'Renombrar fuente',
+        labelText: 'Nuevo nombre',
+        initialValue: source.name,
+        confirmLabel: 'Guardar',
+      );
+      final nextName = (raw ?? '').trim();
+      if (nextName.isEmpty || nextName == source.name || !mounted) {
+        return;
+      }
+      final res = await _bridge.sceneSourceAction({
+        'action': 'rename_source',
+        'id': source.id,
+        if (source.parentGroupId > 0) 'groupId': source.parentGroupId,
+        'name': nextName,
+      });
+      if (res['ok'] == true) {
+        await _refreshState();
+      } else {
+        _showSnack('No se pudo renombrar "${source.name}"', isError: true);
+      }
+    });
+  }
+
   Future<void> _openSourceTransformEditor(ObsSourceItem sel) async {
     await _withDockSuspended(() async {
       _cropPreviewTexture.value = _state.studioMode
@@ -3746,10 +3936,57 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         () => _selectedSourceId = id,
                                       ),
                                       onAddSource: _openAddSource,
+                                      onCreateGroup: _openCreateGroupDialog,
+                                      onToggleGroupCollapsed: (grp) async {
+                                        await _bridge.sceneSourceAction({
+                                          'action': 'toggle_group_collapsed',
+                                          'id': grp.id,
+                                          'collapsed': !grp.groupCollapsed,
+                                        });
+                                        await _refreshState();
+                                      },
+                                      onUngroupSource: (grp) async {
+                                        final res = await _bridge
+                                            .sceneSourceAction({
+                                              'action': 'ungroup_source',
+                                              'id': grp.id,
+                                            });
+                                        if (res['ok'] == true) {
+                                          await _refreshState();
+                                          _showSnack(
+                                            'Grupo "${grp.name}" desagrupado',
+                                          );
+                                        }
+                                      },
+                                      onGroupSingleSource: (src) =>
+                                          _openCreateGroupDialog(
+                                            initialSource: src,
+                                          ),
+                                      onAddSourceToGroup:
+                                          _openAddSourceToGroupDialog,
+                                      onMoveSourceToGroup:
+                                          _openMoveSourceToGroupDialog,
+                                      onRemoveFromGroup: (src) async {
+                                        final res = await _bridge
+                                            .sceneSourceAction({
+                                              'action': 'remove_from_group',
+                                              'id': src.id,
+                                              'groupId': src.parentGroupId,
+                                            });
+                                        if (res['ok'] == true) {
+                                          await _refreshState();
+                                          _showSnack(
+                                            '"${src.name}" sacada del grupo',
+                                          );
+                                        }
+                                      },
+                                      onRenameSource: _openRenameSourceDialog,
                                       onToggleSourceVisible: (src) async {
                                         await _bridge.executeAction({
                                           'action': 'set_source_visible',
                                           'id': src.id,
+                                          if (src.parentGroupId > 0)
+                                            'groupId': src.parentGroupId,
                                           'visible': !src.visible,
                                         });
                                         await _refreshState();
@@ -3758,6 +3995,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         await _bridge.sceneSourceAction({
                                           'action': 'set_source_locked',
                                           'id': src.id,
+                                          if (src.parentGroupId > 0)
+                                            'groupId': src.parentGroupId,
                                           'locked': !src.locked,
                                         });
                                         await _refreshState();
@@ -3788,6 +4027,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         await _bridge.sceneSourceAction({
                                           'action': 'move_source_order',
                                           'id': src.id,
+                                          if (src.parentGroupId > 0)
+                                            'groupId': src.parentGroupId,
                                           'direction': dir,
                                         });
                                         await _refreshState();
@@ -3796,6 +4037,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         await _bridge.sceneSourceAction({
                                           'action': 'fit_source',
                                           'id': src.id,
+                                          if (src.parentGroupId > 0)
+                                            'groupId': src.parentGroupId,
                                         });
                                         await _refreshState();
                                       },
@@ -3803,6 +4046,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         await _bridge.sceneSourceAction({
                                           'action': 'remove_source',
                                           'id': src.id,
+                                          if (src.parentGroupId > 0)
+                                            'groupId': src.parentGroupId,
                                         });
                                         await _refreshState();
                                       },
@@ -4472,6 +4717,117 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
           fontWeight: FontWeight.w700,
         ),
       ),
+    );
+  }
+}
+
+class _CreateGroupDialog extends StatefulWidget {
+  final String initialName;
+  final Set<int> initialSelectedIds;
+  final List<ObsSourceItem> candidates;
+  final Color secondaryTextColor;
+
+  const _CreateGroupDialog({
+    required this.initialName,
+    required this.initialSelectedIds,
+    required this.candidates,
+    required this.secondaryTextColor,
+  });
+
+  @override
+  State<_CreateGroupDialog> createState() => _CreateGroupDialogState();
+}
+
+class _CreateGroupDialogState extends State<_CreateGroupDialog> {
+  late final TextEditingController _nameCtrl;
+  late final Set<int> _selectedIds;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameCtrl = TextEditingController(text: widget.initialName);
+    _selectedIds = {...widget.initialSelectedIds};
+  }
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Crear grupo de fuentes'),
+      content: SizedBox(
+        width: 340,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                key: const ValueKey('group-name-field'),
+                controller: _nameCtrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Nombre del grupo',
+                  isDense: true,
+                ),
+              ),
+              if (widget.candidates.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Fuentes a incluir (opcional):',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: widget.secondaryTextColor,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final src in widget.candidates.reversed)
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: _selectedIds.contains(src.id),
+                    title: Text(
+                      src.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    onChanged: (v) => setState(() {
+                      if (v == true) {
+                        _selectedIds.add(src.id);
+                      } else {
+                        _selectedIds.remove(src.id);
+                      }
+                    }),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          key: const ValueKey('group-confirm-create'),
+          onPressed: () => Navigator.of(context).pop((
+            name: _nameCtrl.text,
+            itemIds: _selectedIds.toList(),
+          )),
+          child: Text(
+            _selectedIds.isEmpty
+                ? 'Crear vacío'
+                : 'Agrupar (${_selectedIds.length})',
+          ),
+        ),
+      ],
     );
   }
 }

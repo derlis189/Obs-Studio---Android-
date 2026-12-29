@@ -6,6 +6,11 @@ class ObsSourceItem {
   final int id;
   final String name;
   final String kind;
+  final bool isGroup;
+  final bool groupCollapsed;
+  final int parentGroupId;
+  final String parentGroupName;
+  final List<ObsSourceItem> children;
   final double cameraZoom;
   final int cameraEv;
   final bool cameraStab;
@@ -36,6 +41,11 @@ class ObsSourceItem {
     required this.id,
     required this.name,
     this.kind = '',
+    this.isGroup = false,
+    this.groupCollapsed = false,
+    this.parentGroupId = -1,
+    this.parentGroupName = '',
+    this.children = const [],
     this.cameraZoom = 1.0,
     this.cameraEv = 0,
     this.cameraStab = false,
@@ -63,36 +73,55 @@ class ObsSourceItem {
     this.srcH = 0,
   });
 
-  factory ObsSourceItem.fromJson(Map<String, dynamic> j) => ObsSourceItem(
-    id: (j['id'] as num?)?.toInt() ?? -1,
-    name: (j['name'] as String?) ?? '',
-    kind: (j['kind'] as String?) ?? '',
-    cameraZoom: ((j['cameraZoom'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 10.0),
-    cameraEv: ((j['cameraEv'] as num?)?.toInt() ?? 0).clamp(-6, 6),
-    cameraStab: (j['cameraStab'] as bool?) ?? false,
-    cameraAeLock: (j['cameraAeLock'] as bool?) ?? false,
-    cameraTorch: (j['cameraTorch'] as bool?) ?? false,
-    visible: (j['visible'] as bool?) ?? true,
-    locked: (j['locked'] as bool?) ?? false,
-    x: (j['x'] as num?)?.toDouble() ?? 0.0,
-    y: (j['y'] as num?)?.toDouble() ?? 0.0,
-    w: (j['w'] as num?)?.toDouble() ?? 0.0,
-    h: (j['h'] as num?)?.toDouble() ?? 0.0,
-    posX: (j['posX'] as num?)?.toDouble() ?? 0.0,
-    posY: (j['posY'] as num?)?.toDouble() ?? 0.0,
-    scaleX: (j['scaleX'] as num?)?.toDouble() ?? 1.0,
-    scaleY: (j['scaleY'] as num?)?.toDouble() ?? 1.0,
-    rot: (j['rot'] as num?)?.toDouble() ?? 0.0,
-    boundsType: (j['boundsType'] as num?)?.toInt() ?? 0,
-    boundsW: (j['boundsW'] as num?)?.toDouble() ?? 0.0,
-    boundsH: (j['boundsH'] as num?)?.toDouble() ?? 0.0,
-    cropLeft: (j['cropLeft'] as num?)?.toInt() ?? 0,
-    cropTop: (j['cropTop'] as num?)?.toInt() ?? 0,
-    cropRight: (j['cropRight'] as num?)?.toInt() ?? 0,
-    cropBottom: (j['cropBottom'] as num?)?.toInt() ?? 0,
-    srcW: (j['srcW'] as num?)?.toInt() ?? 0,
-    srcH: (j['srcH'] as num?)?.toInt() ?? 0,
-  );
+  factory ObsSourceItem.fromJson(Map<String, dynamic> j) {
+    final rawChildren = j['children'];
+    final parsedChildren = rawChildren is List
+        ? rawChildren
+              .whereType<Map>()
+              .map(
+                (c) => ObsSourceItem.fromJson(
+                  c.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )
+              .toList()
+        : const <ObsSourceItem>[];
+    final kind = (j['kind'] as String?) ?? '';
+    return ObsSourceItem(
+      id: (j['id'] as num?)?.toInt() ?? -1,
+      name: (j['name'] as String?) ?? '',
+      kind: kind,
+      isGroup: (j['isGroup'] as bool?) ?? (kind == 'group'),
+      groupCollapsed: (j['groupCollapsed'] as bool?) ?? false,
+      parentGroupId: (j['parentGroupId'] as num?)?.toInt() ?? -1,
+      parentGroupName: (j['parentGroupName'] as String?) ?? '',
+      children: parsedChildren,
+      cameraZoom: ((j['cameraZoom'] as num?)?.toDouble() ?? 1.0).clamp(0.6, 10.0),
+      cameraEv: ((j['cameraEv'] as num?)?.toInt() ?? 0).clamp(-6, 6),
+      cameraStab: (j['cameraStab'] as bool?) ?? false,
+      cameraAeLock: (j['cameraAeLock'] as bool?) ?? false,
+      cameraTorch: (j['cameraTorch'] as bool?) ?? false,
+      visible: (j['visible'] as bool?) ?? true,
+      locked: (j['locked'] as bool?) ?? false,
+      x: (j['x'] as num?)?.toDouble() ?? 0.0,
+      y: (j['y'] as num?)?.toDouble() ?? 0.0,
+      w: (j['w'] as num?)?.toDouble() ?? 0.0,
+      h: (j['h'] as num?)?.toDouble() ?? 0.0,
+      posX: (j['posX'] as num?)?.toDouble() ?? 0.0,
+      posY: (j['posY'] as num?)?.toDouble() ?? 0.0,
+      scaleX: (j['scaleX'] as num?)?.toDouble() ?? 1.0,
+      scaleY: (j['scaleY'] as num?)?.toDouble() ?? 1.0,
+      rot: (j['rot'] as num?)?.toDouble() ?? 0.0,
+      boundsType: (j['boundsType'] as num?)?.toInt() ?? 0,
+      boundsW: (j['boundsW'] as num?)?.toDouble() ?? 0.0,
+      boundsH: (j['boundsH'] as num?)?.toDouble() ?? 0.0,
+      cropLeft: (j['cropLeft'] as num?)?.toInt() ?? 0,
+      cropTop: (j['cropTop'] as num?)?.toInt() ?? 0,
+      cropRight: (j['cropRight'] as num?)?.toInt() ?? 0,
+      cropBottom: (j['cropBottom'] as num?)?.toInt() ?? 0,
+      srcW: (j['srcW'] as num?)?.toInt() ?? 0,
+      srcH: (j['srcH'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 class ObsAudioChannel {

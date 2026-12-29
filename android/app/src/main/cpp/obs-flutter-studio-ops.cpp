@@ -94,11 +94,26 @@ struct EditorState {
 struct EditorEdit {
     std::string sceneUuid;
     int64_t itemId;
+    int64_t groupId{-1};
     EditorState before, after;
 };
 std::vector<EditorEdit> editorUndo, editorRedo;
 std::optional<EditorEdit> pendingEdit;
 std::atomic<unsigned> editorHistoryFlags{0};
+
+obs_sceneitem_t *find_target_sceneitem(obs_scene_t *scene, int64_t itemId, int64_t groupId)
+{
+    if (!scene || itemId < 0) return nullptr;
+    if (groupId > 0) {
+        obs_sceneitem_t *grp = obs_scene_find_sceneitem_by_id(scene, groupId);
+        if (grp && obs_sceneitem_is_group(grp)) {
+            obs_scene_t *gs = obs_sceneitem_group_get_scene(grp);
+            return gs ? obs_scene_find_sceneitem_by_id(gs, itemId) : nullptr;
+        }
+        return nullptr;
+    }
+    return obs_scene_find_sceneitem_by_id(scene, itemId);
+}
 
 EditorState editor_state(obs_sceneitem_t *item)
 {
@@ -140,12 +155,14 @@ std::optional<EditorEdit> capture_editor_item(const json &req)
     obs_source_t *source = obs_get_source_by_name(name.c_str());
     if (!source) return {};
     obs_scene_t *scene = obs_scene_from_source(source);
-    obs_sceneitem_t *item = scene ? obs_scene_find_sceneitem_by_id(scene, req.value("id", int64_t(-1))) : nullptr;
+    const int64_t groupId = req.value("groupId", int64_t(-1));
+    obs_sceneitem_t *item = find_target_sceneitem(scene, req.value("id", int64_t(-1)), groupId);
     std::optional<EditorEdit> out;
     if (item && !obs_sceneitem_locked(item)) {
         EditorEdit entry;
         entry.sceneUuid = obs_source_get_uuid(source);
         entry.itemId = obs_sceneitem_get_id(item);
+        entry.groupId = groupId;
         entry.before = entry.after = editor_state(item);
         out = entry;
     }
@@ -161,7 +178,7 @@ bool restore_editor_history(bool redo)
     EditorEdit edit = from.back();
     obs_source_t *source = obs_get_source_by_uuid(edit.sceneUuid.c_str());
     obs_scene_t *scene = source ? obs_scene_from_source(source) : nullptr;
-    obs_sceneitem_t *item = scene ? obs_scene_find_sceneitem_by_id(scene, edit.itemId) : nullptr;
+    obs_sceneitem_t *item = find_target_sceneitem(scene, edit.itemId, edit.groupId);
     if (!item) {
         if (source) obs_source_release(source);
         from.pop_back(); update_history_flags(); return false;
@@ -1015,7 +1032,16 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
             obs_source_t *newSrc = existing.empty() ? obs_source_create(typeId.c_str(), nm.c_str(), nullptr, nullptr)
                                                     : obs_get_source_by_name(nm.c_str());
             if (scene && newSrc && (!portrait || (!obs_source_is_scene(newSrc) && !obs_source_is_group(newSrc)))) {
-                obs_sceneitem_t *item = obs_scene_add(scene, newSrc);
+                obs_scene_t *destScene = scene;
+                const int64_t targetGrpId = req.value("groupId", int64_t(-1));
+                if (targetGrpId > 0) {
+                    obs_sceneitem_t *grp = obs_scene_find_sceneitem_by_id(scene, targetGrpId);
+                    if (grp && obs_sceneitem_is_group(grp)) {
+                        obs_scene_t *gs = obs_sceneitem_group_get_scene(grp);
+                        if (gs) destScene = gs;
+                    }
+                }
+                obs_sceneitem_t *item = obs_scene_add(destScene, newSrc);
                 if (item) {
                     obs_video_info ovi{};
                     if (canvasSize(&ovi) && (obs_source_get_output_flags(newSrc) & OBS_SOURCE_VIDEO)) {
@@ -1047,12 +1073,148 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
             if (scSrc) obs_source_release(scSrc);
             err = "Escena no encontrada.";
         }
-    } else if (act == "remove_source") {
-        int64_t itemId = req.value("id", int64_t(-1));
+    } else if (act == "create_group") {
+        std::string baseName = req.value("name", "Grupo");
+        if (baseName.empty()) baseName = "Grupo";
         obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            if (scene) {
+                std::string nm = unique_source_name(baseName);
+                std::vector<obs_sceneitem_t *> toGroup;
+                if (req.contains("itemIds") && req["itemIds"].is_array()) {
+                    for (const auto &v : req["itemIds"]) {
+                        if (!v.is_number_integer()) continue;
+                        int64_t iid = v.get<int64_t>();
+                        obs_sceneitem_t *it = obs_scene_find_sceneitem_by_id(scene, iid);
+                        if (it && !obs_sceneitem_is_group(it)) {
+                            toGroup.push_back(it);
+                        }
+                    }
+                }
+                obs_sceneitem_t *grp = toGroup.empty()
+                    ? obs_scene_add_group2(scene, nm.c_str(), true)
+                    : obs_scene_insert_group2(scene, nm.c_str(), toGroup.data(), toGroup.size(), true);
+                if (grp) {
+                    createdName = nm;
+                    obs_flutter_save_collection_merged();
+                    ok = true;
+                } else {
+                    err = "No se pudo crear el grupo de fuentes.";
+                }
+            }
+            obs_source_release(scSrc);
+        } else {
+            err = "Escena no encontrada.";
+        }
+    } else if (act == "ungroup_source") {
+        int64_t grpId = req.value("id", int64_t(-1));
+        obs_source_t *scSrc = targetSource();
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *grp = scene ? obs_scene_find_sceneitem_by_id(scene, grpId) : nullptr;
+            if (grp && obs_sceneitem_is_group(grp)) {
+                obs_sceneitem_group_ungroup2(grp, true);
+                obs_flutter_save_collection_merged();
+                ok = true;
+            } else {
+                err = "Grupo no encontrado.";
+            }
+            obs_source_release(scSrc);
+        }
+    } else if (act == "add_to_group") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        int64_t fromGroupId = req.value("groupId", int64_t(-1));
+        int64_t targetGroupId = req.value("targetGroupId", int64_t(-1));
+        obs_source_t *scSrc = targetSource();
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *targetGrp = scene ? obs_scene_find_sceneitem_by_id(scene, targetGroupId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, fromGroupId);
+            if (!targetGrp || !obs_sceneitem_is_group(targetGrp)) {
+                err = "Grupo destino no encontrado.";
+            } else if (!it) {
+                err = "Fuente no encontrada.";
+            } else if (obs_sceneitem_is_group(it)) {
+                err = "OBS no permite anidar un grupo dentro de otro grupo.";
+            } else if (fromGroupId == targetGroupId) {
+                ok = true;
+            } else {
+                if (fromGroupId > 0) {
+                    obs_sceneitem_t *oldGrp = obs_scene_find_sceneitem_by_id(scene, fromGroupId);
+                    if (oldGrp && obs_sceneitem_is_group(oldGrp)) {
+                        obs_sceneitem_group_remove_item(oldGrp, it);
+                    }
+                }
+                obs_sceneitem_group_add_item(targetGrp, it);
+                obs_flutter_save_collection_merged();
+                ok = true;
+            }
+            obs_source_release(scSrc);
+        }
+    } else if (act == "remove_from_group") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
+        obs_source_t *scSrc = targetSource();
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *grp = scene ? obs_scene_find_sceneitem_by_id(scene, groupId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
+            if (grp && obs_sceneitem_is_group(grp) && it) {
+                obs_sceneitem_group_remove_item(grp, it);
+                obs_flutter_save_collection_merged();
+                ok = true;
+            } else {
+                err = "No se pudo sacar la fuente del grupo.";
+            }
+            obs_source_release(scSrc);
+        }
+    } else if (act == "toggle_group_collapsed") {
+        int64_t grpId = req.value("id", int64_t(-1));
+        bool collapsed = req.value("collapsed", false);
+        obs_source_t *scSrc = targetSource();
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *grp = scene ? obs_scene_find_sceneitem_by_id(scene, grpId) : nullptr;
+            if (grp && obs_sceneitem_is_group(grp)) {
+                obs_data_t *priv = obs_sceneitem_get_private_settings(grp);
+                if (priv) {
+                    obs_data_set_bool(priv, "collapse", collapsed);
+                    obs_data_release(priv);
+                }
+                obs_flutter_save_collection_merged();
+                ok = true;
+            }
+            obs_source_release(scSrc);
+        }
+    } else if (act == "rename_source") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
+        std::string newName = req.value("name", "");
+        obs_source_t *scSrc = targetSource();
+        if (scSrc && !newName.empty()) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
+            obs_source_t *src = it ? obs_sceneitem_get_source(it) : nullptr;
+            if (src) {
+                const char *curName = obs_source_get_name(src);
+                if (!curName || newName != curName) {
+                    std::string uniq = unique_source_name(newName);
+                    obs_source_set_name(src, uniq.c_str());
+                    createdName = uniq;
+                    obs_flutter_save_collection_merged();
+                }
+                ok = true;
+            }
+            obs_source_release(scSrc);
+        }
+    } else if (act == "remove_source") {
+        int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
+        obs_source_t *scSrc = targetSource();
+        if (scSrc) {
+            obs_scene_t *scene = obs_scene_from_source(scSrc);
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
             if (it) {
                 obs_sceneitem_remove(it);
                 obs_flutter_save_collection_merged();
@@ -1062,11 +1224,12 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "move_source_order") {
         int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
         std::string dir = req.value("direction", "up");
         obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
             if (it) {
                 obs_order_movement mv = OBS_ORDER_MOVE_UP;
                 if (dir == "down") mv = OBS_ORDER_MOVE_DOWN;
@@ -1080,10 +1243,11 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "fit_source") {
         int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
         obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
             obs_video_info ovi{};
             if (it && canvasSize(&ovi)) {
                 obs_transform_info tf{};
@@ -1108,11 +1272,12 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "set_source_locked" || act == "set_source_visible") {
         int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
         bool locked = req.value("locked", false);
         obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
             if (it) {
                 if (act == "set_source_visible") obs_sceneitem_set_visible(it, req.value("visible", true));
                 else obs_sceneitem_set_locked(it, locked);
@@ -1123,6 +1288,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "transform_delta") {
         int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
         float dx = float(req.value("dx", 0.0));
         float dy = float(req.value("dy", 0.0));
         float scaleFactor = float(req.value("scaleFactor", 1.0));
@@ -1130,7 +1296,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
             if (it && !obs_sceneitem_locked(it)) {
                 obs_transform_info tf{};
                 obs_sceneitem_get_info2(it, &tf);
@@ -1179,12 +1345,13 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "camera_zoom") {
         int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
         double zoomVal = std::clamp(req.value("zoom", 1.0), 0.6, 10.0);
         bool shouldSave = req.value("save", false);
         obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
             obs_source_t *src = it ? obs_sceneitem_get_source(it) : nullptr;
             const char *kindId = src ? obs_source_get_id(src) : nullptr;
             if (src && kindId && std::strcmp(kindId, "android_camera") == 0) {
@@ -1201,11 +1368,12 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "camera_quick_controls") {
         int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
         bool shouldSave = req.value("save", true);
         obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
             obs_source_t *src = it ? obs_sceneitem_get_source(it) : nullptr;
             const char *kindId = src ? obs_source_get_id(src) : nullptr;
             if (src && kindId && std::strcmp(kindId, "android_camera") == 0) {
@@ -1236,12 +1404,13 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "transform_set") {
         int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
         bool shouldSave = req.value("save", true);
         // A touch editor stays bound to the scene it opened, even if Preview changes.
         obs_source_t *scSrc = targetSource(req.value("scene", ""));
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
             if (it && !obs_sceneitem_locked(it)) {
                 apply_requested_transform(it, req);
                 if (shouldSave) obs_flutter_save_collection_merged();
@@ -1251,11 +1420,12 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
         }
     } else if (act == "transform_preset") {
         int64_t itemId = req.value("id", int64_t(-1));
+        int64_t groupId = req.value("groupId", int64_t(-1));
         std::string preset = req.value("preset", "");
         obs_source_t *scSrc = targetSource();
         if (scSrc) {
             obs_scene_t *scene = obs_scene_from_source(scSrc);
-            obs_sceneitem_t *it = scene ? obs_scene_find_sceneitem_by_id(scene, itemId) : nullptr;
+            obs_sceneitem_t *it = find_target_sceneitem(scene, itemId, groupId);
             obs_video_info ovi{};
             if (it && !obs_sceneitem_locked(it) && canvasSize(&ovi)) {
                 obs_transform_info tf{};
@@ -1343,7 +1513,7 @@ Java_org_obsandroid_port_NativeBridge_flutterSceneSourceAction(JNIEnv *env, jcla
     if (ok && beforeEdit) {
         auto afterEdit = capture_editor_item(req);
         if (afterEdit) {
-            if (pendingEdit && (pendingEdit->sceneUuid != beforeEdit->sceneUuid || pendingEdit->itemId != beforeEdit->itemId))
+            if (pendingEdit && (pendingEdit->sceneUuid != beforeEdit->sceneUuid || pendingEdit->itemId != beforeEdit->itemId || pendingEdit->groupId != beforeEdit->groupId))
                 commit_editor_gesture();
             if (!pendingEdit) pendingEdit = beforeEdit;
             pendingEdit->after = afterEdit->after;

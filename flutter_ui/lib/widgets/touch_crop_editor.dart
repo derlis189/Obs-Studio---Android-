@@ -100,6 +100,8 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
       final result = await widget.bridge.sceneSourceAction({
         'action': 'transform_set',
         'id': widget.source.id,
+        if (widget.source.parentGroupId > 0)
+          'groupId': widget.source.parentGroupId,
         if (widget.vertical)
           'verticalScene': widget.scene
         else
