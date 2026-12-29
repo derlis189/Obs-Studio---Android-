@@ -446,7 +446,7 @@
     },
     {
       "path": "libobs/obs-core-modules-loader-android.c",
-      "sha256Lf": "c52dba023e24b3b9c56865337249b0b5f6e7fa4158cb8b039261a44141abd2f9"
+      "sha256Lf": "00f7550454dadb3d01d7880b5f938c8afeb7d4993422abd4790fd5cf481e16a9"
     },
     {
       "path": "libobs/obs-display.c",
@@ -522,7 +522,7 @@
     },
     {
       "path": "libobs/util/platform-nix.c",
-      "sha256Lf": "62c147966b6c2ba766f0babec80f0fe5e1f0378f7b9389f1ac8a44dda38e1a70"
+      "sha256Lf": "0154ccd44aedf103b5dbd254b542f920878cdf888391787c6ba60ff565a05c0e"
     },
     {
       "path": "libobs/util/platform.c",

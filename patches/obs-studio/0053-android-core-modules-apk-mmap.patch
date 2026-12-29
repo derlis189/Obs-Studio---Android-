@@ -1,0 +1,132 @@
+diff --git a/libobs/obs-core-modules-loader-android.c b/libobs/obs-core-modules-loader-android.c
+index 9e62700..78ba32e 100644
+--- a/libobs/obs-core-modules-loader-android.c
++++ b/libobs/obs-core-modules-loader-android.c
+@@ -2,30 +2,61 @@
+ #include "obs-core-modules-loader.h"
+ #include "obs-core-modules.h"
+ #include "util/platform-android.h"
++#include <dlfcn.h>
++
++static bool android_probe_optional_module(const char *soname, char **resolved_out)
++{
++    char *full = obs_android_join_path(obs_android_libraries_path(), soname);
++    if (full && os_file_exists(full)) {
++        *resolved_out = full;
++        return true;
++    }
++    bfree(full);
++    /* Support jniLibs.useLegacyPackaging=false (16 KB mmap directly from base.apk!/lib/arm64-v8a/). */
++    void *h = dlopen(soname, RTLD_LAZY | RTLD_NOLOAD);
++    if (h) {
++        dlclose(h);
++        *resolved_out = bstrdup(soname);
++        return true;
++    }
++    h = dlopen(soname, RTLD_LAZY | RTLD_LOCAL);
++    if (h) {
++        dlclose(h);
++        *resolved_out = bstrdup(soname);
++        return true;
++    }
++    *resolved_out = NULL;
++    return false;
++}
+ 
+ void load_core_modules(obs_find_module_callback2_t callback, void *data)
+ {
+     for (unsigned int i = 0; i < obs_core_modules_count; ++i) {
+-        struct dstr relative = {0};
+-        dstr_printf(&relative, "lib%s.so", obs_core_modules[i]);
+-        char *binary = obs_android_join_path(obs_android_libraries_path(), relative.array);
+-        dstr_printf(&relative, "obs-modules/core/%s", obs_core_modules[i]);
+-        char *assets = obs_android_join_path(obs_android_files_path(), relative.array);
++        struct dstr soname = {0};
++        struct dstr rel_data = {0};
++        dstr_printf(&soname, "lib%s.so", obs_core_modules[i]);
++        char *binary = obs_android_join_path(obs_android_libraries_path(), soname.array);
++        const char *bin_arg = (binary && os_file_exists(binary)) ? binary : soname.array;
++        dstr_printf(&rel_data, "obs-modules/core/%s", obs_core_modules[i]);
++        char *assets = obs_android_join_path(obs_android_files_path(), rel_data.array);
+         struct obs_module_info2 info = {
+-            .bin_path = binary ? binary : "",
++            .bin_path = bin_arg,
+             .data_path = assets ? assets : "",
+             .type = OBS_MODULE_TYPE_CORE,
+             .name = obs_core_modules[i]
+         };
+-        /* Pass exact APK library paths to the original loader. It records open/
+-         * init failures; discovery must not report success for a missing module. */
++        /* Pass exact APK library paths (or bare SONAME for mmap'd APK libs) to the
++         * original loader. It records open/init failures; discovery must not report
++         * success for a missing module. */
+         callback(data, &info);
+         bfree(binary);
+         bfree(assets);
+-        dstr_free(&relative);
++        dstr_free(&soname);
++        dstr_free(&rel_data);
+     }
+-    char *bridge_bin = obs_android_join_path(obs_android_libraries_path(), "libobs-android-jni.so");
+-    if (bridge_bin && os_file_exists(bridge_bin)) {
++
++    char *bridge_bin = NULL;
++    if (android_probe_optional_module("libobs-android-jni.so", &bridge_bin)) {
+         struct obs_module_info2 bridge_info = {
+             .bin_path = bridge_bin,
+             .data_path = obs_android_files_path() ? obs_android_files_path() : "",
+@@ -36,8 +67,8 @@ void load_core_modules(obs_find_module_callback2_t callback, void *data)
+     }
+     bfree(bridge_bin);
+ 
+-    char *omt_bin = obs_android_join_path(obs_android_libraries_path(), "libomtplugin.so");
+-    if (omt_bin && os_file_exists(omt_bin)) {
++    char *omt_bin = NULL;
++    if (android_probe_optional_module("libomtplugin.so", &omt_bin)) {
+         struct obs_module_info2 omt_info = {
+             .bin_path = omt_bin,
+             .data_path = obs_android_files_path() ? obs_android_files_path() : "",
+@@ -48,8 +79,8 @@ void load_core_modules(obs_find_module_callback2_t callback, void *data)
+     }
+     bfree(omt_bin);
+ 
+-    char *switcher_bin = obs_android_join_path(obs_android_libraries_path(), "libadvanced-scene-switcher.so");
+-    if (switcher_bin && os_file_exists(switcher_bin)) {
++    char *switcher_bin = NULL;
++    if (android_probe_optional_module("libadvanced-scene-switcher.so", &switcher_bin)) {
+         char *switcher_data = obs_android_join_path(obs_android_files_path(), "obs-modules/core/advanced-scene-switcher");
+         struct obs_module_info2 switcher_info = {
+             .bin_path = switcher_bin,
+@@ -70,8 +101,8 @@ void load_core_modules(obs_find_module_callback2_t callback, void *data)
+     for (unsigned int i = 0; i < sizeof(extra_plugins) / sizeof(extra_plugins[0]); ++i) {
+         struct dstr rel = {0};
+         dstr_printf(&rel, "lib%s.so", extra_plugins[i]);
+-        char *p_bin = obs_android_join_path(obs_android_libraries_path(), rel.array);
+-        if (p_bin && os_file_exists(p_bin)) {
++        char *p_bin = NULL;
++        if (android_probe_optional_module(rel.array, &p_bin)) {
+             dstr_printf(&rel, "obs-modules/core/%s", extra_plugins[i]);
+             char *p_data = obs_android_join_path(obs_android_files_path(), rel.array);
+             struct obs_module_info2 p_info = {
+diff --git a/libobs/util/platform-nix.c b/libobs/util/platform-nix.c
+index f9362cc..a35bb1d 100644
+--- a/libobs/util/platform-nix.c
++++ b/libobs/util/platform-nix.c
+@@ -97,6 +97,17 @@ void *os_dlopen(const char *path)
+ 			bfree(joined);
+ 		}
+ 	}
++	if (!res && obs_android_libraries_path()) {
++		const char *libs_dir = obs_android_libraries_path();
++		size_t libs_len = strlen(libs_dir);
++		if (libs_len > 0 && strncmp(dylib_name.array, libs_dir, libs_len) == 0 &&
++		    dylib_name.array[libs_len] == '/') {
++			const char *base = strrchr(dylib_name.array, '/');
++			if (base && base[1]) {
++				res = dlopen(base + 1, RTLD_NOW);
++			}
++		}
++	}
+ #endif
+ #endif
+ 	if (!res)
