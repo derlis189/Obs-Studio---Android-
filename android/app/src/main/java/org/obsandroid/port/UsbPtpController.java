@@ -15,7 +15,6 @@ import android.hardware.usb.UsbManager;
 import android.os.Build;
 import android.util.Log;
 import java.util.Locale;
-import java.util.Map;
 
 /** USB_CLASS_STILL_IMAGE (PTP/MTP) DSLR LiveView controller for Canon, Nikon Z/DSLR, and Sony cameras. */
 public final class UsbPtpController {
@@ -27,7 +26,15 @@ public final class UsbPtpController {
     private static UsbInterface activeInterface;
     private static BroadcastReceiver receiver;
     private static volatile boolean desiredActive;
-    private static volatile String preferredDeviceName = "default";
+    private static volatile String preferredDeviceSpec = "default";
+
+    private static final java.util.concurrent.ExecutorService PTP_EXEC =
+        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "OBS-USB-PTP");
+            t.setDaemon(true);
+            return t;
+        });
+    private static Context registeredCtx;
 
     private static UsbInterface findPtpInterface(UsbDevice dev) {
         if (dev == null) return null;
@@ -47,20 +54,29 @@ public final class UsbPtpController {
         return "DSLR PTP";
     }
 
+    private static String stablePtpId(UsbDevice dev) {
+        return String.format(Locale.US, "ptp:%04X:%04X", dev.getVendorId(), dev.getProductId());
+    }
+
+    private static boolean matchesPtpSpec(String spec, UsbDevice dev) {
+        if (spec == null || spec.isEmpty() || "default".equals(spec)) return true;
+        if (spec.equals(dev.getDeviceName())) return true;
+        return spec.equalsIgnoreCase(stablePtpId(dev));
+    }
+
     public static String listPtpDevices(Context ctx) {
         StringBuilder sb = new StringBuilder();
         if (ctx == null) return "";
         try {
             UsbManager mgr = ctx.getSystemService(UsbManager.class);
             if (mgr == null) return "";
-            for (Map.Entry<String, UsbDevice> e : mgr.getDeviceList().entrySet()) {
-                UsbDevice dev = e.getValue();
+            for (UsbDevice dev : mgr.getDeviceList().values()) {
                 if (findPtpInterface(dev) == null) continue;
                 String prod = dev.getProductName();
                 if (prod == null || prod.isEmpty()) prod = vendorLabel(dev.getVendorId());
                 String label = String.format(Locale.US, "PTP %s: %s (%04X:%04X)",
                     vendorLabel(dev.getVendorId()), prod, dev.getVendorId(), dev.getProductId());
-                sb.append(dev.getDeviceName()).append('\t').append(label).append('\n');
+                sb.append(stablePtpId(dev)).append('\t').append(label).append('\n');
             }
         } catch (Throwable t) {
             Log.w(TAG, "listPtpDevices failed", t);
@@ -73,45 +89,48 @@ public final class UsbPtpController {
     }
 
     public static void startStatic(String deviceSpec) {
-        Context ctx = ObsHost.getAppContext();
+        final Context ctx = ObsHost.getAppContext();
         if (ctx == null) return;
+        final String nextSpec = (deviceSpec != null && !deviceSpec.isEmpty()) ? deviceSpec : "default";
         synchronized (LOCK) {
             desiredActive = true;
-            preferredDeviceName = (deviceSpec != null && !deviceSpec.isEmpty()) ? deviceSpec : "default";
+            preferredDeviceSpec = nextSpec;
             ensureReceiverLocked(ctx);
-            UsbManager mgr = ctx.getSystemService(UsbManager.class);
-            if (mgr == null) return;
-            UsbDevice chosen = null;
-            for (UsbDevice dev : mgr.getDeviceList().values()) {
-                if (findPtpInterface(dev) == null) continue;
-                if (!"default".equals(preferredDeviceName) && preferredDeviceName.equals(dev.getDeviceName())) {
-                    chosen = dev;
-                    break;
-                }
-                if (chosen == null) chosen = dev;
-            }
-            if (chosen == null) {
-                Log.i(TAG, "No USB PTP DSLR connected; waiting for hot-plug");
-                return;
-            }
-            connectLocked(ctx, mgr, chosen);
         }
-    }
-
-    private static final java.util.concurrent.ExecutorService PTP_EXEC =
-        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "OBS-USB-PTP");
-            t.setDaemon(true);
-            return t;
+        // Always perform USB lookup/open/claim off the calling OBS/UI thread
+        PTP_EXEC.execute(() -> {
+            synchronized (LOCK) {
+                if (!desiredActive) return;
+                UsbManager mgr = ctx.getSystemService(UsbManager.class);
+                if (mgr == null) return;
+                UsbDevice chosen = null;
+                for (UsbDevice dev : mgr.getDeviceList().values()) {
+                    if (findPtpInterface(dev) == null) continue;
+                    if (matchesPtpSpec(preferredDeviceSpec, dev)) {
+                        chosen = dev;
+                        break;
+                    }
+                    if (chosen == null) chosen = dev;
+                }
+                if (chosen == null) {
+                    Log.i(TAG, "No USB PTP DSLR connected; waiting for hot-plug");
+                    return;
+                }
+                // Avoid tearing down & reopening the exact same already-streaming DSLR
+                if (activeDevice != null && activeConnection != null
+                        && chosen.getDeviceName().equals(activeDevice.getDeviceName())) {
+                    return;
+                }
+                connectLocked(ctx, mgr, chosen);
+            }
         });
-    private static Context registeredCtx;
+    }
 
     public static void stopStatic() {
         final Context ctxToUnreg;
         final BroadcastReceiver rxToUnreg;
         synchronized (LOCK) {
             desiredActive = false;
-            closeLocked();
             ctxToUnreg = registeredCtx;
             rxToUnreg = receiver;
             registeredCtx = null;
@@ -120,6 +139,11 @@ public final class UsbPtpController {
         if (ctxToUnreg != null && rxToUnreg != null) {
             try { ctxToUnreg.unregisterReceiver(rxToUnreg); } catch (Throwable ignored) {}
         }
+        PTP_EXEC.execute(() -> {
+            synchronized (LOCK) {
+                if (!desiredActive) closeLocked();
+            }
+        });
     }
 
     private static void ensureReceiverLocked(Context appCtx) {

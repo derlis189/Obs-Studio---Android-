@@ -11,6 +11,9 @@ const USB_CLASS_VIDEO: u8 = 0x0E;
 const UVC_SUBCLASS_VC: u8 = 0x01;
 const UVC_SUBCLASS_VS: u8 = 0x02;
 const VC_HEADER: u8 = 0x01;
+const VC_INPUT_TERMINAL: u8 = 0x02;
+const VC_PROCESSING_UNIT: u8 = 0x05;
+const ITT_CAMERA: u16 = 0x0201;
 
 const VS_FORMAT_UNCOMPRESSED: u8 = 0x04;
 const VS_FRAME_UNCOMPRESSED: u8 = 0x05;
@@ -28,6 +31,12 @@ const PIX_NV12: u8 = 3;
 const PIX_I420: u8 = 4;
 const PIX_H264: u8 = 5;
 const PIX_HEVC: u8 = 6;
+
+const PREF_FMT_AUTO: i32 = 0;
+const PREF_FMT_MJPEG: i32 = 1;
+const PREF_FMT_YUY2: i32 = 2;
+const PREF_FMT_NV12: i32 = 3;
+const PREF_FMT_H264: i32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -57,9 +66,13 @@ pub struct ObsRustUvcAlt {
 #[derive(Clone, Copy)]
 pub struct ObsRustUvcParseResult {
     pub valid: i32,
+    pub vc_interface: i32,
     pub vs_interface: i32,
     pub bcd_uvc: u16,
-    pub _pad: u16,
+    pub pu_unit_id: u8,
+    pub ct_unit_id: u8,
+    pub pu_controls: u32,
+    pub ct_controls: u32,
     pub clock_frequency: u32,
     pub frame_count: u32,
     pub alt_count: u32,
@@ -74,6 +87,18 @@ fn rd16(b: &[u8], off: usize) -> u16 {
 #[inline(always)]
 fn rd32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+
+#[inline(always)]
+fn rd_mask_le(b: &[u8], off: usize, count: usize) -> u32 {
+    let mut mask = 0u32;
+    let n = count.min(4);
+    let mut i = 0usize;
+    while i < n && off + i < b.len() {
+        mask |= (b[off + i] as u32) << (i * 8);
+        i += 1;
+    }
+    mask
 }
 
 fn parse_guid_pix_fmt(g: &[u8]) -> Option<u8> {
@@ -110,8 +135,9 @@ fn parse_guid_pix_fmt(g: &[u8]) -> Option<u8> {
 }
 
 // Mirrors android-uvc-frame-rate.h select_frame_interval & low_frame_rate_penalty
-fn select_frame_interval(desc: &[u8], frame_based: bool, fallback: u32) -> u32 {
-    const TARGET: u32 = 333_333; // 30 fps in 100ns units
+fn select_frame_interval(desc: &[u8], frame_based: bool, fallback: u32, target_fps: i32) -> u32 {
+    let target: u32 = if target_fps >= 50 { 166_666 } else { 333_333 };
+    let fluid_limit: u32 = if target_fps >= 50 { 220_000 } else { 420_000 };
     const MAX_INTERVAL: u32 = 10_000_000;
     const MIN_INTERVAL: u32 = 83_333; // 120 fps
 
@@ -132,7 +158,7 @@ fn select_frame_interval(desc: &[u8], frame_based: bool, fallback: u32) -> u32 {
         if min_i == 0 || max_i < min_i {
             return fallback;
         }
-        let clamped = TARGET.clamp(min_i, max_i) as u64;
+        let clamped = target.clamp(min_i, max_i) as u64;
         let min64 = min_i as u64;
         let max64 = max_i as u64;
         let step64 = step as u64;
@@ -153,13 +179,12 @@ fn select_frame_interval(desc: &[u8], frame_based: bool, fallback: u32) -> u32 {
         if v < MIN_INTERVAL || v > MAX_INTERVAL {
             continue;
         }
-        // Prefer >= 30fps (<= TARGET) closely matching 30fps; otherwise fastest available
-        let dist = v.abs_diff(TARGET);
+        let dist = v.abs_diff(target);
         let better = if best == 0 {
             true
         } else {
-            let v_fluid = v <= 420_000;
-            let b_fluid = best <= 420_000;
+            let v_fluid = v <= fluid_limit;
+            let b_fluid = best <= fluid_limit;
             if v_fluid != b_fluid {
                 v_fluid
             } else {
@@ -174,12 +199,22 @@ fn select_frame_interval(desc: &[u8], frame_based: bool, fallback: u32) -> u32 {
     if best != 0 { best } else { fallback }
 }
 
-fn low_frame_rate_penalty(interval: u32) -> i64 {
+fn low_frame_rate_penalty(interval: u32, target_fps: i32) -> i64 {
     if interval == 0 {
         return 0;
     }
     let fps_x10 = 100_000_000u64 / (interval as u64);
-    if fps_x10 >= 240 {
+    if target_fps >= 50 {
+        if fps_x10 >= 480 {
+            0
+        } else if fps_x10 >= 240 {
+            300_000
+        } else if fps_x10 >= 150 {
+            2_000_000
+        } else {
+            10_000_000
+        }
+    } else if fps_x10 >= 240 {
         0
     } else if fps_x10 >= 150 {
         500_000
@@ -198,11 +233,16 @@ fn expected_uncompressed_bytes(f: &ObsRustUvcFrame) -> u64 {
 }
 
 /// Safe bounds-checked UVC 1.0/1.1/1.5 USB descriptor parser.
+/// Extracts VideoControl PU/CT unit IDs & control bitmasks, picks the highest-capability
+/// RGB VideoStreaming interface (avoiding IR secondary interfaces), and selects the best
+/// mode for `(target_height, target_fps, prefer_fmt)` up to 4K UHD & 60 fps.
 #[no_mangle]
 pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
     desc: *const u8,
     len: usize,
     target_height: i32,
+    target_fps: i32,
+    prefer_fmt: i32,
     out_frames: *mut ObsRustUvcFrame,
     max_frames: u32,
     out_alts: *mut ObsRustUvcAlt,
@@ -210,9 +250,13 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
 ) -> ObsRustUvcParseResult {
     let mut res = ObsRustUvcParseResult {
         valid: 0,
+        vc_interface: -1,
         vs_interface: -1,
         bcd_uvc: 0,
-        _pad: 0,
+        pu_unit_id: 0,
+        ct_unit_id: 0,
+        pu_controls: 0,
+        ct_controls: 0,
         clock_frequency: 0,
         frame_count: 0,
         alt_count: 0,
@@ -228,11 +272,12 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
     // Track up to 4 candidate VS interfaces without heap allocation
     const MAX_VS: usize = 4;
     let mut vs_if_nums = [-1i32; MAX_VS];
-    let mut vs_has_frames = [false; MAX_VS];
+    let mut vs_frame_counts = [0u32; MAX_VS];
+    let mut vs_max_pixels = [0u64; MAX_VS];
     let mut vs_has_alts = [false; MAX_VS];
     let mut vs_count = 0usize;
 
-    // Pass 1: find first VS interface that has both frames and endpoints + read VC header
+    // Pass 1: find best RGB VS interface + read VC header / PU / CT control units
     let mut cur_vs_slot: Option<usize> = None;
     let mut in_vc = false;
     let mut cur_fmt_idx = 0u8;
@@ -249,6 +294,9 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
             let cls = d[5];
             let sub = d[6];
             in_vc = cls == USB_CLASS_VIDEO && sub == UVC_SUBCLASS_VC;
+            if in_vc && res.vc_interface < 0 {
+                res.vc_interface = if_num;
+            }
             if cls == USB_CLASS_VIDEO && sub == UVC_SUBCLASS_VS {
                 let mut found_slot = None;
                 for s in 0..vs_count {
@@ -269,10 +317,24 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
             } else {
                 cur_vs_slot = None;
             }
-        } else if in_vc && btype == USB_DT_CS_INTERFACE && blen >= 5 && d[2] == VC_HEADER {
-            res.bcd_uvc = rd16(d, 3);
-            if blen >= 12 {
-                res.clock_frequency = rd32(d, 7);
+        } else if in_vc && btype == USB_DT_CS_INTERFACE && blen >= 5 {
+            let st = d[2];
+            if st == VC_HEADER {
+                res.bcd_uvc = rd16(d, 3);
+                if blen >= 12 {
+                    res.clock_frequency = rd32(d, 7);
+                }
+            } else if st == VC_INPUT_TERMINAL && blen >= 15 && res.ct_unit_id == 0 {
+                let term_type = rd16(d, 4);
+                if term_type == ITT_CAMERA {
+                    res.ct_unit_id = d[3];
+                    let ctrl_sz = d[14] as usize;
+                    res.ct_controls = rd_mask_le(d, 15, ctrl_sz);
+                }
+            } else if st == VC_PROCESSING_UNIT && blen >= 8 && res.pu_unit_id == 0 {
+                res.pu_unit_id = d[3];
+                let ctrl_sz = d[7] as usize;
+                res.pu_controls = rd_mask_le(d, 8, ctrl_sz);
             }
         } else if let Some(slot) = cur_vs_slot {
             if btype == USB_DT_CS_INTERFACE && blen >= 4 {
@@ -288,7 +350,11 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
                     let w = rd16(d, 5);
                     let h = rd16(d, 7);
                     if w >= 320 && h >= 240 && w <= 3840 && h <= 2160 {
-                        vs_has_frames[slot] = true;
+                        vs_frame_counts[slot] = vs_frame_counts[slot].saturating_add(1);
+                        let px = (w as u64) * (h as u64);
+                        if px > vs_max_pixels[slot] {
+                            vs_max_pixels[slot] = px;
+                        }
                     }
                 }
             } else if btype == USB_DT_ENDPOINT && blen >= 7 {
@@ -309,10 +375,18 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
     }
 
     let mut chosen_if = -1i32;
+    let mut best_vs_px = 0u64;
+    let mut best_vs_cnt = 0u32;
     for s in 0..vs_count {
-        if vs_has_frames[s] && vs_has_alts[s] {
-            chosen_if = vs_if_nums[s];
-            break;
+        if vs_frame_counts[s] > 0 && vs_has_alts[s] {
+            if chosen_if < 0
+                || vs_max_pixels[s] > best_vs_px
+                || (vs_max_pixels[s] == best_vs_px && vs_frame_counts[s] > best_vs_cnt)
+            {
+                chosen_if = vs_if_nums[s];
+                best_vs_px = vs_max_pixels[s];
+                best_vs_cnt = vs_frame_counts[s];
+            }
         }
     }
     if chosen_if < 0 {
@@ -385,10 +459,10 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
                         rd32(d, 21)
                     };
                     if fi == 0 {
-                        fi = 333_333;
+                        fi = if target_fps >= 50 { 166_666 } else { 333_333 };
                     }
                     if st != VS_FRAME_H264 {
-                        fi = select_frame_interval(d, frame_based, fi);
+                        fi = select_frame_interval(d, frame_based, fi, target_fps);
                     }
                     frames_out[fcount] = ObsRustUvcFrame {
                         format_index: cur_fmt_idx,
@@ -459,8 +533,15 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
         alts_out[j] = key;
     }
 
-    let tgt_h: i64 = if target_height >= 480 && target_height <= 1080 { target_height as i64 } else { 720 };
-    let tgt_w: i64 = if tgt_h == 480 { 640 } else if tgt_h == 1080 { 1920 } else { 1280 };
+    let tgt_h: i64 = if (240..=2160).contains(&target_height) { target_height as i64 } else { 720 };
+    let tgt_w: i64 = match tgt_h {
+        480 => 640,
+        720 => 1280,
+        1080 => 1920,
+        1440 => 2560,
+        2160 => 3840,
+        _ => (tgt_h * 16) / 9,
+    };
     let mut capacity: u64 = 0;
     for alt in &alts_out[..acount] {
         let cap = if alt.is_iso != 0 {
@@ -479,16 +560,47 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
     let mut best_score = i64::MAX;
     for (idx, f) in frames_out[..fcount].iter().enumerate() {
         let diff = ((f.width as i64) * (f.height as i64) - tgt_w * tgt_h).abs();
-        let aspect = ((f.width as i64) * 9 - (f.height as i64) * 16).abs() * 400;
-        let over_1080: i64 = if f.width > 1920 || f.height > 1080 { 50_000_000_000 } else { 0 };
-        let mut fmt_bonus: i64 = match f.pix_fmt {
-            PIX_NV12 => 0,
-            PIX_I420 => 20_000,
-            PIX_YUY2 => 30_000,
-            PIX_UYVY => 35_000,
-            PIX_HEVC => 45_000,
-            PIX_H264 => 48_000,
-            _ => 60_000,
+        let aspect = if tgt_h >= 720 {
+            ((f.width as i64) * 9 - (f.height as i64) * 16).abs() * 400
+        } else {
+            ((f.width as i64) * 3 - (f.height as i64) * 4).abs() * 100
+        };
+        let over_cap: i64 = if tgt_h <= 1080 && (f.width > 1920 || f.height > 1080) {
+            50_000_000_000
+        } else if tgt_h <= 1440 && (f.width > 2560 || f.height > 1440) {
+            50_000_000_000
+        } else {
+            0
+        };
+        let mut fmt_bonus: i64 = match prefer_fmt {
+            PREF_FMT_MJPEG => if f.pix_fmt == PIX_MJPEG { 0 } else { 50_000_000 },
+            PREF_FMT_YUY2 => match f.pix_fmt {
+                PIX_YUY2 => 0,
+                PIX_UYVY => 5_000,
+                PIX_NV12 => 10_000,
+                PIX_I420 => 15_000,
+                _ => 50_000_000,
+            },
+            PREF_FMT_NV12 => match f.pix_fmt {
+                PIX_NV12 => 0,
+                PIX_I420 => 10_000,
+                PIX_YUY2 => 20_000,
+                _ => 50_000_000,
+            },
+            PREF_FMT_H264 => match f.pix_fmt {
+                PIX_H264 | PIX_HEVC => 0,
+                PIX_MJPEG => 20_000_000,
+                _ => 50_000_000,
+            },
+            _ => match f.pix_fmt {
+                PIX_NV12 => 0,
+                PIX_I420 => 20_000,
+                PIX_YUY2 => 30_000,
+                PIX_UYVY => 35_000,
+                PIX_HEVC => 45_000,
+                PIX_H264 => 48_000,
+                _ => 60_000,
+            },
         };
         let compressed = matches!(f.pix_fmt, PIX_MJPEG | PIX_H264 | PIX_HEVC);
         if !compressed {
@@ -498,7 +610,7 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
                 fmt_bonus += 1_000_000_000_000;
             }
         }
-        let score = diff + aspect + over_1080 + fmt_bonus + low_frame_rate_penalty(f.frame_interval);
+        let score = diff + aspect + over_cap + fmt_bonus + low_frame_rate_penalty(f.frame_interval, target_fps);
         if score < best_score {
             best_score = score;
             best_idx = idx;
@@ -510,6 +622,65 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
     res.alt_count = acount as u32;
     res.chosen_frame_idx = best_idx as u32;
     res
+}
+
+/// Lightweight UVC interface prober so Android claims ONLY the VideoControl interface
+/// and the chosen RGB VideoStreaming interface (skipping secondary IR cameras).
+#[no_mangle]
+pub unsafe extern "C" fn obs_rust_uvc_probe_interfaces(
+    desc: *const u8,
+    len: usize,
+    out_vc_if: *mut i32,
+    out_vs_if: *mut i32,
+) -> i32 {
+    if !out_vc_if.is_null() {
+        *out_vc_if = -1;
+    }
+    if !out_vs_if.is_null() {
+        *out_vs_if = -1;
+    }
+    if desc.is_null() || len < 4 {
+        return 0;
+    }
+    let mut frames = [ObsRustUvcFrame {
+        format_index: 0,
+        frame_index: 0,
+        pix_fmt: 0,
+        _pad: 0,
+        width: 0,
+        height: 0,
+        frame_interval: 0,
+        max_frame_bytes: 0,
+    }; 128];
+    let mut alts = [ObsRustUvcAlt {
+        alt_setting: 0,
+        endpoint: 0,
+        is_iso: 0,
+        is_superspeed: 0,
+        max_packet_size: 0,
+        raw_packet_size: 0,
+    }; 32];
+    let r = obs_rust_uvc_parse_descriptors(
+        desc,
+        len,
+        720,
+        30,
+        PREF_FMT_AUTO,
+        frames.as_mut_ptr(),
+        frames.len() as u32,
+        alts.as_mut_ptr(),
+        alts.len() as u32,
+    );
+    if r.valid == 0 {
+        return 0;
+    }
+    if !out_vc_if.is_null() {
+        *out_vc_if = r.vc_interface;
+    }
+    if !out_vs_if.is_null() {
+        *out_vs_if = r.vs_interface;
+    }
+    1
 }
 
 /// ARM64 NEON-accelerated JPEG SOI (`FF D8 FF`) scanner for PTP LiveView payloads.

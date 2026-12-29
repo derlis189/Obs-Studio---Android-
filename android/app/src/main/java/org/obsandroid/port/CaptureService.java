@@ -70,6 +70,7 @@ public final class CaptureService extends Service {
         pacePreview(cameraIdle());
     }
     private volatile boolean sleeping;
+    private boolean sleepingUvc;
     private final java.util.LinkedHashSet<String> sleepingMics = new java.util.LinkedHashSet<>();
     private final Runnable idleCheck = this::checkIdle;
 
@@ -165,7 +166,9 @@ public final class CaptureService extends Service {
     static boolean isStudioVisible() { return visibleStudio; }
 
     static boolean outputBusy() {
-        if (qtBroadcastActive || screenProducing || uvcActive || nativeShutdownRequested) return true;
+        // Note: uvcActive alone is NOT a live output; idle background preview must still suspend
+        // USB cameras when neither streaming, recording, nor screen-capturing to save ~5W battery.
+        if (qtBroadcastActive || screenProducing || nativeShutdownRequested) return true;
         long now = android.os.SystemClock.elapsedRealtime();
         if (now - sLastNativeBusyCheckMs < 400L) return sCachedNativeBusy;
         try {
@@ -188,7 +191,7 @@ public final class CaptureService extends Service {
         setStudioIdle(!busy);
         if (busy) {
             wakeInputs();
-        } else if (!sleeping && (cameraDesired || microphoneActive)) {
+        } else if (!sleeping && (cameraDesired || microphoneActive || uvcActive)) {
             // Keep FGS permissions and desired source configuration for background starts.
             sleeping = true;
             main.removeCallbacks(cameraRetryRunnable);
@@ -196,6 +199,12 @@ public final class CaptureService extends Service {
             CameraController old = camera;
             camera = null;
             stopCameraAsync(old);
+            if (uvcActive && uvc != null) {
+                sleepingUvc = true;
+                UsbUvcController oldUvc = uvc;
+                uvc = null;
+                stopUvcAsync(oldUvc);
+            }
             java.util.List<AudioCaptureController> toSleep;
             synchronized (producerLock) {
                 sleepingMics.addAll(microphones.keySet());
@@ -221,6 +230,11 @@ public final class CaptureService extends Service {
         if (cameraDesired) {
             if (routedCameraMode) cameraGroup.reopen();
             else attemptCameraReconnect();
+        }
+        if (sleepingUvc && uvcActive) {
+            sleepingUvc = false;
+            if (uvc == null) uvc = new UsbUvcController(this, () -> {});
+            uvc.updateRequests(currentUvcDevice, false);
         }
         if (microphoneActive) for (String spec : sleepingMics) startMicSpec(spec, null);
         sleepingMics.clear();
@@ -257,13 +271,18 @@ public final class CaptureService extends Service {
 
     private void stopAudioAndScreenSynchronously() {
         microphoneActive = false;
+        uvcActive = false;
+        sleepingUvc = false;
         java.util.List<AudioCaptureController> old;
         ScreenController oldScreen;
+        UsbUvcController oldUvc;
         synchronized (producerLock) {
             old = new java.util.ArrayList<>(microphones.values());
             microphones.clear();
             oldScreen = screen;
             screen = null;
+            oldUvc = uvc;
+            uvc = null;
         }
         for (AudioCaptureController mic : old) {
             try { mic.stop(false); }
@@ -275,8 +294,12 @@ public final class CaptureService extends Service {
             try { oldScreen.stop(); }
             catch (Throwable error) { Log.e("ObsCaptureService", "Screen/audio shutdown", error); }
         }
-        Log.i("ObsCaptureService", "Audio and screen producers stopped before OBS shutdown (microphones=" + old.size()
-            + ", screen=" + (oldScreen != null) + ")");
+        if (oldUvc != null) {
+            try { oldUvc.stopSynchronously(); }
+            catch (Throwable error) { Log.e("ObsCaptureService", "USB UVC shutdown", error); }
+        }
+        Log.i("ObsCaptureService", "Audio, screen, and UVC producers stopped before OBS shutdown (microphones=" + old.size()
+            + ", screen=" + (oldScreen != null) + ", uvc=" + (oldUvc != null) + ")");
     }
     private static final java.util.concurrent.ExecutorService STOP_EXECUTOR =
         IdleWorkers.pool(1, r -> {
@@ -528,9 +551,12 @@ public final class CaptureService extends Service {
         boolean keepCameraType = cameraActive || (foregroundStarted
             && (activeForegroundTypes & ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA) != 0
             && (screenActive || qtBroadcastActive || microphoneActive));
+        int connectedFlag = (android.os.Build.VERSION.SDK_INT >= 29 && uvcActive)
+            ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE : 0;
         int types = (keepCameraType ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA : 0) |
             (microphoneActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0) |
             (screenActive ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0) |
+            connectedFlag |
             specialFlag;
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, LauncherActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, CaptureService.class).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -757,7 +783,7 @@ public final class CaptureService extends Service {
                 foreground();
                 return START_NOT_STICKY;
             }
-            boolean disablingOnly = (CAMERA_CONFIG.equals(action) || MIC_CONFIG.equals(action))
+            boolean disablingOnly = (CAMERA_CONFIG.equals(action) || MIC_CONFIG.equals(action) || UVC_CONFIG.equals(action))
                 && !intent.getBooleanExtra("enabled", true);
             if (sleeping) {
                 if (CAMERA_RECOVER.equals(action) && !outputBusy()) {
@@ -918,29 +944,34 @@ public final class CaptureService extends Service {
                 }
             } else if (UVC_CONFIG.equals(action)) {
                 boolean enabled = intent.getBooleanExtra("enabled", true);
-                String devName = intent.getStringExtra("deviceId");
-                if (devName == null || devName.isEmpty()) devName = "default";
-                if (!enabled) {
+                boolean forceReconnect = intent.getBooleanExtra("forceReconnect", false);
+                String devSpec = intent.getStringExtra("deviceId");
+                if (devSpec == null || devSpec.isEmpty()) devSpec = "default";
+                if (!enabled || "[]".equals(devSpec.trim())) {
                     uvcActive = false;
-                    UsbUvcController oldUvc = uvc; uvc = null;
+                    sleepingUvc = false;
+                    currentUvcDevice = "default";
+                    UsbUvcController oldUvc;
+                    synchronized (producerLock) { oldUvc = uvc; uvc = null; }
                     stopUvcAsync(oldUvc);
                     foreground();
-                } else if (!uvcActive || uvc == null || !devName.equals(currentUvcDevice)) {
-                    currentUvcDevice = devName;
+                } else {
+                    boolean changed = forceReconnect || !uvcActive || !devSpec.equals(currentUvcDevice);
+                    currentUvcDevice = devSpec;
                     uvcActive = true;
+                    sleepingUvc = false;
                     foreground();
-                    UsbUvcController oldUvc = uvc;
-                    final UsbUvcController[] ref = new UsbUvcController[1];
-                    UsbUvcController nextUvc = new UsbUvcController(this, () -> failed("uvc", ref[0]));
-                    ref[0] = nextUvc;
-                    uvc = nextUvc;
-                    final String targetDev = devName;
-                    STOP_EXECUTOR.execute(() -> {
-                        if (oldUvc != null) { try { oldUvc.stop(); } catch (Throwable ignored) {} }
-                        main.post(() -> {
-                            if (uvc == nextUvc && uvcActive) nextUvc.start(targetDev);
-                        });
-                    });
+                    UsbUvcController activeUvc;
+                    synchronized (producerLock) {
+                        if (uvc == null) {
+                            uvc = new UsbUvcController(this, () -> {});
+                            changed = true;
+                        }
+                        activeUvc = uvc;
+                    }
+                    if (changed && activeUvc != null) {
+                        activeUvc.updateRequests(devSpec, forceReconnect);
+                    }
                 }
             } else if (CAMERA.equals(action) && !routedCameraMode) {
                 cameraActive = !cameraActive;
@@ -1047,13 +1078,19 @@ public final class CaptureService extends Service {
             synchronized (producerLock) { oldSc = screen; screen = null; }
             stopScreenAsync(oldSc);
         }
+        if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE) != 0 && uvcActive) {
+            uvcActive = false;
+            sleepingUvc = false;
+            UsbUvcController oldUvc;
+            synchronized (producerLock) { oldUvc = uvc; uvc = null; }
+            stopUvcAsync(oldUvc);
+        }
         if ((fgsType & ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) != 0) {
             sessionBgActive = false;
             specialUseTimedOut = true;
             // On Android 15+/targetSdk 36, keeping FGS alive with only SPECIAL_USE after SPECIAL_USE timed out
             // triggers ForegroundServiceDidNotStopInTimeException. Stop cleanly unless a non-expired HW FGS remains.
-            if (!cameraActive && !microphoneActive && !screenActive) {
-                uvcActive = false;
+            if (!cameraActive && !microphoneActive && !screenActive && !uvcActive) {
                 qtBroadcastActive = false;
                 stopSelf(startId);
                 return;

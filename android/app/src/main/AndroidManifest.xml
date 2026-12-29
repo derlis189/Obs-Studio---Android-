@@ -23,6 +23,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <application
         android:name=".ObsApplication"
         android:label="OBS Studio"
@@ -33,7 +34,7 @@
         android:allowBackup="false"
         android:theme="@style/Theme.ObsStudio"
         android:supportsRtl="true">
-        <service android:name=".CaptureService" android:exported="false" android:foregroundServiceType="camera|microphone|mediaProjection|specialUse">
+        <service android:name=".CaptureService" android:exported="false" android:foregroundServiceType="camera|microphone|mediaProjection|connectedDevice|specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User initiated live broadcast and active studio session of locally composed OBS video scenes and mixed audio." />
         </service>
         <service android:name=".GraphicsProbeService" android:exported="false" android:process=":graphicsprobe" />

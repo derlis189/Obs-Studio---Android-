@@ -125,9 +125,13 @@ struct ObsRustUvcAlt {
 
 struct ObsRustUvcParseResult {
     int32_t valid;
+    int32_t vc_interface;
     int32_t vs_interface;
     uint16_t bcd_uvc;
-    uint16_t _pad;
+    uint8_t pu_unit_id;
+    uint8_t ct_unit_id;
+    uint32_t pu_controls;
+    uint32_t ct_controls;
     uint32_t clock_frequency;
     uint32_t frame_count;
     uint32_t alt_count;
@@ -138,10 +142,18 @@ ObsRustUvcParseResult obs_rust_uvc_parse_descriptors(
     const uint8_t *desc,
     size_t len,
     int32_t target_height,
+    int32_t target_fps,
+    int32_t prefer_fmt,
     ObsRustUvcFrame *out_frames,
     uint32_t max_frames,
     ObsRustUvcAlt *out_alts,
     uint32_t max_alts);
+
+int32_t obs_rust_uvc_probe_interfaces(
+    const uint8_t *desc,
+    size_t len,
+    int32_t *out_vc_if,
+    int32_t *out_vs_if);
 
 intptr_t obs_rust_ptp_find_jpeg_soi(const uint8_t *data, size_t len, size_t max_scan);
 bool obs_rust_ptp_decode_header(

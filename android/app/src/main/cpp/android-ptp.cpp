@@ -246,8 +246,8 @@ struct PtpSession {
             mjpeg_ctx = avcodec_alloc_context3(codec);
             if (!mjpeg_ctx) return;
             mjpeg_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
-            mjpeg_ctx->thread_count = 2;
-            mjpeg_ctx->thread_type = FF_THREAD_SLICE;
+            mjpeg_ctx->flags2 |= AV_CODEC_FLAG2_FAST;
+            mjpeg_ctx->thread_count = 1;
             if (avcodec_open2(mjpeg_ctx, codec, nullptr) < 0) {
                 avcodec_free_context(&mjpeg_ctx);
                 return;
@@ -268,7 +268,9 @@ struct PtpSession {
             f.format = VIDEO_FORMAT_I420;
             f.full_range = true;
             f.timestamp = os_gettime_ns();
-            video_format_get_parameters(VIDEO_CS_709, VIDEO_RANGE_FULL, f.color_matrix, f.color_range_min, f.color_range_max);
+            const bool bt709 = (av_frame->colorspace == AVCOL_SPC_BT709);
+            video_format_get_parameters(bt709 ? VIDEO_CS_709 : VIDEO_CS_601, VIDEO_RANGE_FULL,
+                                        f.color_matrix, f.color_range_min, f.color_range_max);
 
             if (av_frame->format == AV_PIX_FMT_YUV420P || av_frame->format == AV_PIX_FMT_YUVJ420P) {
                 f.data[0] = av_frame->data[0];
@@ -463,6 +465,7 @@ struct PtpSourceInst {
     obs_source_t *source{};
     std::string device_id{"default"};
     bool active{true};
+    bool deactivate_when_hidden{false};
 };
 
 } // namespace
@@ -477,13 +480,21 @@ void android_ptp_register() {
     info.get_defaults = [](obs_data_t *s) {
         obs_data_set_default_string(s, "device_id", "default");
         obs_data_set_default_bool(s, "enabled", true);
+        obs_data_set_default_bool(s, "deactivate_when_hidden", false);
     };
     info.get_properties = [](void *) {
         obs_properties_t *p = obs_properties_create();
+        std::string raw = call_java_list_ptp();
+        const bool hasPtp = !raw.empty();
+        auto *st = obs_properties_add_text(p, "ptp_status_info",
+            hasPtp
+                ? "DSLR / Mirrorless PTP detectada · Lista para LiveView USB."
+                : "Sin cámara DSLR PTP conectada (Canon/Nikon/Sony en modo PC/PTP). Para webcams/capturadoras usa la fuente USB (UVC).",
+            OBS_TEXT_INFO);
+        obs_property_text_set_info_type(st, hasPtp ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
         obs_property_t *list = obs_properties_add_list(p, "device_id", "Cámara USB PTP (Canon / Nikon / Sony)",
                                                        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
         obs_property_list_add_string(list, "Automática (primera DSLR USB)", "default");
-        std::string raw = call_java_list_ptp();
         size_t pos = 0;
         while (pos < raw.size()) {
             size_t nl = raw.find('\n', pos);
@@ -495,6 +506,7 @@ void android_ptp_register() {
             }
         }
         obs_properties_add_bool(p, "enabled", "Activar captura LiveView PTP");
+        obs_properties_add_bool(p, "deactivate_when_hidden", "Desactivar LiveView PTP al cambiar de escena");
         return p;
     };
     info.create = [](obs_data_t *s, obs_source_t *src) -> void * {
@@ -503,6 +515,7 @@ void android_ptp_register() {
         const char *dev = obs_data_get_string(s, "device_id");
         inst->device_id = (dev && *dev) ? dev : "default";
         inst->active = obs_data_get_bool(s, "enabled");
+        inst->deactivate_when_hidden = obs_data_get_bool(s, "deactivate_when_hidden");
         {
             std::lock_guard<std::mutex> lock(g_ptp_mutex);
             g_ptp_sources.push_back(src);
@@ -515,6 +528,7 @@ void android_ptp_register() {
         const char *dev = obs_data_get_string(s, "device_id");
         inst->device_id = (dev && *dev) ? dev : "default";
         inst->active = obs_data_get_bool(s, "enabled");
+        inst->deactivate_when_hidden = obs_data_get_bool(s, "deactivate_when_hidden");
         if (inst->active) call_java_ptp_start(inst->device_id);
         else call_java_ptp_stop();
     };
@@ -524,7 +538,7 @@ void android_ptp_register() {
     };
     info.hide = [](void *data) {
         auto *inst = static_cast<PtpSourceInst *>(data);
-        if (!inst) return;
+        if (!inst || !inst->deactivate_when_hidden) return;
         bool any_showing = false;
         {
             std::lock_guard<std::mutex> lock(g_ptp_mutex);

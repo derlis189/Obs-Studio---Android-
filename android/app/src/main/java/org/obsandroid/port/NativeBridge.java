@@ -103,6 +103,9 @@ final class NativeBridge {
     static native boolean pushVtuberBitmap(long instanceId, android.graphics.Bitmap bitmap);
     static native int pushVtuberHardwareBuffer(long instanceId, android.hardware.HardwareBuffer buffer, int width, int height, boolean sideBySideAlpha, boolean allowAsync);
     static native void pushBrowserFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
+    static native int[] probeUvcInterfaces(byte[] rawDescriptors);
+    static native boolean startUvcSession(String sessionKey, int fd, byte[] rawDescriptors, int targetHeight, int targetFps, int preferFmt);
+    static native void stopUvcSession(String sessionKey);
     static native boolean startUvcCapture(int fd, byte[] rawDescriptors, int targetHeight);
     static native void stopUvcCapture();
     static native void registerPtpHost(Class<?> hostClass);

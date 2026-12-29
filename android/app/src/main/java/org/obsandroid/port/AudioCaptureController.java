@@ -143,12 +143,28 @@ final class AudioCaptureController {
         return cs.toString().replace('\t', ' ').replace('\n', ' ').replace('|', ' ').trim();
     }
 
-    private static Set<String> findUsbVideoAudioNames(Context context) {
-        Set<String> videoAudioNames = new LinkedHashSet<>();
-        if (context == null) return videoAudioNames;
+    private static boolean isCaptureCardVendorOrName(int vid, String nameLower) {
+        // Known USB HDMI/SDI capture card vendors (Elgato, MacroSilicon MS2109/2130, AverMedia, Blackmagic, Magewell, Yuan, Genki)
+        if (vid == 0x0FD9 || vid == 0x534D || vid == 0x07CA || vid == 0x1EDB
+                || vid == 0x2935 || vid == 0x1164 || vid == 0x32ED) {
+            return true;
+        }
+        if (nameLower == null || nameLower.isEmpty()) return false;
+        return nameLower.contains("capture") || nameLower.contains("hdmi") || nameLower.contains("elgato")
+            || nameLower.contains("cam link") || nameLower.contains("hd60") || nameLower.contains("4k60")
+            || nameLower.contains("avermedia") || nameLower.contains("macrosilicon") || nameLower.contains("ms2109")
+            || nameLower.contains("ms2130") || nameLower.contains("hagibis") || nameLower.contains("shadowcast")
+            || nameLower.contains("blackmagic") || nameLower.contains("atem") || nameLower.contains("magewell")
+            || nameLower.contains("epiphan") || nameLower.contains("usb3. 0") || nameLower.contains("usb video")
+            || nameLower.contains("fhd capture") || nameLower.contains("roland");
+    }
+
+    private static Set<String> findUsbVideoAudioNames(Context context, boolean captureCardsOnly) {
+        Set<String> names = new LinkedHashSet<>();
+        if (context == null) return names;
         try {
             UsbManager um = context.getSystemService(UsbManager.class);
-            if (um == null) return videoAudioNames;
+            if (um == null) return names;
             for (UsbDevice ud : um.getDeviceList().values()) {
                 boolean hasVideo = false;
                 boolean hasAudio = false;
@@ -159,11 +175,30 @@ final class AudioCaptureController {
                 }
                 if (hasVideo && hasAudio) {
                     String prod = normalizeName(ud.getProductName()).toLowerCase(java.util.Locale.ROOT);
-                    if (!prod.isEmpty()) videoAudioNames.add(prod);
+                    boolean isCapCard = isCaptureCardVendorOrName(ud.getVendorId(), prod);
+                    if (isCapCard == captureCardsOnly && !prod.isEmpty()) {
+                        names.add(prod);
+                    }
                 }
             }
         } catch (Throwable ignored) {}
-        return videoAudioNames;
+        return names;
+    }
+
+    static boolean isUsbCaptureCardAudio(Context context, AudioDeviceInfo dev) {
+        if (dev == null) return false;
+        int type = dev.getType();
+        if (type != AudioDeviceInfo.TYPE_USB_DEVICE && type != AudioDeviceInfo.TYPE_USB_HEADSET) {
+            return false;
+        }
+        String nameLower = normalizeName(dev.getProductName()).toLowerCase(java.util.Locale.ROOT);
+        if (isCaptureCardVendorOrName(0, nameLower)) return true;
+        for (String cap : findUsbVideoAudioNames(context, true)) {
+            if (!nameLower.isEmpty() && (nameLower.contains(cap) || cap.contains(nameLower))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean isWebcamAudioDevice(Context context, AudioDeviceInfo dev) {
@@ -172,22 +207,25 @@ final class AudioCaptureController {
         if (type != AudioDeviceInfo.TYPE_USB_DEVICE && type != AudioDeviceInfo.TYPE_USB_HEADSET) {
             return false;
         }
+        // Never classify an HDMI capture card as a webcam microphone!
+        if (isUsbCaptureCardAudio(context, dev)) return false;
         String nameLower = normalizeName(dev.getProductName()).toLowerCase(java.util.Locale.ROOT);
-        Set<String> uvcNames = findUsbVideoAudioNames(context);
-        for (String uvc : uvcNames) {
+        Set<String> uvcWebcamNames = findUsbVideoAudioNames(context, false);
+        for (String uvc : uvcWebcamNames) {
             if (!nameLower.isEmpty() && (nameLower.contains(uvc) || uvc.contains(nameLower))) {
                 return true;
             }
         }
         if (nameLower.contains("webcam") || nameLower.contains("uvc") || nameLower.contains("camera")
             || nameLower.contains("camara") || nameLower.contains("c920") || nameLower.contains("c922")
-            || nameLower.contains("c270") || nameLower.contains("brio") || nameLower.contains("elgato cam")) {
+            || nameLower.contains("c270") || nameLower.contains("brio")) {
             return true;
         }
         return false;
     }
 
-    private static String describeInputType(int type, boolean isWebcam) {
+    private static String describeInputType(int type, boolean isWebcam, boolean isCaptureCard) {
+        if (isCaptureCard) return "Audio Capturadora HDMI USB";
         if (isWebcam) return "Micrófono Webcam USB";
         if (type == AudioDeviceInfo.TYPE_USB_DEVICE || type == AudioDeviceInfo.TYPE_USB_ACCESSORY) return "Interfaz Audio USB";
         if (type == AudioDeviceInfo.TYPE_USB_HEADSET) return "Audio USB";
@@ -246,10 +284,11 @@ final class AudioCaptureController {
             for (AudioDeviceInfo dev : devs) {
                 int type = dev.getType();
                 if (isIgnoredInputType(type)) continue;
-                boolean webcam = isWebcamAudioDevice(context, dev);
+                boolean captureCard = isUsbCaptureCardAudio(context, dev);
+                boolean webcam = !captureCard && isWebcamAudioDevice(context, dev);
                 String name = normalizeName(dev.getProductName());
                 if (name.isEmpty()) name = "Dispositivo " + dev.getId();
-                String prefix = describeInputType(type, webcam);
+                String prefix = describeInputType(type, webcam, captureCard);
                 String addr = "";
                 if (type == AudioDeviceInfo.TYPE_BUILTIN_MIC) {
                     builtinCount++;

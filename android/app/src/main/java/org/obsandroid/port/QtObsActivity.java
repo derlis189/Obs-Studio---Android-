@@ -662,10 +662,12 @@ public final class QtObsActivity extends QtActivity {
                 ScreenCaptureController.configure(this, kind, enabled, exposure, pendingScreenMaxDim);
             } else if (kind == 4) {
                 if (!enabled && !CaptureService.isCapturing()) return;
-                startService(new Intent(this, CaptureService.class)
+                Intent uvcIntent = new Intent(this, CaptureService.class)
                     .setAction(CaptureService.UVC_CONFIG)
                     .putExtra("enabled", enabled)
-                    .putExtra("deviceId", deviceId != null ? deviceId : "default"));
+                    .putExtra("deviceId", deviceId != null ? deviceId : "default")
+                    .putExtra("forceReconnect", exposure == 1);
+                CaptureService.startAction(this, uvcIntent, enabled);
             }
         } catch (Exception e) {
             Log.e("QtObsActivity", "handleCaptureRequest failed", e);

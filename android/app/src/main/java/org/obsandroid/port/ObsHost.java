@@ -380,10 +380,12 @@ public final class ObsHost {
                     ScreenCaptureController.configure(ctx, kind, enabled, exposure, sPendingScreenMaxDim);
                 } else if (kind == 4) {
                     if (!enabled && !CaptureService.isCapturing()) return;
-                    ctx.startService(new Intent(ctx, CaptureService.class)
+                    Intent uvcIntent = new Intent(ctx, CaptureService.class)
                         .setAction(CaptureService.UVC_CONFIG)
                         .putExtra("enabled", enabled)
-                        .putExtra("deviceId", deviceId != null ? deviceId : "default"));
+                        .putExtra("deviceId", deviceId != null ? deviceId : "default")
+                        .putExtra("forceReconnect", exposure == 1);
+                    CaptureService.startAction(ctx, uvcIntent, enabled);
                 }
             } catch (Throwable t) {
                 Log.e(TAG, "onNativeCaptureConfigured failed", t);

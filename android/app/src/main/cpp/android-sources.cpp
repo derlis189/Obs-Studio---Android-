@@ -128,8 +128,10 @@ struct SourceInstance {
     int last_fit_w{0};
     int last_fit_h{0};
     std::atomic<bool> follow_camera_orientation{false};
+    std::atomic<bool> uvc_flip_v{false};
     std::shared_ptr<GpuCaptureState> camera_feed;
     std::string device_id{"default"};
+    std::string uvc_selector{"default"};
     float zoom{1.0f};
     int exposure{0};
 };
@@ -513,14 +515,34 @@ void source_defaults(void *type_data, obs_data_t *settings)
     obs_data_set_default_string(settings, "device_id", "default");
     obs_data_set_default_bool(settings, "enabled", kind == 0 || kind == 1 || kind == 4);
     obs_data_set_default_bool(settings, "front_camera", false);
+    if (kind == 0 || kind == 4) {
+        obs_data_set_default_bool(settings, "deactivate_when_hidden", false);
+    }
     if (kind == 0) {
         obs_data_set_default_bool(settings, "cam_follow_orientation", true);
-        obs_data_set_default_bool(settings, "deactivate_when_hidden", false);
     }
     obs_data_set_default_double(settings, "zoom", 1.0);
     obs_data_set_default_int(settings, "exposure", 0);
     obs_data_set_default_int(settings, "cam_quality", kind == 0 ? 1080 : 720);
     obs_data_set_default_int(settings, "cam_fps", 30);
+    if (kind == 4) {
+        obs_data_set_default_int(settings, "uvc_format", 0);
+        obs_data_set_default_bool(settings, "uvc_flip_v", false);
+        obs_data_set_default_int(settings, "uvc_power_line", -1);
+        obs_data_set_default_bool(settings, "uvc_hw_controls", false);
+        obs_data_set_default_bool(settings, "uvc_wb_auto", true);
+        obs_data_set_default_int(settings, "uvc_wb_temp", 4600);
+        obs_data_set_default_bool(settings, "uvc_exp_auto", true);
+        obs_data_set_default_int(settings, "uvc_exp_abs", 50);
+        obs_data_set_default_int(settings, "uvc_brightness", 0);
+        obs_data_set_default_int(settings, "uvc_contrast", 0);
+        obs_data_set_default_int(settings, "uvc_saturation", 0);
+        obs_data_set_default_int(settings, "uvc_sharpness", 0);
+        obs_data_set_default_int(settings, "uvc_gain", -1);
+        obs_data_set_default_bool(settings, "uvc_focus_auto", true);
+        obs_data_set_default_int(settings, "uvc_focus_abs", 50);
+        obs_data_set_default_int(settings, "uvc_zoom_abs", 0);
+    }
     obs_data_set_default_double(settings, "cam_focus_diopters", -1.0);
     obs_data_set_default_bool(settings, "cam_manual_exposure", false);
     obs_data_set_default_int(settings, "cam_exposure_us", 8000);
@@ -546,6 +568,36 @@ obs_properties_t *source_properties2(void *data, void *type_data)
     if (kind == 2) {
         obs_properties_add_button(props, "request_screen_permission", "Autorizar captura de pantalla",
                                   request_screen_permission);
+    }
+    if (kind == 4) {
+        std::string curSel = data ? static_cast<SourceInstance *>(data)->uvc_selector : "default";
+        std::string status = android_uvc_get_status(curSel);
+        if (status.empty()) {
+            std::string listedNow = query_java_devices(4);
+            status = listedNow.empty()
+                ? "Sin cámara USB detectada · Al conectar una cámara UVC se activará automáticamente."
+                : "Cámara USB detectada · Esperando permiso USB o inicio de captura.";
+        }
+        auto *infoProp = obs_properties_add_text(props, "uvc_status_info", status.c_str(), OBS_TEXT_INFO);
+        obs_property_text_set_info_type(infoProp, status.rfind("Activa", 0) == 0 || status.rfind("Conectada", 0) == 0
+            ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
+        obs_properties_add_button(props, "uvc_reconnect_btn", "Reconectar / Pedir permiso USB",
+            [](obs_properties_t *, obs_property_t *, void *btnData) {
+                auto *inst = static_cast<SourceInstance *>(btnData);
+                if (!inst || inst->kind != 4) return false;
+                std::string reqs;
+                {
+                    std::lock_guard<std::mutex> guard(source_mutex);
+                    inst->enabled = true;
+                    inst->enabled_atomic.store(true, std::memory_order_relaxed);
+                    auto arr = nlohmann::json::array();
+                    arr.push_back({{"spec", inst->device_id}, {"selector", inst->uvc_selector}});
+                    reqs = arr.dump();
+                }
+                // exposure=1 signals CaptureService to force re-probe & USB permission prompt
+                notify_java_capture(4, true, reqs, 1.0f, 1);
+                return true;
+            });
     }
     obs_property_t *dev = obs_properties_add_list(props, "device_id", "Dispositivo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
     if (kind == 1) {
@@ -574,11 +626,13 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         }
     }
     obs_properties_add_bool(props, "enabled", "Captura activa");
-    if (kind == 0) {
+    if (kind == 0 || kind == 4) {
         obs_property_t *deact = obs_properties_add_bool(props, "deactivate_when_hidden",
             "Desactivar cámara al cambiar de escena (ahorra batería)");
         obs_property_set_long_description(deact,
-            "Desactivado: mantiene la cámara lista en bajo consumo para entrar sin pantalla negra en transiciones. Activado: cierra el sensor al ocultarse.");
+            kind == 4
+                ? "Desactivado: mantiene el flujo USB listo para cambiar de escena sin pantallazo negro. Activado: cierra el dispositivo USB al ocultarse."
+                : "Desactivado: mantiene la cámara lista en bajo consumo para entrar sin pantalla negra en transiciones. Activado: cierra el sensor al ocultarse.");
     }
     if (kind == 2) {
         obs_property_t *keep = obs_properties_add_bool(props, "keep_projection",
@@ -609,7 +663,90 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         obs_property_list_add_int(q, "1080p (Full HD · Recomendada)", 1080);
         if (kind == 0) {
             obs_property_list_add_int(q, "1440p / 4K (Maxima disponible)", 2160);
+        } else {
+            obs_property_list_add_int(q, "1440p (QHD · USB 3.0 / MJPEG)", 1440);
+            obs_property_list_add_int(q, "2160p (4K UHD · si la cámara soporta)", 2160);
         }
+    }
+    if (kind == 4) {
+        obs_property_t *fps = obs_properties_add_list(props, "cam_fps", "FPS de cámara USB",
+                                                      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(fps, "30 fps (Estándar · menor CPU/USB)", 30);
+        obs_property_list_add_int(fps, "60 fps (Fluido · si la cámara/capturadora soporta)", 60);
+
+        obs_property_t *fmt = obs_properties_add_list(props, "uvc_format", "Formato de vídeo USB",
+                                                      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(fmt, "Automático (recomendado)", 0);
+        obs_property_list_add_int(fmt, "MJPEG (menor ancho de banda USB)", 1);
+        obs_property_list_add_int(fmt, "YUY2 / Sin compresión (menor CPU)", 2);
+        obs_property_list_add_int(fmt, "NV12 (capturadoras USB 3.0)", 3);
+        obs_property_list_add_int(fmt, "H.264 / HEVC (decodificación HW)", 4);
+
+        obs_properties_add_bool(props, "uvc_flip_v", "Voltear imagen verticalmente");
+
+        obs_property_t *pl = obs_properties_add_list(props, "uvc_power_line", "Anti-parpadeo de luz (50/60 Hz)",
+                                                     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(pl, "Sin cambio (predeterminado cámara)", -1);
+        obs_property_list_add_int(pl, "Desactivado", 0);
+        obs_property_list_add_int(pl, "50 Hz (Sudamérica / Europa)", 1);
+        obs_property_list_add_int(pl, "60 Hz (Norteamérica / LED)", 2);
+
+        auto *hwToggle = obs_properties_add_bool(props, "uvc_hw_controls",
+            "Ajustes manuales de cámara UVC (balance de blancos, exposición, imagen)");
+        obs_property_set_modified_callback(hwToggle, [](obs_properties_t *p, obs_property_t *, obs_data_t *vals) {
+            const bool on = obs_data_get_bool(vals, "uvc_hw_controls");
+            const bool wbAuto = obs_data_get_bool(vals, "uvc_wb_auto");
+            const bool expAuto = obs_data_get_bool(vals, "uvc_exp_auto");
+            const bool focAuto = obs_data_get_bool(vals, "uvc_focus_auto");
+            obs_property_set_visible(obs_properties_get(p, "uvc_wb_auto"), on);
+            obs_property_set_visible(obs_properties_get(p, "uvc_wb_temp"), on && !wbAuto);
+            obs_property_set_visible(obs_properties_get(p, "uvc_exp_auto"), on);
+            obs_property_set_visible(obs_properties_get(p, "uvc_exp_abs"), on && !expAuto);
+            obs_property_set_visible(obs_properties_get(p, "uvc_brightness"), on);
+            obs_property_set_visible(obs_properties_get(p, "uvc_contrast"), on);
+            obs_property_set_visible(obs_properties_get(p, "uvc_saturation"), on);
+            obs_property_set_visible(obs_properties_get(p, "uvc_sharpness"), on);
+            obs_property_set_visible(obs_properties_get(p, "uvc_gain"), on);
+            obs_property_set_visible(obs_properties_get(p, "uvc_focus_auto"), on);
+            obs_property_set_visible(obs_properties_get(p, "uvc_focus_abs"), on && !focAuto);
+            obs_property_set_visible(obs_properties_get(p, "uvc_zoom_abs"), on);
+            return true;
+        });
+
+        auto *wbA = obs_properties_add_bool(props, "uvc_wb_auto", "Balance de blancos automático");
+        obs_property_set_modified_callback(wbA, [](obs_properties_t *p, obs_property_t *, obs_data_t *vals) {
+            obs_property_set_visible(obs_properties_get(p, "uvc_wb_temp"),
+                obs_data_get_bool(vals, "uvc_hw_controls") && !obs_data_get_bool(vals, "uvc_wb_auto"));
+            return true;
+        });
+        obs_property_set_visible(wbA, false);
+        auto *wbT = obs_properties_add_int_slider(props, "uvc_wb_temp", "Temperatura WB (Kelvin)", 2800, 6500, 100);
+        obs_property_int_set_suffix(wbT, " K");
+        obs_property_set_visible(wbT, false);
+
+        auto *expA = obs_properties_add_bool(props, "uvc_exp_auto", "Exposición automática");
+        obs_property_set_modified_callback(expA, [](obs_properties_t *p, obs_property_t *, obs_data_t *vals) {
+            obs_property_set_visible(obs_properties_get(p, "uvc_exp_abs"),
+                obs_data_get_bool(vals, "uvc_hw_controls") && !obs_data_get_bool(vals, "uvc_exp_auto"));
+            return true;
+        });
+        obs_property_set_visible(expA, false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_exp_abs", "Exposición manual", 1, 100, 1), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_brightness", "Brillo", -100, 100, 5), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_contrast", "Contraste", -100, 100, 5), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_saturation", "Saturación", -100, 100, 5), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_sharpness", "Nitidez", -100, 100, 5), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_gain", "Ganancia (-1 auto)", -1, 100, 5), false);
+
+        auto *focA = obs_properties_add_bool(props, "uvc_focus_auto", "Enfoque automático");
+        obs_property_set_modified_callback(focA, [](obs_properties_t *p, obs_property_t *, obs_data_t *vals) {
+            obs_property_set_visible(obs_properties_get(p, "uvc_focus_abs"),
+                obs_data_get_bool(vals, "uvc_hw_controls") && !obs_data_get_bool(vals, "uvc_focus_auto"));
+            return true;
+        });
+        obs_property_set_visible(focA, false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_focus_abs", "Enfoque manual", 0, 100, 2), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_zoom_abs", "Zoom óptico / digital UVC", 0, 100, 2), false);
     }
     if (kind == 0) {
         obs_property_t *fps = obs_properties_add_list(props, "cam_fps", "FPS de camara",
@@ -679,13 +816,64 @@ int pack_camera_controls(obs_data_t *settings)
     return 0x1000 | ((ev + 64) & 0xFF) | (stab ? 0x100 : 0) | (ae_lock ? 0x200 : 0) | (torch ? 0x400 : 0);
 }
 
-std::string resolve_uvc_device_id(obs_data_t *settings)
+std::string resolve_uvc_selector(obs_data_t *settings)
 {
     const char *dev = obs_data_get_string(settings, "device_id");
-    std::string base = (dev && *dev) ? dev : "default";
+    return (dev && *dev) ? std::string(dev) : std::string("default");
+}
+
+std::string resolve_uvc_device_id(obs_data_t *settings)
+{
+    std::string base = resolve_uvc_selector(settings);
     int q = int(obs_data_get_int(settings, "cam_quality"));
     if (q <= 0) q = 720;
-    return base + "@" + std::to_string(q);
+    int fps = int(obs_data_get_int(settings, "cam_fps"));
+    if (fps != 60) fps = 30;
+    int fmt = std::clamp(int(obs_data_get_int(settings, "uvc_format")), 0, 4);
+    return base + "@" + std::to_string(q) + ":" + std::to_string(fps) + ":" + std::to_string(fmt);
+}
+
+AndroidUvcControls extract_uvc_controls(obs_data_t *settings)
+{
+    AndroidUvcControls c{};
+    c.enabled = obs_data_get_bool(settings, "uvc_hw_controls");
+    c.wb_auto = obs_data_get_bool(settings, "uvc_wb_auto");
+    c.wb_temp = int(obs_data_get_int(settings, "uvc_wb_temp"));
+    c.exp_auto = obs_data_get_bool(settings, "uvc_exp_auto");
+    c.exp_abs = int(obs_data_get_int(settings, "uvc_exp_abs"));
+    c.brightness = int(obs_data_get_int(settings, "uvc_brightness"));
+    c.contrast = int(obs_data_get_int(settings, "uvc_contrast"));
+    c.saturation = int(obs_data_get_int(settings, "uvc_saturation"));
+    c.sharpness = int(obs_data_get_int(settings, "uvc_sharpness"));
+    c.gain = int(obs_data_get_int(settings, "uvc_gain"));
+    c.power_line = int(obs_data_get_int(settings, "uvc_power_line"));
+    c.focus_auto = obs_data_get_bool(settings, "uvc_focus_auto");
+    c.focus_abs = int(obs_data_get_int(settings, "uvc_focus_abs"));
+    c.zoom_abs = int(obs_data_get_int(settings, "uvc_zoom_abs"));
+    return c;
+}
+
+std::string uvc_requests_locked()
+{
+    auto reqs = nlohmann::json::array();
+    std::vector<std::string> seen_selectors;
+    auto push_inst = [&](SourceInstance *inst) {
+        if (!inst || !inst->enabled) return;
+        const std::string sel = inst->uvc_selector.empty() ? "default" : inst->uvc_selector;
+        if (std::find(seen_selectors.begin(), seen_selectors.end(), sel) != seen_selectors.end()) return;
+        seen_selectors.push_back(sel);
+        reqs.push_back({{"spec", inst->device_id}, {"selector", sel}});
+    };
+    // 1) All currently visible & enabled USB camera sources (supports multiple USB cameras on a hub!)
+    for (SourceInstance *inst : captures[4].active_instances) {
+        if (inst && inst->visible && inst->enabled) push_inst(inst);
+    }
+    // 2) Keep enabled USB camera sources with deactivate_when_hidden==false warm in standby
+    //    so scene switches incur zero ~860ms USB reopen black flash.
+    for (SourceInstance *inst : captures[4].active_instances) {
+        if (inst && !inst->visible && inst->enabled && !inst->deactivate_when_hidden) push_inst(inst);
+    }
+    return reqs.dump();
 }
 
 std::string collect_active_mic_specs_locked()
@@ -755,6 +943,9 @@ void refresh_visible_video_capture(int kind)
         if (kind == 0) {
             device_id = camera_requests_locked();
             enabled = device_id != "[]";
+        } else if (kind == 4) {
+            device_id = uvc_requests_locked();
+            enabled = device_id != "[]";
         } else {
             enabled = collect_visible_video_capture_locked(kind, device_id, zoom, exposure);
         }
@@ -821,6 +1012,9 @@ void source_update(void *data, obs_data_t *settings)
             inst->exposure = inst->capture_audio ? 1 : 0;
             inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
         } else if (inst->kind == 4) {
+            inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
+            inst->uvc_flip_v.store(obs_data_get_bool(settings, "uvc_flip_v"), std::memory_order_relaxed);
+            inst->uvc_selector = resolve_uvc_selector(settings);
             inst->device_id = resolve_uvc_device_id(settings);
         } else {
             const char *dev = obs_data_get_string(settings, "device_id");
@@ -834,13 +1028,17 @@ void source_update(void *data, obs_data_t *settings)
             device_id = camera_requests_locked();
             enabled = device_id != "[]";
         } else if (kind == 4) {
-            enabled = collect_visible_video_capture_locked(kind, device_id, zoom, exposure);
+            device_id = uvc_requests_locked();
+            enabled = device_id != "[]";
         } else {
             enabled = inst->enabled;
             device_id = inst->device_id;
         }
         zoom = inst->zoom;
         exposure = inst->exposure;
+    }
+    if (kind == 4) {
+        android_uvc_apply_controls(inst->uvc_selector, extract_uvc_controls(settings));
     }
     if (kind == 2) notify_screen_configuration();
     else notify_java_capture(kind, enabled, device_id, zoom, exposure);
@@ -876,7 +1074,11 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         inst->exposure = inst->capture_audio ? 1 : 0;
         inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
     } else if (kind == 4) {
+        inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
+        inst->uvc_flip_v.store(obs_data_get_bool(settings, "uvc_flip_v"), std::memory_order_relaxed);
+        inst->uvc_selector = resolve_uvc_selector(settings);
         inst->device_id = resolve_uvc_device_id(settings);
+        android_uvc_apply_controls(inst->uvc_selector, extract_uvc_controls(settings));
     } else {
         const char *dev = obs_data_get_string(settings, "device_id");
         inst->device_id = (dev && *dev) ? dev : "default";
@@ -896,8 +1098,8 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         }
     }
     if (kind == 2) notify_screen_configuration();
-    else if (kind == 0) {
-        if (inst->enabled && !inst->deactivate_when_hidden) refresh_visible_video_capture(0);
+    else if (kind == 0 || kind == 4) {
+        if (inst->enabled && !inst->deactivate_when_hidden) refresh_visible_video_capture(kind);
     } else if (notify_on_create && notify_en) {
         notify_java_capture(kind, notify_en, notify_dev, inst->zoom, inst->exposure);
     }
@@ -1515,25 +1717,84 @@ obs_data_t *android_capture_stats()
     return stats;
 }
 
-void android_uvc_deliver_yuy2(const uint8_t *data, uint32_t width, uint32_t height, uint64_t timestamp_ns)
+namespace {
+struct UvcDeliveryTarget {
+    obs_source_t *source{};
+    bool flip_v{false};
+    bool do_autofit{false};
+    int fit_mode{0};
+};
+
+void deliver_uvc_frame_common(const char *session_key, obs_source_frame &frame)
 {
-    if (!data || !width || !height) return;
-    std::vector<obs_source_t *> targets;
+    const std::string key = (session_key && *session_key) ? std::string(session_key) : std::string("default");
+    UvcDeliveryTarget stack_targets[8];
+    size_t target_count = 0;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         auto &capture = captures[4];
-        if (capture.active_sources.empty()) return;
-        targets.reserve(capture.active_sources.size());
-        for (obs_source_t *src : capture.active_sources) {
-            if (src) {
-                obs_source_t *ref = obs_source_get_ref(src);
-                if (ref) targets.push_back(ref);
+        if (capture.active_instances.empty()) return;
+        const size_t total_insts = capture.active_instances.size();
+        for (SourceInstance *inst : capture.active_instances) {
+            if (!inst || !inst->source || !inst->enabled || target_count >= 8) continue;
+            // Match exact selector, "default", legacy /dev/bus/usb/ path, or single-instance fallback
+            const bool matches = (key == "default") || (inst->uvc_selector == "default")
+                || (inst->uvc_selector == key)
+                || (inst->uvc_selector.rfind("/dev/bus/usb/", 0) == 0 && total_insts == 1);
+            if (!matches) continue;
+            obs_source_t *ref = obs_source_get_ref(inst->source);
+            if (!ref) continue;
+            bool need_fit = false;
+            if (inst->auto_fit && (inst->last_fit_w != int(frame.width) || inst->last_fit_h != int(frame.height))) {
+                inst->last_fit_w = int(frame.width);
+                inst->last_fit_h = int(frame.height);
+                need_fit = true;
+            }
+            stack_targets[target_count++] = UvcDeliveryTarget{
+                ref,
+                inst->uvc_flip_v.load(std::memory_order_relaxed),
+                need_fit,
+                inst->fit_mode,
+            };
+        }
+        capture.width = int(frame.width);
+        capture.height = int(frame.height);
+        capture.frames++;
+        capture.timestamp = frame.timestamp;
+    }
+    if (target_count == 0) return;
+    for (size_t i = 0; i < target_count; ++i) {
+        frame.flip = stack_targets[i].flip_v;
+        obs_source_output_video(stack_targets[i].source, &frame);
+        if (stack_targets[i].do_autofit) {
+            struct DeferredFit {
+                obs_source_t *src;
+                int mode;
+            };
+            auto *df = new DeferredFit{obs_source_get_ref(stack_targets[i].source), stack_targets[i].fit_mode};
+            if (df->src) {
+                obs_queue_task(OBS_TASK_GRAPHICS, [](void *p) {
+                    auto *d = static_cast<DeferredFit *>(p);
+                    if (d) {
+                        if (d->src) {
+                            apply_auto_fit_to_source(d->src, d->mode);
+                            obs_source_release(d->src);
+                        }
+                        delete d;
+                    }
+                }, df, false);
+            } else {
+                delete df;
             }
         }
-        capture.width = int(width); capture.height = int(height);
-        capture.frames++; capture.timestamp = timestamp_ns;
+        obs_source_release(stack_targets[i].source);
     }
-    if (targets.empty()) return;
+}
+} // namespace
+
+void android_uvc_deliver_yuy2(const char *session_key, const uint8_t *data, uint32_t width, uint32_t height, uint64_t timestamp_ns)
+{
+    if (!data || !width || !height) return;
     obs_source_frame frame{};
     frame.data[0] = const_cast<uint8_t *>(data);
     frame.linesize[0] = width * 2;
@@ -1544,31 +1805,12 @@ void android_uvc_deliver_yuy2(const uint8_t *data, uint32_t width, uint32_t heig
     frame.full_range = false;
     video_format_get_parameters(height >= 720 ? VIDEO_CS_709 : VIDEO_CS_601, VIDEO_RANGE_PARTIAL,
                                 frame.color_matrix, frame.color_range_min, frame.color_range_max);
-    for (obs_source_t *src : targets) {
-        obs_source_output_video(src, &frame);
-        obs_source_release(src);
-    }
+    deliver_uvc_frame_common(session_key, frame);
 }
 
-void android_uvc_deliver_uyvy(const uint8_t *data, uint32_t width, uint32_t height, uint64_t timestamp_ns)
+void android_uvc_deliver_uyvy(const char *session_key, const uint8_t *data, uint32_t width, uint32_t height, uint64_t timestamp_ns)
 {
     if (!data || !width || !height) return;
-    std::vector<obs_source_t *> targets;
-    {
-        std::lock_guard<std::mutex> guard(source_mutex);
-        auto &capture = captures[4];
-        if (capture.active_sources.empty()) return;
-        targets.reserve(capture.active_sources.size());
-        for (obs_source_t *src : capture.active_sources) {
-            if (src) {
-                obs_source_t *ref = obs_source_get_ref(src);
-                if (ref) targets.push_back(ref);
-            }
-        }
-        capture.width = int(width); capture.height = int(height);
-        capture.frames++; capture.timestamp = timestamp_ns;
-    }
-    if (targets.empty()) return;
     obs_source_frame frame{};
     frame.data[0] = const_cast<uint8_t *>(data);
     frame.linesize[0] = width * 2;
@@ -1579,32 +1821,13 @@ void android_uvc_deliver_uyvy(const uint8_t *data, uint32_t width, uint32_t heig
     frame.full_range = false;
     video_format_get_parameters(height >= 720 ? VIDEO_CS_709 : VIDEO_CS_601, VIDEO_RANGE_PARTIAL,
                                 frame.color_matrix, frame.color_range_min, frame.color_range_max);
-    for (obs_source_t *src : targets) {
-        obs_source_output_video(src, &frame);
-        obs_source_release(src);
-    }
+    deliver_uvc_frame_common(session_key, frame);
 }
 
-void android_uvc_deliver_nv12(const uint8_t *y, const uint8_t *uv, uint32_t stride,
-                              uint32_t width, uint32_t height, uint64_t timestamp_ns)
+void android_uvc_deliver_nv12(const char *session_key, const uint8_t *y, const uint8_t *uv, uint32_t stride,
+                              uint32_t width, uint32_t height, uint64_t timestamp_ns, bool full_range, bool bt709)
 {
     if (!y || !uv || !width || !height || stride < width) return;
-    std::vector<obs_source_t *> targets;
-    {
-        std::lock_guard<std::mutex> guard(source_mutex);
-        auto &capture = captures[4];
-        if (capture.active_sources.empty()) return;
-        targets.reserve(capture.active_sources.size());
-        for (obs_source_t *src : capture.active_sources) {
-            if (src) {
-                obs_source_t *ref = obs_source_get_ref(src);
-                if (ref) targets.push_back(ref);
-            }
-        }
-        capture.width = int(width); capture.height = int(height);
-        capture.frames++; capture.timestamp = timestamp_ns;
-    }
-    if (targets.empty()) return;
     obs_source_frame frame{};
     frame.data[0] = const_cast<uint8_t *>(y);
     frame.data[1] = const_cast<uint8_t *>(uv);
@@ -1614,37 +1837,20 @@ void android_uvc_deliver_nv12(const uint8_t *y, const uint8_t *uv, uint32_t stri
     frame.height = height;
     frame.timestamp = timestamp_ns;
     frame.format = VIDEO_FORMAT_NV12;
-    frame.full_range = false;
-    video_format_get_parameters(height >= 720 ? VIDEO_CS_709 : VIDEO_CS_601, VIDEO_RANGE_PARTIAL,
+    frame.full_range = full_range;
+    video_format_get_parameters(bt709 ? VIDEO_CS_709 : VIDEO_CS_601,
+                                full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
                                 frame.color_matrix, frame.color_range_min, frame.color_range_max);
-    for (obs_source_t *src : targets) {
-        obs_source_output_video(src, &frame);
-        obs_source_release(src);
-    }
+    deliver_uvc_frame_common(session_key, frame);
 }
 
-static void android_uvc_deliver_planar_yuv(enum video_format fmt,
+static void android_uvc_deliver_planar_yuv(const char *session_key, enum video_format fmt,
                                            const uint8_t *y, const uint8_t *u, const uint8_t *v,
                                            uint32_t y_stride, uint32_t u_stride, uint32_t v_stride,
-                                           uint32_t width, uint32_t height, uint64_t timestamp_ns)
+                                           uint32_t width, uint32_t height, uint64_t timestamp_ns,
+                                           bool full_range, bool bt709)
 {
     if (!y || !u || !v || !width || !height) return;
-    obs_source_t *stack_targets[8];
-    size_t target_count = 0;
-    {
-        std::lock_guard<std::mutex> guard(source_mutex);
-        auto &capture = captures[4];
-        if (capture.active_sources.empty()) return;
-        for (obs_source_t *src : capture.active_sources) {
-            if (src && target_count < 8) {
-                obs_source_t *ref = obs_source_get_ref(src);
-                if (ref) stack_targets[target_count++] = ref;
-            }
-        }
-        capture.width = int(width); capture.height = int(height);
-        capture.frames++; capture.timestamp = timestamp_ns;
-    }
-    if (target_count == 0) return;
     obs_source_frame frame{};
     frame.data[0] = const_cast<uint8_t *>(y);
     frame.data[1] = const_cast<uint8_t *>(u);
@@ -1656,27 +1862,27 @@ static void android_uvc_deliver_planar_yuv(enum video_format fmt,
     frame.height = height;
     frame.timestamp = timestamp_ns;
     frame.format = fmt;
-    frame.full_range = true;
-    video_format_get_parameters(height >= 720 ? VIDEO_CS_709 : VIDEO_CS_601, VIDEO_RANGE_FULL,
+    frame.full_range = full_range;
+    video_format_get_parameters(bt709 ? VIDEO_CS_709 : VIDEO_CS_601,
+                                full_range ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
                                 frame.color_matrix, frame.color_range_min, frame.color_range_max);
-    for (size_t i = 0; i < target_count; ++i) {
-        obs_source_output_video(stack_targets[i], &frame);
-        obs_source_release(stack_targets[i]);
-    }
+    deliver_uvc_frame_common(session_key, frame);
 }
 
-void android_uvc_deliver_i420(const uint8_t *y, const uint8_t *u, const uint8_t *v,
+void android_uvc_deliver_i420(const char *session_key, const uint8_t *y, const uint8_t *u, const uint8_t *v,
                               uint32_t y_stride, uint32_t u_stride, uint32_t v_stride,
-                              uint32_t width, uint32_t height, uint64_t timestamp_ns)
+                              uint32_t width, uint32_t height, uint64_t timestamp_ns, bool full_range, bool bt709)
 {
-    android_uvc_deliver_planar_yuv(VIDEO_FORMAT_I420, y, u, v, y_stride, u_stride, v_stride, width, height, timestamp_ns);
+    android_uvc_deliver_planar_yuv(session_key, VIDEO_FORMAT_I420, y, u, v, y_stride, u_stride, v_stride,
+                                   width, height, timestamp_ns, full_range, bt709);
 }
 
-void android_uvc_deliver_i422(const uint8_t *y, const uint8_t *u, const uint8_t *v,
+void android_uvc_deliver_i422(const char *session_key, const uint8_t *y, const uint8_t *u, const uint8_t *v,
                               uint32_t y_stride, uint32_t u_stride, uint32_t v_stride,
-                              uint32_t width, uint32_t height, uint64_t timestamp_ns)
+                              uint32_t width, uint32_t height, uint64_t timestamp_ns, bool full_range, bool bt709)
 {
-    android_uvc_deliver_planar_yuv(VIDEO_FORMAT_I422, y, u, v, y_stride, u_stride, v_stride, width, height, timestamp_ns);
+    android_uvc_deliver_planar_yuv(session_key, VIDEO_FORMAT_I422, y, u, v, y_stride, u_stride, v_stride,
+                                   width, height, timestamp_ns, full_range, bt709);
 }
 
 extern "C" JNIEXPORT void JNICALL
