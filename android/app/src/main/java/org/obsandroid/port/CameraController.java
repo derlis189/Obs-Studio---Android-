@@ -76,6 +76,9 @@ final class CameraController {
     void setStandby(boolean standby) {
         if (hiddenStandby == standby) return;
         hiddenStandby = standby;
+        // Clear cached accelerometer orientation across standby transitions so returning
+        // with the phone lying flat consults Display.getRotation() instead of stale angle.
+        deviceOrientationDegrees = -1;
         if (standby) {
             orientationListener.disable();
         } else {
@@ -383,7 +386,7 @@ final class CameraController {
         }
         if (eisSupported || previewEisSupported) {
             int eisMode = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF;
-            if (targetStabilization && !oisSupported) {
+            if (targetStabilization) {
                 if (Build.VERSION.SDK_INT >= 33 && previewEisSupported) {
                     eisMode = CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_PREVIEW_STABILIZATION;
                 } else if (eisSupported) {
@@ -461,9 +464,24 @@ final class CameraController {
                     default:  sx = u;        sy = v;        break;
                 }
 
-                // Use active crop region when digital crop zoom is active.
+                // Use active crop region when digital crop zoom is active, or compute
+                // the effective zoomed sensor region when API 30+ CONTROL_ZOOM_RATIO is used.
                 Rect base = request.get(CaptureRequest.SCALER_CROP_REGION);
-                if (base == null || base.width() <= 0 || base.height() <= 0) base = active;
+                if (base == null || base.width() <= 0 || base.height() <= 0) {
+                    base = active;
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        Float ratio = request.get(CaptureRequest.CONTROL_ZOOM_RATIO);
+                        if (ratio != null && ratio > 1.01f) {
+                            int cw = Math.max(4, Math.round(active.width() / ratio));
+                            int ch = Math.max(4, Math.round(active.height() / ratio));
+                            base = new Rect(
+                                active.centerX() - cw / 2,
+                                active.centerY() - ch / 2,
+                                active.centerX() + cw / 2,
+                                active.centerY() + ch / 2);
+                        }
+                    }
+                }
                 int cx = base.left + Math.round(sx * base.width());
                 int cy = base.top + Math.round(sy * base.height());
                 int halfW = Math.max(32, base.width() / 10);
@@ -531,12 +549,18 @@ final class CameraController {
             request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, shutterNs);
             request.set(CaptureRequest.SENSOR_SENSITIVITY, isoRange.clamp(settings.iso));
             manualExposureActive = true;
+            slowed = false;
         } else if (manualExposureActive) {
             request.set(CaptureRequest.CONTROL_AE_MODE, templateAe);
             request.set(CaptureRequest.SENSOR_FRAME_DURATION, null);
             request.set(CaptureRequest.SENSOR_EXPOSURE_TIME, null);
             request.set(CaptureRequest.SENSOR_SENSITIVITY, null);
+            Range<Integer> restoreRange = (liveAt30 && liveRate != null) ? liveRate : normalRate;
+            if (restoreRange != null) {
+                request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, restoreRange);
+            }
             manualExposureActive = false;
+            slowed = false;
         }
 
         int[] awb = characteristics.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES);
@@ -830,6 +854,7 @@ final class CameraController {
     }
 
     private volatile boolean configuringSession = false;
+    private boolean triedWithoutUseCase = false;
 
     private void configureSession(Range<Integer>[] ranges, int effectiveFps) {
         configuringSession = true;
@@ -840,21 +865,41 @@ final class CameraController {
             applyQualityCaptureDefaults();
             if (ranges != null) {
                 final int wantFps = effectiveFps;
-                // Prefer a dynamic AE range ending at target FPS (e.g. [24, 30] or [15, 30])
-                // matching TC Studio so indoor low-light scenes keep lower ISO and cleaner detail.
-                Range<Integer> dynamicBest = null;
-                for (Range<Integer> r : ranges) {
-                    if (r.getUpper() == wantFps && r.getLower() < wantFps) {
-                        if (r.getLower() >= 24 && (dynamicBest == null || dynamicBest.getLower() < 24 || r.getLower() < dynamicBest.getLower())) {
-                            dynamicBest = r;
-                        } else if (dynamicBest == null || (dynamicBest.getLower() < 24 && r.getLower() > dynamicBest.getLower())) {
-                            dynamicBest = r;
+                // Prefer fluid broadcast-grade AE ranges:
+                // - For 30 fps: [24, 30] first (slight low-light headroom without 15 fps stutter),
+                //   then fixed [30, 30], and only fall back to [15, 30] if neither exists.
+                // - For 60 fps: [60, 60] first (user explicitly chose 60 fps), then [30, 60].
+                Range<Integer> chosenRange = null;
+                if (wantFps >= 50) {
+                    for (Range<Integer> r : ranges) {
+                        if (r.getUpper() == wantFps && r.getLower() == wantFps) { chosenRange = r; break; }
+                    }
+                    if (chosenRange == null) {
+                        for (Range<Integer> r : ranges) {
+                            if (r.getUpper() == wantFps && (chosenRange == null || r.getLower() > chosenRange.getLower())) {
+                                chosenRange = r;
+                            }
                         }
                     }
+                } else {
+                    Range<Integer> range24to30 = null;
+                    Range<Integer> fixed30 = null;
+                    Range<Integer> dynamicLow = null;
+                    for (Range<Integer> r : ranges) {
+                        if (r.getUpper() != wantFps) continue;
+                        if (r.getLower() == wantFps) {
+                            fixed30 = r;
+                        } else if (r.getLower() >= 24) {
+                            if (range24to30 == null || r.getLower() < range24to30.getLower()) range24to30 = r;
+                        } else {
+                            if (dynamicLow == null || r.getLower() > dynamicLow.getLower()) dynamicLow = r;
+                        }
+                    }
+                    chosenRange = range24to30 != null ? range24to30 : (fixed30 != null ? fixed30 : dynamicLow);
                 }
-                if (dynamicBest != null) {
-                    request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, dynamicBest);
-                    Log.i("ObsCamera", "Selected dynamic AE FPS range: " + dynamicBest + " (requested=" + wantFps + ")");
+                if (chosenRange != null) {
+                    request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, chosenRange);
+                    Log.i("ObsCamera", "Selected broadcast AE FPS range: " + chosenRange + " (requested=" + wantFps + ")");
                 } else {
                     Arrays.stream(ranges).filter(range -> range.contains(wantFps))
                         .min(Comparator.comparingInt(range -> Math.abs(range.getUpper() - wantFps) * 100 + Math.abs(wantFps - range.getLower())))
@@ -882,28 +927,10 @@ final class CameraController {
             templateAe = request.get(CaptureRequest.CONTROL_AE_MODE);
             templateAwb = request.get(CaptureRequest.CONTROL_AWB_MODE);
             applyFaceDetectLocked(VtuberSourceManager.isFaceTrackingNeeded());
-            CameraCaptureSession.StateCallback sessionCallback = new CameraCaptureSession.StateCallback() {
-                @Override public void onConfigured(CameraCaptureSession configured) {
-                    configuringSession = false;
-                    if (stopped) { configured.close(); return; }
-                    session = configured;
-                    try {
-                        applyControls();
-                        session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
-                        if (hiddenStandby || CaptureService.cameraIdle()) pacePreview(true);
-                        Runnable cb = onOpenedCallback;
-                        if (cb != null) cb.run();
-                    } catch (Exception error) { failed(error); }
-                }
-                @Override public void onConfigureFailed(CameraCaptureSession configured) {
-                    configuringSession = false;
-                    configured.close();
-                    failed(new IllegalStateException("Camera session failed"));
-                }
-            };
             OutputConfiguration output = new OutputConfiguration(reader.getSurface());
             if (physicalCameraId != null) output.setPhysicalCameraId(physicalCameraId);
-            if (Build.VERSION.SDK_INT >= 33 && characteristics != null) {
+            boolean appliedUseCase = false;
+            if (!triedWithoutUseCase && Build.VERSION.SDK_INT >= 33 && characteristics != null) {
                 long[] useCases = characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_STREAM_USE_CASES);
                 if (useCases != null && useCases.length > 0) {
                     long chosenUseCase = -1L;
@@ -923,10 +950,39 @@ final class CameraController {
                     }
                     if (chosenUseCase >= 0L) {
                         output.setStreamUseCase(chosenUseCase);
+                        appliedUseCase = true;
                         Log.i("ObsCamera", "Configured streamUseCase=" + chosenUseCase + " digitalEis=" + targetStabilization);
                     }
                 }
             }
+            final boolean usedStreamUseCase = appliedUseCase;
+            CameraCaptureSession.StateCallback sessionCallback = new CameraCaptureSession.StateCallback() {
+                @Override public void onConfigured(CameraCaptureSession configured) {
+                    configuringSession = false;
+                    if (stopped) { configured.close(); return; }
+                    session = configured;
+                    try {
+                        applyControls();
+                        session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
+                        if (hiddenStandby || CaptureService.cameraIdle()) pacePreview(true);
+                        Runnable cb = onOpenedCallback;
+                        if (cb != null) cb.run();
+                    } catch (Exception error) { failed(error); }
+                }
+                @Override public void onConfigureFailed(CameraCaptureSession configured) {
+                    configuringSession = false;
+                    configured.close();
+                    if (usedStreamUseCase && !triedWithoutUseCase && !stopped && camera != null) {
+                        triedWithoutUseCase = true;
+                        Log.w("ObsCamera", "Session configure failed with streamUseCase; retrying without streamUseCase");
+                        handler.post(() -> {
+                            if (!stopped && camera != null) configureSession(ranges, effectiveFps);
+                        });
+                        return;
+                    }
+                    failed(new IllegalStateException("Camera session failed"));
+                }
+            };
             camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                 Arrays.asList(output), command -> handler.post(command), sessionCallback));
         } catch (Exception error) {
@@ -1121,18 +1177,30 @@ final class CameraController {
                     if (reader != null) {
                         try { reader.setOnImageAvailableListener(null, null); } catch (Throwable ignored) {}
                     }
+                    // Call stopRepeating + camera.close() directly (skipping redundant abortCaptures +
+                    // session.close() double HAL flush that causes ~130ms lock contention).
                     if (session != null) {
                         try { session.stopRepeating(); } catch (Throwable ignored) {}
-                        try { session.abortCaptures(); } catch (Throwable ignored) {}
-                        try { session.close(); } catch (Throwable ignored) {}
                         session = null;
                     }
                     if (camera != null) {
                         try { camera.close(); } catch (Throwable ignored) {}
                         camera = null;
                     }
+                } finally {
+                    closed.countDown();
+                }
+            });
+            try {
+                closed.await(2, TimeUnit.SECONDS);
+                // Wait for CameraDevice.StateCallback.onClosed() BEFORE closing ImageReader so
+                // CameraService disconnects from the consumer surface cleanly (zero abandonLocked!).
+                if (openRequested) deviceClosed.await(750, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+            CountDownLatch readerClosed = new CountDownLatch(1);
+            handler.post(() -> {
+                try {
                     if (reader != null) {
-                        // Drain any in-flight GPU-leased frames before closing ImageReader to avoid BufferQueue abandonLocked storms.
                         long drainDeadline = SystemClock.uptimeMillis() + 120L;
                         while (inFlightImages.get() > 0 && SystemClock.uptimeMillis() < drainDeadline) {
                             try { Thread.sleep(10); } catch (InterruptedException ie) {
@@ -1144,13 +1212,11 @@ final class CameraController {
                         reader = null;
                     }
                 } finally {
-                    closed.countDown();
+                    readerClosed.countDown();
                 }
             });
-            try {
-                closed.await(2, TimeUnit.SECONDS);
-                if (openRequested) deviceClosed.await(750, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
+            try { readerClosed.await(500, TimeUnit.MILLISECONDS); }
+            catch (InterruptedException error) { Thread.currentThread().interrupt(); }
             thread.quitSafely();
         }
         if (routedId == null) EngineRuntime.EXECUTOR.execute(() -> NativeBridge.enableCapture(0, false));

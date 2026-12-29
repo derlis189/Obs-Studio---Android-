@@ -128,6 +128,7 @@ struct SourceInstance {
     int last_fit_w{0};
     int last_fit_h{0};
     std::atomic<bool> follow_camera_orientation{false};
+    std::atomic<int> camera_mirror_mode{0}; // 0=auto (front only), 1=force mirror, 2=never mirror
     std::atomic<bool> uvc_flip_v{false};
     std::shared_ptr<GpuCaptureState> camera_feed;
     std::string device_id{"default"};
@@ -520,6 +521,7 @@ void source_defaults(void *type_data, obs_data_t *settings)
     }
     if (kind == 0) {
         obs_data_set_default_bool(settings, "cam_follow_orientation", true);
+        obs_data_set_default_int(settings, "cam_mirror", 0);
     }
     obs_data_set_default_double(settings, "zoom", 1.0);
     obs_data_set_default_int(settings, "exposure", 0);
@@ -755,6 +757,10 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         obs_property_list_add_int(fps, "60 fps (Fluido · si el sensor soporta)", 60);
         auto *orientation = obs_properties_add_bool(props, "cam_follow_orientation", "Seguir orientación del teléfono");
         obs_property_set_long_description(orientation, "Gira la imagen de la cámara al girar el teléfono. Desactívalo para mantenerla horizontal.");
+        auto *mirrorProp = obs_properties_add_list(props, "cam_mirror", "Espejo horizontal", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(mirrorProp, "Automático (espejar solo cámara frontal)", 0);
+        obs_property_list_add_int(mirrorProp, "Activado (espejado horizontal)", 1);
+        obs_property_list_add_int(mirrorProp, "Desactivado (sin espejo · ideal para leer texto)", 2);
         obs_properties_add_bool(props, "cam_stab", "Estabilización digital (EIS · puede recortar imagen)");
         obs_properties_add_bool(props, "cam_ae_lock", "Bloquear exposicion automatica (AE Lock)");
         obs_properties_add_bool(props, "cam_torch", "Linterna / Flash continuo (camara trasera)");
@@ -1000,6 +1006,7 @@ void source_update(void *data, obs_data_t *settings)
         if (inst->kind == 0) {
             inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
             inst->follow_camera_orientation.store(obs_data_get_bool(settings, "cam_follow_orientation"), std::memory_order_relaxed);
+            inst->camera_mirror_mode.store(std::clamp(int(obs_data_get_int(settings, "cam_mirror")), 0, 2), std::memory_order_relaxed);
             inst->device_id = resolve_camera_device_id(settings);
             bind_camera_feed_locked(*inst);
             double z = obs_data_get_double(settings, "zoom");
@@ -1063,6 +1070,7 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
     if (kind == 0) {
         inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
         inst->follow_camera_orientation.store(obs_data_get_bool(settings, "cam_follow_orientation"), std::memory_order_relaxed);
+        inst->camera_mirror_mode.store(std::clamp(int(obs_data_get_int(settings, "cam_mirror")), 0, 2), std::memory_order_relaxed);
         inst->device_id = resolve_camera_device_id(settings);
         double z = obs_data_get_double(settings, "zoom");
         inst->zoom = float(z > 0.1 ? z : 1.0);
@@ -1255,7 +1263,8 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
     else
         gs_effect_set_texture(param, gpu.obs_tex);
     const int rotation = source_image_rotation(*inst, gpu);
-    const bool mirror = inst->kind == 0 && gpu.camera_mirror.load(std::memory_order_relaxed);
+    const int mirrorMode = inst->camera_mirror_mode.load(std::memory_order_relaxed);
+    const bool mirror = inst->kind == 0 && (mirrorMode == 1 ? true : mirrorMode == 2 ? false : gpu.camera_mirror.load(std::memory_order_relaxed));
     gs_matrix_push();
     if (mirror) {
         gs_matrix_translate3f(float(swaps_image_dimensions(rotation) ? gpu.tex_h : gpu.tex_w), 0.0f, 0.0f);
@@ -1358,11 +1367,15 @@ int push_ahb_capture_frame(int kind, AHardwareBuffer *ahb, const obs_mobile::Vid
             target_gpu = &capture.gpu;
             fit(capture, kind, width, height, rotation, mirror);
         }
+        const bool quarter_turn = swaps_image_dimensions(rotation);
         for (SourceInstance *inst : capture.active_instances) {
-            if (inst && inst->auto_fit && inst->source && (!hold || inst->camera_feed == hold) &&
-                (inst->last_fit_w != width || inst->last_fit_h != height)) {
-                inst->last_fit_w = width;
-                inst->last_fit_h = height;
+            if (!inst || !inst->auto_fit || !inst->source || (hold && inst->camera_feed != hold)) continue;
+            const bool rotated_dim = (inst->kind == 0) && quarter_turn && inst->follow_camera_orientation.load(std::memory_order_relaxed);
+            const int eff_w = rotated_dim ? height : width;
+            const int eff_h = rotated_dim ? width : height;
+            if (inst->last_fit_w != eff_w || inst->last_fit_h != eff_h) {
+                inst->last_fit_w = eff_w;
+                inst->last_fit_h = eff_h;
                 obs_source_t *ref = obs_source_get_ref(inst->source);
                 if (ref) to_autofit.emplace_back(ref, inst->fit_mode);
             }
@@ -2085,11 +2098,15 @@ Java_org_obsandroid_port_NativeBridge_cameraFrame(JNIEnv *env, jclass, jobject y
             target_gpu = &capture.gpu;
             fit(capture, 0, width, height, frame.rotation_degrees, frame.mirrored);
         }
+        const bool quarter_turn = swaps_image_dimensions(rotation);
         for (SourceInstance *inst : capture.active_instances) {
-            if (inst && inst->auto_fit && inst->source && (!hold || inst->camera_feed == hold) &&
-                (inst->last_fit_w != width || inst->last_fit_h != height)) {
-                inst->last_fit_w = width;
-                inst->last_fit_h = height;
+            if (!inst || !inst->auto_fit || !inst->source || (hold && inst->camera_feed != hold)) continue;
+            const bool rotated_dim = (inst->kind == 0) && quarter_turn && inst->follow_camera_orientation.load(std::memory_order_relaxed);
+            const int eff_w = rotated_dim ? height : width;
+            const int eff_h = rotated_dim ? width : height;
+            if (inst->last_fit_w != eff_w || inst->last_fit_h != eff_h) {
+                inst->last_fit_w = eff_w;
+                inst->last_fit_h = eff_h;
                 obs_source_t *ref = obs_source_get_ref(inst->source);
                 if (ref) to_autofit.emplace_back(ref, inst->fit_mode);
             }
