@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../main.dart' show normalizePreviewMaxEdge;
 import '../services/obs_bridge.dart';
 import '../theme/obs_theme.dart';
 
@@ -8,13 +9,17 @@ class MobilePerformanceSheet extends StatefulWidget {
   final ObsBridge bridge;
   final ObsThemePalette palette;
   final bool oneHand;
+  final int previewMaxEdge;
   final ValueChanged<bool> onLayout;
+  final ValueChanged<int>? onPreviewMaxEdgeChanged;
   const MobilePerformanceSheet({
     super.key,
     required this.bridge,
     required this.palette,
     required this.oneHand,
+    this.previewMaxEdge = 1920,
     required this.onLayout,
+    this.onPreviewMaxEdgeChanged,
   });
   @override
   State<MobilePerformanceSheet> createState() => _MobilePerformanceState();
@@ -29,6 +34,7 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
     'PRO': 'Pro',
   };
   late bool oneHand = widget.oneHand;
+  late int previewMaxEdge = normalizePreviewMaxEdge(widget.previewMaxEdge);
   Map<String, dynamic> policy = {};
   List<Map<String, dynamic>> rows = [];
   String? error;
@@ -246,6 +252,32 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
                 ),
               ),
             ],
+            const SizedBox(height: 12),
+            Text(
+              'Resolución de vista previa (solo pantalla)',
+              style: TextStyle(color: p.text, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Reduce RAM gráfica y carga de GPU sin bajar la calidad de emisión ni grabación.',
+              style: hints,
+            ),
+            const SizedBox(height: 8),
+            SegmentedButton<int>(
+              key: const ValueKey('perf-preview-resolution'),
+              segments: const [
+                ButtonSegment(value: 1920, label: Text('1080p')),
+                ButtonSegment(value: 1280, label: Text('720p · Ahorro')),
+                ButtonSegment(value: 960, label: Text('540p · Eco')),
+              ],
+              selected: {previewMaxEdge},
+              onSelectionChanged: (s) {
+                final next = normalizePreviewMaxEdge(s.first);
+                setState(() => previewMaxEdge = next);
+                widget.onPreviewMaxEdgeChanged?.call(next);
+              },
+            ),
+            const SizedBox(height: 6),
             SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               value: oneHand,

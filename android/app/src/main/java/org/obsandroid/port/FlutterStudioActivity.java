@@ -725,7 +725,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
                 String tcThemeArg = call.argument("tcTheme");
                 Boolean dockArg = call.argument("operatorDock");
-                if (tcThemeArg != null || dockArg != null) {
+                Number previewEdgeArg = call.argument("previewMaxEdge");
+                if (tcThemeArg != null || dockArg != null || previewEdgeArg != null) {
                     SharedPreferences.Editor ed = prefs.edit();
                     if (tcThemeArg != null && !tcThemeArg.isEmpty()) {
                         ed.putString("tc_ui_theme", tcThemeArg);
@@ -733,11 +734,17 @@ public final class FlutterStudioActivity extends FlutterActivity {
                     if (dockArg != null) {
                         ed.putBoolean("tc_operator_dock", dockArg);
                     }
+                    if (previewEdgeArg != null) {
+                        int v = previewEdgeArg.intValue();
+                        int norm = v <= 960 ? 960 : (v <= 1280 ? 1280 : 1920);
+                        ed.putInt("tc_preview_max_edge", norm);
+                    }
                     ed.apply();
                 }
                 Map<String, Object> out = new HashMap<>();
                 out.put("tcTheme", prefs.getString("tc_ui_theme", "dark"));
                 out.put("operatorDock", prefs.getBoolean("tc_operator_dock", true));
+                out.put("previewMaxEdge", prefs.getInt("tc_preview_max_edge", 1920));
                 result.success(out);
                 break;
             }

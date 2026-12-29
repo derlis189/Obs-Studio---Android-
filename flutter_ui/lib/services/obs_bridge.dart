@@ -1270,23 +1270,31 @@ class ObsBridge {
     } catch (_) {}
   }
 
-  Future<({String tcTheme, bool operatorDock})> uiPrefs({
+  Future<({String tcTheme, bool operatorDock, int previewMaxEdge})> uiPrefs({
     String? tcTheme,
     bool? operatorDock,
+    int? previewMaxEdge,
   }) async {
     try {
       final raw = await _channel.invokeMapMethod<String, dynamic>('uiPrefs', {
         'tcTheme': ?tcTheme,
         'operatorDock': ?operatorDock,
+        'previewMaxEdge': ?previewMaxEdge,
       });
       if (raw != null) {
+        final rawEdge = (raw['previewMaxEdge'] as num?)?.toInt();
         return (
           tcTheme: (raw['tcTheme'] as String?) ?? 'dark',
           operatorDock: (raw['operatorDock'] as bool?) ?? true,
+          previewMaxEdge: rawEdge ?? (previewMaxEdge ?? 1920),
         );
       }
     } catch (_) {}
-    return (tcTheme: tcTheme ?? 'dark', operatorDock: operatorDock ?? true);
+    return (
+      tcTheme: tcTheme ?? 'dark',
+      operatorDock: operatorDock ?? true,
+      previewMaxEdge: previewMaxEdge ?? 1920,
+    );
   }
 
   Future<void> requestScreenCapture() async {

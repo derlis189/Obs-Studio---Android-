@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:obs_flutter_ui/main.dart';
@@ -32,6 +33,132 @@ void main() {
     final fallback = previewTextureSizeForCanvas(0, 0, maxEdge: 1280);
     expect(fallback.width, 1280);
     expect(fallback.height, 720);
+  });
+
+  test('normalizePreviewMaxEdge and studioPreviewMaxEdgeFor map tiers cleanly', () {
+    expect(normalizePreviewMaxEdge(null), 1920);
+    expect(normalizePreviewMaxEdge(2160), 1920);
+    expect(normalizePreviewMaxEdge(1920), 1920);
+    expect(normalizePreviewMaxEdge(1280), 1280);
+    expect(normalizePreviewMaxEdge(1080), 1280);
+    expect(normalizePreviewMaxEdge(960), 960);
+    expect(normalizePreviewMaxEdge(480), 960);
+
+    expect(studioPreviewMaxEdgeFor(1920), 1280);
+    expect(studioPreviewMaxEdgeFor(1280), 960);
+    expect(studioPreviewMaxEdgeFor(960), 720);
+  });
+
+  testWidgets('ObsMobileStudioApp respects persisted and changed preview resolution cap', (tester) async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('org.obsandroid.port/studio');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final attachCalls = <Map<String, dynamic>>[];
+    final studioAttachCalls = <Map<String, dynamic>>[];
+    int savedPreviewMaxEdge = 1280;
+    int nextTexId = 40;
+
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'getState':
+        case 'getStateCompact':
+          return jsonEncode({
+            'connected': true,
+            'baseW': 1920,
+            'baseH': 1080,
+            'fps': 30.0,
+            'activeScene': 'Escena 1',
+            'previewScene': 'Escena 1',
+            'scenes': ['Escena 1'],
+            'sources': [],
+            'audio': [],
+            'studioMode': true,
+          });
+        case 'getMultistream':
+          return jsonEncode({'targets': [], 'vertical': {'scenes': [], 'links': {}, 'stats': {}}});
+        case 'uiPrefs':
+          final args = call.arguments is Map
+              ? Map<String, dynamic>.from(call.arguments as Map)
+              : const <String, dynamic>{};
+          if (args['previewMaxEdge'] is num) {
+            savedPreviewMaxEdge = (args['previewMaxEdge'] as num).toInt();
+          }
+          return {
+            'tcTheme': 'dark',
+            'operatorDock': true,
+            'previewMaxEdge': savedPreviewMaxEdge,
+          };
+        case 'attachPreview':
+          attachCalls.add(Map<String, dynamic>.from(call.arguments as Map));
+          return nextTexId++;
+        case 'attachStudioPreview':
+          studioAttachCalls.add(Map<String, dynamic>.from(call.arguments as Map));
+          return nextTexId++;
+        case 'getSettings':
+          return '{}';
+        case 'getEncoderCapabilities':
+        case 'getMobilePluginsState':
+        case 'getAudioLevels':
+        case 'getDeviceTelemetry':
+          return '{}';
+        case 'getBrowserDocks':
+          return '[]';
+        case 'hasDesktopFallback':
+          return true;
+        case 'getDefaultUiMode':
+          return 'flutter';
+        case 'oneHand':
+          return false;
+        default:
+          return null;
+      }
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    tester.view.physicalSize = const Size(900, 420);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(const ObsMobileStudioApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    // Starts with persisted 720p (1280) cap -> 1280x720 program & 960x540 studio.
+    expect(attachCalls, isNotEmpty);
+    expect(attachCalls.last['width'], 1280);
+    expect(attachCalls.last['height'], 720);
+    expect(studioAttachCalls, isNotEmpty);
+    expect(studioAttachCalls.last['width'], 960);
+    expect(studioAttachCalls.last['height'], 540);
+
+    // Open General Settings via control rail button and lower preview resolution to 540p Eco (960).
+    final settingsBtn = find.byKey(const ValueKey('open-general-settings'));
+    await tester.ensureVisible(settingsBtn);
+    await tester.pump();
+    await tester.tap(settingsBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    final ecoSegment = find.text('540p · Eco');
+    await tester.ensureVisible(ecoSegment);
+    await tester.pump();
+    await tester.tap(ecoSegment);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(savedPreviewMaxEdge, 960);
+
+    // Close settings -> reattaches at 960x540 program & 720x406 studio.
+    await tester.tap(find.byKey(const ValueKey('settings-close-button')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    expect(attachCalls.last['width'], 960);
+    expect(attachCalls.last['height'], 540);
+    expect(studioAttachCalls.last['width'], 720);
+    expect(studioAttachCalls.last['height'], 406);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('ObsMobileStudioApp attaches vertical preview textures for vertical base canvas', (tester) async {

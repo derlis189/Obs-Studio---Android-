@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'package:flutter/material.dart';
 
-import '../main.dart' show kObsTransitions;
+import '../main.dart' show kObsTransitions, normalizePreviewMaxEdge;
 import '../services/obs_bridge.dart';
 import '../services/stream_platforms.dart';
 import '../theme/obs_theme.dart';
@@ -21,11 +21,13 @@ class TcGeneralSettingsScreen extends StatefulWidget {
     required this.hasDesktopFallback,
     required this.operatorDockEnabled,
     required this.oneHandEnabled,
+    this.previewMaxEdge = 1920,
     required this.onClose,
     required this.onSettingsSaved,
     required this.onUiModeChanged,
     required this.onOperatorDockChanged,
     required this.onOneHandChanged,
+    this.onPreviewMaxEdgeChanged,
     required this.onSwitchToQt,
     required this.onOpenMultistream,
     required this.onOpenSafeLock,
@@ -42,11 +44,13 @@ class TcGeneralSettingsScreen extends StatefulWidget {
   final bool hasDesktopFallback;
   final bool operatorDockEnabled;
   final bool oneHandEnabled;
+  final int previewMaxEdge;
   final VoidCallback onClose;
   final Future<void> Function() onSettingsSaved;
   final ValueChanged<String> onUiModeChanged;
   final ValueChanged<bool> onOperatorDockChanged;
   final Future<void> Function(bool enabled) onOneHandChanged;
+  final ValueChanged<int>? onPreviewMaxEdgeChanged;
   final Future<void> Function() onSwitchToQt;
   final Future<void> Function() onOpenMultistream;
   final Future<void> Function() onOpenSafeLock;
@@ -65,6 +69,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
   late String _uiMode;
   late bool _operatorDock;
   late bool _oneHand;
+  late int _previewMaxEdge;
   late String _transitionId;
   late double _transitionDuration;
   late String _stingerPath;
@@ -88,6 +93,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     _uiMode = widget.initialUiMode;
     _operatorDock = widget.operatorDockEnabled;
     _oneHand = widget.oneHandEnabled;
+    _previewMaxEdge = normalizePreviewMaxEdge(widget.previewMaxEdge);
     _transitionId = widget.state.transitionId;
     _transitionDuration = widget.state.transitionDuration.toDouble().clamp(
       50,
@@ -1191,6 +1197,47 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           selected: {_cfg.fps >= 45 ? 60 : 30},
                           onSelectionChanged: (s) =>
                               setState(() => _cfg.fps = s.first),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          'Resolución de vista previa (solo pantalla)',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Reduce el uso de GPU, RAM gráfica y batería en la pantalla del celular. No afecta la calidad del directo ni la grabación y se puede cambiar incluso en vivo.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        SegmentedButton<int>(
+                          key: const ValueKey('settings-preview-resolution'),
+                          segments: const [
+                            ButtonSegment(
+                              value: 1920,
+                              label: Text('1080p'),
+                            ),
+                            ButtonSegment(
+                              value: 1280,
+                              label: Text('720p · Ahorro'),
+                            ),
+                            ButtonSegment(
+                              value: 960,
+                              label: Text('540p · Eco'),
+                            ),
+                          ],
+                          selected: {_previewMaxEdge},
+                          onSelectionChanged: (s) {
+                            final next = normalizePreviewMaxEdge(s.first);
+                            setState(() => _previewMaxEdge = next);
+                            widget.onPreviewMaxEdgeChanged?.call(next);
+                          },
                         ),
                         if (Theme.of(context).platform ==
                             TargetPlatform.android) ...[

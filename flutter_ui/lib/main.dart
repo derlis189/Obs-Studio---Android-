@@ -29,6 +29,27 @@ void main() {
   runApp(const ObsMobileStudioApp());
 }
 
+/// Default maximum edge (px) for the Flutter Program preview SurfaceTexture.
+/// Does not affect OBS output/recording/streaming resolution.
+const int kDefaultPreviewMaxEdge = 1920;
+
+/// Normalizes a persisted or user-selected preview resolution cap into one of
+/// the supported tiers: 540p (960), 720p (1280), or 1080p (1920).
+int normalizePreviewMaxEdge(int? value) {
+  if (value == null) return kDefaultPreviewMaxEdge;
+  if (value <= 960) return 960;
+  if (value <= 1280) return 1280;
+  return 1920;
+}
+
+/// Companion cap for the secondary Studio Mode preview tile.
+int studioPreviewMaxEdgeFor(int programMaxEdge) {
+  final cap = normalizePreviewMaxEdge(programMaxEdge);
+  if (cap <= 960) return 720;
+  if (cap <= 1280) return 960;
+  return 1280;
+}
+
 /// Computes even SurfaceTexture dimensions matching the OBS base canvas aspect
 /// ratio so native rendering fills the buffer edge-to-edge without pillarboxing
 /// or Flutter Texture horizontal/vertical stretch distortion.
@@ -144,6 +165,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   ObsDirectSettings? _loadedSettings;
   bool _operatorDockEnabled = true;
   bool _oneHand = false;
+  int _previewMaxEdge = kDefaultPreviewMaxEdge;
 
   // Host / UI capabilities
   bool _hasDesktopFallback = true;
@@ -239,6 +261,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         _browserDocks = docks;
         _operatorDockEnabled = prefs.operatorDock;
         _oneHand = oneHand;
+        _previewMaxEdge = normalizePreviewMaxEdge(prefs.previewMaxEdge);
         if (_selectedDockIndex >= _browserDocks.length) _selectedDockIndex = 0;
       });
     }
@@ -503,9 +526,22 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     }
   }
 
-  Future<void> _ensurePreviewAttached() async {
+  int _programPreviewMaxEdge() {
+    final cap = normalizePreviewMaxEdge(_previewMaxEdge);
     final canvasMax = math.max(_state.baseW, _state.baseH);
-    final maxEdge = canvasMax > 0 ? canvasMax.clamp(1280, 1920) : 1920;
+    return canvasMax > 0 ? canvasMax.clamp(640, cap) : cap;
+  }
+
+  void _setPreviewMaxEdge(int next) {
+    final normalized = normalizePreviewMaxEdge(next);
+    if (_previewMaxEdge == normalized) return;
+    setState(() => _previewMaxEdge = normalized);
+    unawaited(_bridge.uiPrefs(previewMaxEdge: normalized));
+    _syncPreviewAttachments();
+  }
+
+  Future<void> _ensurePreviewAttached() async {
+    final maxEdge = _programPreviewMaxEdge();
     final target = previewTextureSizeForCanvas(
       _state.baseW,
       _state.baseH,
@@ -532,9 +568,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         height: target.height,
       );
       if (id == null || id < 0) return;
-      final nextCanvasMax = math.max(_state.baseW, _state.baseH);
-      final nextMaxEdge =
-          nextCanvasMax > 0 ? nextCanvasMax.clamp(1280, 1920) : 1920;
+      final nextMaxEdge = _programPreviewMaxEdge();
       final current = previewTextureSizeForCanvas(
         _state.baseW,
         _state.baseH,
@@ -566,7 +600,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final target = previewTextureSizeForCanvas(
       _state.baseW,
       _state.baseH,
-      maxEdge: 1280,
+      maxEdge: studioPreviewMaxEdgeFor(_previewMaxEdge),
     );
     final matchesSize =
         _studioPreviewTextureId != null &&
@@ -597,7 +631,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final current = previewTextureSizeForCanvas(
         _state.baseW,
         _state.baseH,
-        maxEdge: 1280,
+        maxEdge: studioPreviewMaxEdgeFor(_previewMaxEdge),
       );
       if (!mounted ||
           !_canAttachPreviews ||
@@ -1545,9 +1579,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           palette: _p,
           bridge: _bridge,
           oneHand: _oneHand,
+          previewMaxEdge: _previewMaxEdge,
           onLayout: (enabled) {
             if (mounted) setState(() => _oneHand = enabled);
           },
+          onPreviewMaxEdgeChanged: _setPreviewMaxEdge,
         ),
       );
     });
@@ -4236,6 +4272,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   hasDesktopFallback: _hasDesktopFallback,
                   operatorDockEnabled: _operatorDockEnabled,
                   oneHandEnabled: _oneHand,
+                  previewMaxEdge: _previewMaxEdge,
                   onClose: _closeGeneralSettings,
                   onSettingsSaved: _refreshState,
                   onUiModeChanged: (m) => setState(() => _defaultUiMode = m),
@@ -4247,6 +4284,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     final next = await _bridge.oneHand(enabled);
                     if (mounted) setState(() => _oneHand = next);
                   },
+                  onPreviewMaxEdgeChanged: _setPreviewMaxEdge,
                   onSwitchToQt: _confirmAndSwitchToDesktop,
                   onOpenMultistream: _handleLiveButtonTap,
                   onOpenSafeLock: _enterSafeLock,
