@@ -142,7 +142,8 @@ android {
     )
     packaging {
         dex {
-            useLegacyPackaging = true
+            // Direct mmap from APK on minSdk >= 29 (eliminates DEX decompression RAM & cold-start overhead).
+            useLegacyPackaging = false
         }
         jniLibs {
             // Direct 16 KB-aligned mmap from APK (saves ~160 MB on internal storage; opt into legacy via -PobsLegacyJniPackaging=true).

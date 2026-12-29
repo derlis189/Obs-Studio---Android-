@@ -120,11 +120,20 @@ vec3 linearToSrgb(vec3 c) {
     return mix(lo, hi, step(vec3(0.0031308), c));
 }
 void main() {
-    /* OBS output_texture is GL_SRGB8_ALPHA8 (or linear RGBA16F), so GLES
-     * decodes samples to linear RGB on read. MediaCodec's EGL window surface
-     * is linear (non-sRGB) and expects sRGB-encoded RGB values for Rec.709. */
+    /* Fallback for linear RGBA16F or drivers without GL_EXT_texture_sRGB_decode. */
     vec3 lin = texture(u_tex_rgba, v_uv).rgb;
     fragColor = vec4(linearToSrgb(lin), 1.0);
+}
+)";
+
+constexpr const char *kRgbaPassthroughFS = R"(#version 300 es
+precision mediump float;
+in vec2 v_uv;
+uniform sampler2D u_tex_rgba;
+out vec4 fragColor;
+void main() {
+    /* Zero-pow bit-exact sRGB passthrough when sampling GL_SRGB8_ALPHA8 with GL_SKIP_DECODE_EXT. */
+    fragColor = vec4(texture(u_tex_rgba, v_uv).rgb, 1.0);
 }
 )";
 
@@ -261,14 +270,19 @@ struct StickyEncoderEgl {
     bool surfaceless_supported{false};
     GLuint nv12_prog{0};
     GLuint rgba_prog{0};
+    GLuint rgba_pass_prog{0};
     GLuint p010_prog{0};
     GLuint rgba_hdr_prog{0};
     GLuint active_prog{0};
     GLuint vao{0};
     GLuint sampler{0};
+    GLuint sampler_srgb_skip{0};
+    bool srgb_skip_supported{false};
+    GLuint bound_sampler0{0};
     GLint loc_tex_y{-1}, loc_tex_uv{-1}, loc_bias_scale{-1}, loc_yuv_mat{-1};
     GLint loc_p010_y{-1}, loc_p010_uv{-1}, loc_p010_bias_scale{-1}, loc_p010_yuv_mat{-1};
     GLint loc_tex_rgba{-1};
+    GLint loc_tex_rgba_pass{-1};
     GLint loc_hdr_rgba{-1}, loc_hdr_mode{-1}, loc_hdr_sdr_white{-1};
     video_colorspace last_cs{VIDEO_CS_DEFAULT};
     video_range_type last_range{VIDEO_RANGE_DEFAULT};
@@ -335,10 +349,12 @@ struct StickyEncoderEgl {
                 if (eglGetCurrentContext() == ctx) {
                     if (nv12_prog) { glDeleteProgram(nv12_prog); nv12_prog = 0; }
                     if (rgba_prog) { glDeleteProgram(rgba_prog); rgba_prog = 0; }
+                    if (rgba_pass_prog) { glDeleteProgram(rgba_pass_prog); rgba_pass_prog = 0; }
                     if (p010_prog) { glDeleteProgram(p010_prog); p010_prog = 0; }
                     if (rgba_hdr_prog) { glDeleteProgram(rgba_hdr_prog); rgba_hdr_prog = 0; }
                     if (vao) { glDeleteVertexArrays(1, &vao); vao = 0; }
                     if (sampler) { glDeleteSamplers(1, &sampler); sampler = 0; }
+                    if (sampler_srgb_skip) { glDeleteSamplers(1, &sampler_srgb_skip); sampler_srgb_skip = 0; }
                     eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
                 }
                 eglDestroyContext(dpy, ctx);
@@ -354,7 +370,9 @@ struct StickyEncoderEgl {
         bound_surface_gen = 0;
         bound_w = bound_h = 0;
         surfaceless_supported = false;
-        nv12_prog = rgba_prog = p010_prog = rgba_hdr_prog = active_prog = vao = sampler = 0;
+        srgb_skip_supported = false;
+        bound_sampler0 = 0;
+        nv12_prog = rgba_prog = rgba_pass_prog = p010_prog = rgba_hdr_prog = active_prog = vao = sampler = sampler_srgb_skip = 0;
         last_cs = VIDEO_CS_DEFAULT;
         last_range = VIDEO_RANGE_DEFAULT;
         last_p010_cs = VIDEO_CS_DEFAULT;
@@ -386,12 +404,30 @@ struct StickyEncoderEgl {
                 destroy();
                 return false;
             }
+            const char *gl_exts = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
+            srgb_skip_supported = (gl_exts && std::strstr(gl_exts, "GL_EXT_texture_sRGB_decode") != nullptr);
+            if (srgb_skip_supported) {
+                rgba_pass_prog = create_shader_program(kRgbaPassthroughFS);
+                if (!rgba_pass_prog) srgb_skip_supported = false;
+            }
             glGenVertexArrays(1, &vao);
             glGenSamplers(1, &sampler);
             glSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             glSamplerParameteri(sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glSamplerParameteri(sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glSamplerParameteri(sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            if (srgb_skip_supported) {
+                glGenSamplers(1, &sampler_srgb_skip);
+                glSamplerParameteri(sampler_srgb_skip, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glSamplerParameteri(sampler_srgb_skip, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glSamplerParameteri(sampler_srgb_skip, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glSamplerParameteri(sampler_srgb_skip, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                glSamplerParameteri(sampler_srgb_skip, 0x8A48 /* GL_TEXTURE_SRGB_DECODE_EXT */,
+                                    0x8A4A /* GL_SKIP_DECODE_EXT */);
+                loc_tex_rgba_pass = glGetUniformLocation(rgba_pass_prog, "u_tex_rgba");
+                glUseProgram(rgba_pass_prog);
+                glUniform1i(loc_tex_rgba_pass, 0);
+            }
             loc_tex_y = glGetUniformLocation(nv12_prog, "u_tex_y");
             loc_tex_uv = glGetUniformLocation(nv12_prog, "u_tex_uv");
             loc_bias_scale = glGetUniformLocation(nv12_prog, "u_bias_scale");
@@ -410,6 +446,7 @@ struct StickyEncoderEgl {
             glDisable(GL_SCISSOR_TEST);
             glDisable(GL_CULL_FACE);
             glBindSampler(0, sampler);
+            bound_sampler0 = sampler;
             glBindSampler(1, sampler);
             glBindVertexArray(vao);
             eglSwapInterval(dpy, 0);
@@ -462,7 +499,23 @@ struct StickyEncoderEgl {
         bound_surface_gen = 0;
     }
 
-    void use_rgba() {
+    void ensure_sampler0(GLuint target) {
+        if (bound_sampler0 != target) {
+            glBindSampler(0, target);
+            bound_sampler0 = target;
+        }
+    }
+
+    void use_rgba(bool skip_srgb_decode = false) {
+        if (skip_srgb_decode && srgb_skip_supported && rgba_pass_prog && sampler_srgb_skip) {
+            ensure_sampler0(sampler_srgb_skip);
+            if (active_prog != rgba_pass_prog) {
+                glUseProgram(rgba_pass_prog);
+                active_prog = rgba_pass_prog;
+            }
+            return;
+        }
+        ensure_sampler0(sampler);
         if (active_prog != rgba_prog) {
             glUseProgram(rgba_prog);
             active_prog = rgba_prog;
@@ -593,7 +646,7 @@ struct Encoder {
     int32_t bitrate_kbps{2500}, user_bitrate_kbps{2500}, keyint_sec{2}, bitrate_mode{2}, color_format{21};
     int32_t profile{0}, hdr10_profile{0}, max_bframes{0}, aac_profile{2};
     video_format video_fmt{VIDEO_FORMAT_NV12};
-    bool low_latency{true};
+    bool low_latency{false};
     std::atomic<int32_t> pending_bitrate_kbps{0};
     std::atomic<int32_t> pending_network_bitrate_kbps{-1};
     int32_t network_bitrate_kbps{0};
@@ -898,6 +951,9 @@ struct Encoder {
         if (low_latency) {
             AMediaFormat_setInt32(format, "latency", 1);
             AMediaFormat_setInt32(format, "priority", 0);
+        } else {
+            // Allow hardware VPU power-efficient DVFS clocks for broadcast RTMP / MP4 / Replay.
+            AMediaFormat_setInt32(format, "priority", 1);
         }
 
         media_status_t status = AMediaCodec_configure(codec, format, nullptr, nullptr, AMEDIACODEC_CONFIGURE_FLAG_ENCODE);
@@ -1378,9 +1434,12 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
 
     if (is_rgba_fast_path) {
         if (encoder.hdr_10bit) {
+            tls_encoder_egl.ensure_sampler0(tls_encoder_egl.sampler);
             tls_encoder_egl.use_rgba_hdr(encoder.colorspace, obs_get_video_sdr_white_level());
         } else {
-            tls_encoder_egl.use_rgba();
+            const enum gs_color_format fmt = gs_texture_get_color_format(texture->tex[0]);
+            const bool is_8bit_srgb = (fmt == GS_RGBA || fmt == GS_RGBA_UNORM);
+            tls_encoder_egl.use_rgba(is_8bit_srgb);
         }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tex0);
@@ -1388,6 +1447,7 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
         glBindTexture(GL_TEXTURE_2D, 0);
         rgba_surface_frames.fetch_add(1, std::memory_order_relaxed);
     } else {
+        tls_encoder_egl.ensure_sampler0(tls_encoder_egl.sampler);
         if (encoder.p010_input || encoder.video_fmt == VIDEO_FORMAT_P010) {
             tls_encoder_egl.use_p010(encoder.colorspace, encoder.range);
         } else {
@@ -1419,7 +1479,7 @@ bool encode_texture2(void *data, struct encoder_texture *texture, int64_t pts, u
     }
     ++surface_frames;
 
-    if (!encoder.drain_outputs(encoder.output_queue.empty() ? 2000 : 0)) return false;
+    if (!encoder.drain_outputs(0)) return false;
     return encoder.pop_output_packet(packet, received);
 }
 
@@ -1491,7 +1551,7 @@ bool encode(void *data, encoder_frame *frame, encoder_packet *packet, bool *rece
     if (AMediaCodec_queueInputBuffer(encoder.codec, input, 0, bytes, pts_us, 0) != AMEDIA_OK) return encoder.fail("MediaCodec queueInputBuffer failed");
     if (!encoder.audio) ++cpu_frames;
 
-    if (!encoder.drain_outputs(encoder.output_queue.empty() ? 2000 : 0)) return false;
+    if (!encoder.drain_outputs(0)) return false;
     return encoder.pop_output_packet(packet, received);
 }
 
@@ -1501,7 +1561,7 @@ void video_defaults(obs_data_t *settings) {
     obs_data_set_default_int(settings, "bitrate_mode", 2);
     obs_data_set_default_int(settings, "profile", 8);
     obs_data_set_default_int(settings, "max_bframes", 0);
-    obs_data_set_default_bool(settings, "low_latency", true);
+    obs_data_set_default_bool(settings, "low_latency", false);
     obs_data_set_default_bool(settings, "hdr_10bit", false);
     obs_data_set_default_bool(settings, "android_thermal_bitrate", false);
     obs_data_set_default_int(settings, "color_format", 21);

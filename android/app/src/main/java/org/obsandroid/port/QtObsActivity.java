@@ -818,6 +818,7 @@ public final class QtObsActivity extends QtActivity {
         } catch (Exception e) {
             Log.e("QtObsActivity", "setenv failed", e);
         }
+        ObsApplication.ensureNativePreloaded();
         CaptureService.resetForNewSession();
         NativeBridge.ensureVlcLoaded();
         NativeBridge.reopenSession();

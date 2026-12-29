@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -155,6 +157,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     'coat': false,
   };
   final Map<String, double> _draggingVolumes = {};
+  final Map<String, double> _pendingVolumes = {};
+  bool _sendingVolumes = false;
+  int _lastVolumeSentMs = 0;
 
   // Polling state
   Timer? _pollTimer;
@@ -166,13 +171,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   bool _foreground = true;
   int _extraActiveStreams = 0;
 
-  // Live HD PC OBS preview frames
-  final ValueNotifier<Uint8List?> _pcProgramShot = ValueNotifier<Uint8List?>(
-    null,
-  );
-  final ValueNotifier<Uint8List?> _pcPreviewShot = ValueNotifier<Uint8List?>(
-    null,
-  );
+  // Live HD PC OBS preview frames (decoded into managed ui.Image to avoid 100 MB ImageCache churn)
+  final ValueNotifier<ui.Image?> _pcProgramShot = ValueNotifier<ui.Image?>(null);
+  final ValueNotifier<ui.Image?> _pcPreviewShot = ValueNotifier<ui.Image?>(null);
+  int _pcShotGen = 0;
   bool _pcShotLoopActive = false;
 
   // Shared Custom Browser Docks (Mozilla GeckoView, synced with Qt user.ini)
@@ -250,7 +252,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   void _syncStateTimer() {
-    if (!_foreground) {
+    if (!_foreground || _verticalEditorOpen) {
       _pollTimer?.cancel();
       _pollTimer = null;
       return;
@@ -259,7 +261,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (_pollInFlight != null) return;
       final now = _pollClock.elapsedMilliseconds;
       final reducedPolling = _safeLockActive;
-      if (reducedPolling && now - _lastPollMs < 2000) return;
+      if (reducedPolling && now - _lastPollMs < 3000) return;
       final revChanged =
           _state.stateRev > 0 && _state.stateRev != _lastFullStateRev;
       final periodicFull =
@@ -276,7 +278,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         _state.connected &&
         !_safeLockActive &&
         !_dockExpanded &&
-        !_settingsScreenOpen;
+        !_settingsScreenOpen &&
+        !_verticalEditorOpen;
     final usePush = wantVu && !_state.pcRemoteMode && !_vuPushUnsupported;
     if (usePush) {
       _vuTimer?.cancel();
@@ -741,8 +744,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         ? _studioPreviewTextureId
         : _previewTextureId;
     if (!next.pcRemoteMode) {
-      _pcProgramShot.value = null;
-      _pcPreviewShot.value = null;
+      _setPcShot(_pcProgramShot, null);
+      _setPcShot(_pcPreviewShot, null);
     }
     _syncPreviewAttachments();
     _syncPcShotLoop();
@@ -769,23 +772,57 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     state.charging,
   );
 
+  void _setPcShot(ValueNotifier<ui.Image?> target, ui.Image? next) {
+    final old = target.value;
+    if (identical(old, next)) return;
+    target.value = next;
+    if (old != null &&
+        !identical(old, _pcProgramShot.value) &&
+        !identical(old, _pcPreviewShot.value)) {
+      old.dispose();
+    }
+  }
+
+  Future<ui.Image?> _decodePcShot(Uint8List? bytes) async {
+    if (bytes == null || bytes.isEmpty) return null;
+    try {
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      return frame.image;
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _syncPcShotLoop() {
-    if (!_foreground) return;
-    final wantShots = _state.pcRemoteMode && !_safeLockActive;
+    final wantShots =
+        _foreground &&
+        _state.pcRemoteMode &&
+        !_safeLockActive &&
+        !_settingsScreenOpen &&
+        !_dockExpanded &&
+        !_verticalEditorOpen;
     if (wantShots && !_pcShotLoopActive) {
       _pcShotLoopActive = true;
-      unawaited(_runPcShotLoop());
+      final gen = ++_pcShotGen;
+      unawaited(_runPcShotLoop(gen));
     } else if (!wantShots) {
+      _pcShotGen++;
       _pcShotLoopActive = false;
     }
   }
 
-  Future<void> _runPcShotLoop() async {
+  Future<void> _runPcShotLoop(int gen) async {
     while (_pcShotLoopActive &&
+        gen == _pcShotGen &&
         mounted &&
         _foreground &&
         _state.pcRemoteMode &&
-        !_safeLockActive) {
+        !_safeLockActive &&
+        !_settingsScreenOpen &&
+        !_dockExpanded &&
+        !_verticalEditorOpen) {
       final sw = Stopwatch()..start();
       final progScene = _state.activeScene;
       final studio = _state.studioMode;
@@ -809,13 +846,16 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               quality: 84,
             ),
           ]);
-          if (mounted && _state.pcRemoteMode) {
-            if (results[0] != null && results[0]!.isNotEmpty) {
-              _pcProgramShot.value = results[0];
-            }
-            if (results[1] != null && results[1]!.isNotEmpty) {
-              _pcPreviewShot.value = results[1];
-            }
+          final decoded = await Future.wait<ui.Image?>([
+            _decodePcShot(results[0]),
+            _decodePcShot(results[1]),
+          ]);
+          if (mounted && gen == _pcShotGen && _state.pcRemoteMode) {
+            if (decoded[0] != null) _setPcShot(_pcProgramShot, decoded[0]);
+            if (decoded[1] != null) _setPcShot(_pcPreviewShot, decoded[1]);
+          } else {
+            decoded[0]?.dispose();
+            decoded[1]?.dispose();
           }
         } else if (progScene.isNotEmpty) {
           final bytes = await _bridge.pcRemoteGetScreenshotBytes(
@@ -824,12 +864,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             height: 0,
             quality: 88,
           );
-          if (mounted &&
-              _state.pcRemoteMode &&
-              bytes != null &&
-              bytes.isNotEmpty) {
-            _pcProgramShot.value = bytes;
-            if (prevScene.isNotEmpty) _pcPreviewShot.value = bytes;
+          final img = await _decodePcShot(bytes);
+          if (mounted && gen == _pcShotGen && _state.pcRemoteMode && img != null) {
+            _setPcShot(_pcProgramShot, img);
+            if (prevScene.isNotEmpty) _setPcShot(_pcPreviewShot, img);
+          } else {
+            img?.dispose();
           }
         } else {
           await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -844,7 +884,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         await Future<void>.delayed(Duration(milliseconds: waitMs));
       }
     }
-    _pcShotLoopActive = false;
+    if (gen == _pcShotGen) _pcShotLoopActive = false;
   }
 
   @override
@@ -852,7 +892,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     WidgetsBinding.instance.removeObserver(this);
     TcThemeController.instance.onThemeChanged = null;
     _pollTimer?.cancel();
+    _pcShotGen++;
     _pcShotLoopActive = false;
+    _setPcShot(_pcProgramShot, null);
+    _setPcShot(_pcPreviewShot, null);
     _pcProgramShot.dispose();
     _pcPreviewShot.dispose();
     _vuTimer?.cancel();
@@ -1466,6 +1509,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Future<void> _openVerticalEditor(String scene) async {
     if (_verticalEditorOpen) return;
     _verticalEditorOpen = true;
+    _syncStateTimer();
+    _syncVuMeterTimer();
+    _syncPcShotLoop();
     try {
       await _detachPreview();
       if (!mounted) return;
@@ -1478,7 +1524,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     } finally {
       await _bridge.detachStudioPreview();
       _verticalEditorOpen = false;
-      if (mounted) _syncPreviewAttachments();
+      if (mounted) {
+        _syncStateTimer();
+        _syncVuMeterTimer();
+        _syncPcShotLoop();
+        _syncPreviewAttachments();
+      }
     }
   }
 
@@ -1528,9 +1579,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         _syncPcShotLoop();
         _showSnack('Conectado a OBS Studio de PC');
       } else if (res == false) {
+        _pcShotGen++;
         _pcShotLoopActive = false;
-        _pcProgramShot.value = null;
-        _pcPreviewShot.value = null;
+        _setPcShot(_pcProgramShot, null);
+        _setPcShot(_pcPreviewShot, null);
         await _refreshState();
         unawaited(_ensurePreviewAttached());
         _showSnack('Desconectado de OBS PC · Volviste al celular');
@@ -2077,22 +2129,21 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         source: sel,
         scene: _state.studioMode ? _state.previewScene : _state.activeScene,
         preview: _state.pcRemoteMode
-            ? ValueListenableBuilder<Uint8List?>(
+            ? ValueListenableBuilder<ui.Image?>(
                 valueListenable: _state.studioMode
                     ? _pcPreviewShot
                     : _pcProgramShot,
-                builder: (_, bytes, _) => (bytes == null || bytes.isEmpty)
+                builder: (_, img, _) => img == null
                     ? const Center(child: Text('Vista previa OBS PC...'))
                     : Center(
                         child: AspectRatio(
                           aspectRatio: _state.baseH > 0
                               ? _state.baseW / _state.baseH
                               : 16 / 9,
-                          child: Image.memory(
-                            bytes,
+                          child: RawImage(
+                            image: img,
                             fit: BoxFit.contain,
-                            gaplessPlayback: true,
-                            filterQuality: FilterQuality.medium,
+                            filterQuality: FilterQuality.low,
                           ),
                         ),
                       ),
@@ -2108,7 +2159,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                               : 16 / 9,
                           child: Texture(
                             textureId: id,
-                            filterQuality: FilterQuality.medium,
+                            filterQuality: FilterQuality.low,
                           ),
                         ),
                       ),
@@ -3051,28 +3102,31 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Widget _buildPreviewVisual({
     required int? textureId,
-    required ValueNotifier<Uint8List?> remoteNotifier,
+    required ValueNotifier<ui.Image?> remoteNotifier,
   }) {
     if (_state.pcRemoteMode) {
-      return ValueListenableBuilder<Uint8List?>(
-        valueListenable: remoteNotifier,
-        builder: (_, bytes, _) {
-          if (bytes == null || bytes.isEmpty) {
-            return const TcProgramLoadingSkeleton(
-              message: 'Recibiendo vista previa HD de OBS PC...',
+      return RepaintBoundary(
+        child: ValueListenableBuilder<ui.Image?>(
+          valueListenable: remoteNotifier,
+          builder: (_, img, _) {
+            if (img == null) {
+              return const TcProgramLoadingSkeleton(
+                message: 'Recibiendo vista previa HD de OBS PC...',
+              );
+            }
+            return RawImage(
+              image: img,
+              fit: BoxFit.contain,
+              filterQuality: FilterQuality.low,
             );
-          }
-          return Image.memory(
-            bytes,
-            fit: BoxFit.contain,
-            gaplessPlayback: true,
-            filterQuality: FilterQuality.medium,
-          );
-        },
+          },
+        ),
       );
     }
     if (textureId != null) {
-      return Texture(textureId: textureId, filterQuality: FilterQuality.high);
+      return RepaintBoundary(
+        child: Texture(textureId: textureId, filterQuality: FilterQuality.low),
+      );
     }
     return TcProgramLoadingSkeleton(
       message: _state.connected
@@ -3270,35 +3324,37 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       ),
     ];
 
-    return Container(
-      key: const ValueKey('mobile-bottom-controls'),
-      decoration: BoxDecoration(
-        color: _tc.panelBlack.withValues(alpha: 0.96),
-        borderRadius: BorderRadius.circular(TcUi.panelRadius),
-        border: Border.all(color: _tc.borderGray),
-        boxShadow: [
-          BoxShadow(
-            color: _tc.softShadow,
-            blurRadius: 22,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(TcUi.panelRadius),
-        child: horizontal
-            ? SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
-                child: Row(mainAxisSize: MainAxisSize.min, children: buttons),
-              )
-            : SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                scrollDirection: Axis.vertical,
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-                child: Column(mainAxisSize: MainAxisSize.min, children: buttons),
-              ),
+    return RepaintBoundary(
+      child: Container(
+        key: const ValueKey('mobile-bottom-controls'),
+        decoration: BoxDecoration(
+          color: _tc.panelBlack.withValues(alpha: 0.96),
+          borderRadius: BorderRadius.circular(TcUi.panelRadius),
+          border: Border.all(color: _tc.borderGray),
+          boxShadow: [
+            BoxShadow(
+              color: _tc.softShadow,
+              blurRadius: 8,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(TcUi.panelRadius),
+          child: horizontal
+              ? SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+                  child: Row(mainAxisSize: MainAxisSize.min, children: buttons),
+                )
+              : SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
+                  scrollDirection: Axis.vertical,
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: buttons),
+                ),
+        ),
       ),
     );
   }
@@ -3618,7 +3674,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                             textureId: _previewTextureId,
                                             remoteNotifier: _pcProgramShot,
                                           ),
-                                          _buildCanvasOverlay(),
+                                          RepaintBoundary(
+                                            child: _buildCanvasOverlay(),
+                                          ),
                                         ],
                                       ),
                                     ),
@@ -4052,28 +4110,18 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         await _refreshState();
                                       },
                                       onVolumeChanged: (name, v) {
-                                        setState(
-                                          () => _draggingVolumes[name] = v,
-                                        );
-                                        unawaited(
-                                          _bridge.executeAction({
-                                            'action': 'set_volume',
-                                            'source': name,
-                                            'volume': v,
-                                          }),
-                                        );
+                                        _draggingVolumes[name] = v;
+                                        _pendingVolumes[name] = v;
+                                        unawaited(_drainPendingVolumes());
                                       },
                                       onVolumeChangeEnd: (name, v) async {
+                                        _pendingVolumes.remove(name);
+                                        _draggingVolumes.remove(name);
                                         await _bridge.executeAction({
                                           'action': 'set_volume',
                                           'source': name,
                                           'volume': v,
                                         });
-                                        if (mounted) {
-                                          setState(
-                                            () => _draggingVolumes.remove(name),
-                                          );
-                                        }
                                         await _refreshState();
                                       },
                                       onToggleMute: (name, muted) async {
@@ -4218,19 +4266,16 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             // 11. SAFE LIVE LOCK OLED OVERLAY
             if (_safeLockActive)
               Positioned.fill(
-                child: ValueListenableBuilder<ObsStudioState>(
-                  valueListenable: _statusBarState,
-                  builder: (_, _, _) => _SafeLiveLockOverlay(
-                    state: _state,
-                    extraLiveCount: _extraActiveStreams,
-                    pausePreview: _safeLockPausePreview,
-                    dimScreen: _safeLockDimScreen,
-                    onPausePreviewChanged: (v) =>
-                        _updateSafeLockOptions(pausePreview: v),
-                    onDimScreenChanged: (v) =>
-                        _updateSafeLockOptions(dimScreen: v),
-                    onUnlock: _exitSafeLock,
-                  ),
+                child: _SafeLiveLockOverlay(
+                  stateListenable: _statusBarState,
+                  extraLiveCount: _extraActiveStreams,
+                  pausePreview: _safeLockPausePreview,
+                  dimScreen: _safeLockDimScreen,
+                  onPausePreviewChanged: (v) =>
+                      _updateSafeLockOptions(pausePreview: v),
+                  onDimScreenChanged: (v) =>
+                      _updateSafeLockOptions(dimScreen: v),
+                  onUnlock: _exitSafeLock,
                 ),
               ),
           ],
@@ -4238,11 +4283,38 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       ),
     );
   }
+
+  Future<void> _drainPendingVolumes() async {
+    if (_sendingVolumes) return;
+    _sendingVolumes = true;
+    try {
+      while (_pendingVolumes.isNotEmpty && mounted) {
+        final now = _pollClock.elapsedMilliseconds;
+        final waitMs = 40 - (now - _lastVolumeSentMs);
+        if (waitMs > 0) {
+          await Future<void>.delayed(Duration(milliseconds: waitMs));
+        }
+        if (_pendingVolumes.isEmpty || !mounted) break;
+        final batch = Map<String, double>.from(_pendingVolumes);
+        _pendingVolumes.clear();
+        _lastVolumeSentMs = _pollClock.elapsedMilliseconds;
+        for (final entry in batch.entries) {
+          await _bridge.executeAction({
+            'action': 'set_volume',
+            'source': entry.key,
+            'volume': entry.value,
+          });
+        }
+      }
+    } finally {
+      _sendingVolumes = false;
+    }
+  }
 }
 
 /// Full-screen OLED Safe Live Lock overlay for long events.
 class _SafeLiveLockOverlay extends StatefulWidget {
-  final ObsStudioState state;
+  final ValueListenable<ObsStudioState> stateListenable;
   final int extraLiveCount;
   final bool pausePreview;
   final bool dimScreen;
@@ -4251,7 +4323,7 @@ class _SafeLiveLockOverlay extends StatefulWidget {
   final VoidCallback onUnlock;
 
   const _SafeLiveLockOverlay({
-    required this.state,
+    required this.stateListenable,
     required this.extraLiveCount,
     required this.pausePreview,
     required this.dimScreen,
@@ -4280,7 +4352,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
   Timer? _holdTimer;
   String _clockText = '';
   bool _blackout = false;
-  int _elapsedSecs = 0;
+  int _elapsedMins = 0;
   bool _holding = false;
   double _holdProgress = 0.0;
 
@@ -4293,11 +4365,12 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
 
   void _startClock() {
     _clockTimer?.cancel();
-    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!mounted) return;
+      final next = _formatNow();
       setState(() {
-        _clockText = _formatNow();
-        _elapsedSecs++;
+        _clockText = next;
+        _elapsedMins++;
       });
     });
   }
@@ -4312,7 +4385,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
   static String _formatNow() {
     final now = DateTime.now();
     String p2(int v) => v < 10 ? '0$v' : '$v';
-    return '${p2(now.hour)}:${p2(now.minute)}:${p2(now.second)}';
+    return '${p2(now.hour)}:${p2(now.minute)}';
   }
 
   void _startHold() {
@@ -4354,7 +4427,26 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    final st = widget.state;
+    if (_blackout) {
+      return Semantics(
+        label: 'Toca para mostrar los controles de bloqueo',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            setState(() => _blackout = false);
+            _startClock();
+          },
+          child: const ColoredBox(color: Colors.black, child: SizedBox.expand()),
+        ),
+      );
+    }
+    return ValueListenableBuilder<ObsStudioState>(
+      valueListenable: widget.stateListenable,
+      builder: (context, st, _) => _buildVisibleOverlay(context, st),
+    );
+  }
+
+  Widget _buildVisibleOverlay(BuildContext context, ObsStudioState st) {
     final totalLive = (st.streaming ? 1 : 0) + widget.extraLiveCount;
     final anyLive = totalLive > 0;
     final rec = st.recording;
@@ -4379,22 +4471,9 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
       badgeColor = const Color(0xFF60A5FA);
     }
 
-    if (_blackout) {
-      return Semantics(
-        label: 'Toca para mostrar los controles de bloqueo',
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            setState(() => _blackout = false);
-            _startClock();
-          },
-          child: const ColoredBox(color: Colors.black, child: SizedBox.expand()),
-        ),
-      );
-    }
     final dim = widget.dimScreen;
     final textAlpha = dim ? 0.78 : 1.0;
-    final drift = _driftOffsets[(_elapsedSecs ~/ 60) % _driftOffsets.length];
+    final drift = _driftOffsets[_elapsedMins % _driftOffsets.length];
 
     final healthParts = <String>[if (st.appVersion.isNotEmpty) st.appVersion];
     if (st.battery >= 0) {

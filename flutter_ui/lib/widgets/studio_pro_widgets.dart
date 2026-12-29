@@ -56,14 +56,11 @@ class ObsVuMeterBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(2),
-      child: SizedBox(
-        height: height,
-        width: double.infinity,
-        child: CustomPaint(
-          painter: _ObsVuMeterPainter(level: level, muted: muted),
-        ),
+    return SizedBox(
+      height: height,
+      width: double.infinity,
+      child: CustomPaint(
+        painter: _ObsVuMeterPainter(level: level, muted: muted),
       ),
     );
   }
@@ -76,13 +73,20 @@ class _ObsVuMeterPainter extends CustomPainter {
 
   const _ObsVuMeterPainter({required this.level, required this.muted});
 
+  static final Paint _bgPaint = Paint()..color = const Color(0xFF0E1117);
+  static final Paint _tickPaint = Paint()
+    ..color = Colors.white.withValues(alpha: 0.16)
+    ..strokeWidth = 1;
+  static final Paint _barPaint = Paint();
+
   static double _norm(double db) => ((db + 60.0) / 60.0).clamp(0.0, 1.0);
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bgPaint = Paint()..color = const Color(0xFF0E1117);
-
-    canvas.drawRect(Offset.zero & size, bgPaint);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(2)),
+      _bgPaint,
+    );
 
     final halfH = (size.height - 1.5) / 2.0;
 
@@ -101,14 +105,9 @@ class _ObsVuMeterPainter extends CustomPainter {
     );
 
     // Subtle dB tick marks (-40, -20, -9 dB)
-
-    final tickPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.16)
-      ..strokeWidth = 1;
-
     for (final db in const [-40.0, -20.0, -9.0]) {
       final x = _norm(db) * size.width;
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), tickPaint);
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), _tickPaint);
     }
   }
 
@@ -120,19 +119,15 @@ class _ObsVuMeterPainter extends CustomPainter {
     final peakFrac = _norm(peakDb);
 
     // Threshold stops: Green (-60..-20 dB => 0..0.667), Yellow (-20..-9 dB => 0.667..0.85), Red (-9..0 dB => 0.85..1.0)
-
     const double gEnd = 40.0 / 60.0;
-
     const double yEnd = 51.0 / 60.0;
 
     final Color cGreen = muted
         ? const Color(0xFF475569)
         : const Color(0xFF22C55E);
-
     final Color cYellow = muted
         ? const Color(0xFF64748B)
         : const Color(0xFFEAB308);
-
     final Color cRed = muted
         ? const Color(0xFF94A3B8)
         : const Color(0xFFEF4444);
@@ -140,23 +135,26 @@ class _ObsVuMeterPainter extends CustomPainter {
     if (magFrac > 0.002) {
       final gW = (magFrac.clamp(0.0, gEnd)) * w;
       if (gW > 0) {
+        _barPaint.color = cGreen;
         canvas.drawRect(
           Rect.fromLTWH(rect.left, rect.top, gW, rect.height),
-          Paint()..color = cGreen,
+          _barPaint,
         );
       }
       if (magFrac > gEnd) {
         final yW = (magFrac.clamp(gEnd, yEnd) - gEnd) * w;
+        _barPaint.color = cYellow;
         canvas.drawRect(
           Rect.fromLTWH(rect.left + gEnd * w, rect.top, yW, rect.height),
-          Paint()..color = cYellow,
+          _barPaint,
         );
       }
       if (magFrac > yEnd) {
         final rW = (magFrac - yEnd) * w;
+        _barPaint.color = cRed;
         canvas.drawRect(
           Rect.fromLTWH(rect.left + yEnd * w, rect.top, rW, rect.height),
-          Paint()..color = cRed,
+          _barPaint,
         );
       }
     }
@@ -166,9 +164,10 @@ class _ObsVuMeterPainter extends CustomPainter {
       final pColor = peakFrac > yEnd
           ? cRed
           : (peakFrac > gEnd ? cYellow : cGreen);
+      _barPaint.color = pColor.withValues(alpha: 0.95);
       canvas.drawRect(
         Rect.fromLTWH(rect.left + px, rect.top, 2.0, rect.height),
-        Paint()..color = pColor.withValues(alpha: 0.95),
+        _barPaint,
       );
     }
   }
@@ -508,7 +507,9 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                           _zoomStart = cam.cameraZoom.clamp(0.6, 10.0);
                           _zoomBaseScale = 1.0;
                           _zoomLive = _zoomStart;
-                          setState(() => _zoomBadgeValue = _zoomLive);
+                          if (widget.showInternalZoomBadge) {
+                            setState(() => _zoomBadgeValue = _zoomLive);
+                          }
                           widget.onZoomBadgeChanged?.call(_zoomLive);
                         }
                       }
@@ -562,7 +563,9 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                         if ((nextZoom - _zoomLive).abs() >= 0.02) {
                           _zoomLive = nextZoom;
                           _pendingCameraZoom = nextZoom;
-                          setState(() => _zoomBadgeValue = nextZoom);
+                          if (widget.showInternalZoomBadge) {
+                            setState(() => _zoomBadgeValue = nextZoom);
+                          }
                           widget.onZoomBadgeChanged?.call(nextZoom);
                           unawaited(_flushCameraZoom(save: false));
                         }
@@ -579,7 +582,9 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                           const Duration(milliseconds: 650),
                           () {
                             if (mounted && _zoomCameraId == null) {
-                              setState(() => _zoomBadgeValue = null);
+                              if (widget.showInternalZoomBadge) {
+                                setState(() => _zoomBadgeValue = null);
+                              }
                               widget.onZoomBadgeChanged?.call(null);
                             }
                           },
@@ -1244,20 +1249,38 @@ class _LiveStatsSheetBody extends StatefulWidget {
   State<_LiveStatsSheetBody> createState() => _LiveStatsSheetBodyState();
 }
 
-class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody> {
+class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
+    with WidgetsBindingObserver {
   Timer? _t;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _startTimer();
+  }
 
-    _t = Timer.periodic(const Duration(milliseconds: 500), (_) {
+  void _startTimer() {
+    _t?.cancel();
+    _t = Timer.periodic(const Duration(seconds: 1), (_) {
       if (mounted) setState(() {});
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _startTimer();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _t?.cancel();
+      _t = null;
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _t?.cancel();
 
     super.dispose();

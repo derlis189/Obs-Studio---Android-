@@ -4,17 +4,38 @@ package org.obsandroid.port;
 import android.system.Os;
 import android.util.Log;
 import java.io.File;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /** Configure profiling before either Qt or Flutter loads native libraries. */
 public final class ObsApplication extends org.qtproject.qt.android.bindings.QtApplication {
-    @Override public void onCreate() {
-        if (getPackageName().equals(getProcessName())) {
-            // Preload shared FFmpeg libraries once in the main studio process only
-            // (never pollute :graphicsprobe or :switch helper processes).
+    private static volatile CountDownLatch sPreloadLatch = new CountDownLatch(0);
+    private static volatile boolean sFfmpegLoaded = false;
+
+    static void preloadFfmpegNow() {
+        if (sFfmpegLoaded) return;
+        synchronized (ObsApplication.class) {
+            if (sFfmpegLoaded) return;
             for (String ff : new String[]{"avutil", "swresample", "swscale", "avcodec", "avformat"}) {
                 try { System.loadLibrary(ff); } catch (UnsatisfiedLinkError ignored) {}
             }
+            sFfmpegLoaded = true;
         }
+    }
+
+    /** Ensure shared FFmpeg libs and TLS trust store are ready before native engine/Qt startup. */
+    static void ensureNativePreloaded() {
+        try {
+            sPreloadLatch.await(8, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        preloadFfmpegNow();
+        ObsTrustStore.awaitReady();
+    }
+
+    @Override public void onCreate() {
+        final boolean isMainProcess = getPackageName().equals(getProcessName());
         try {
             // Keep Qt event loops unblocked while backgrounded so OBS streaming/recording & JNI calls never stall.
             Os.setenv("QT_BLOCK_EVENT_LOOPS_WHEN_SUSPENDED", "0", true);
@@ -29,9 +50,25 @@ public final class ObsApplication extends org.qtproject.qt.android.bindings.QtAp
             } catch (Exception error) { Log.e("ObsPGO", "Cannot configure profile output", error); }
         }
         super.onCreate();
-        if (getPackageName().equals(getProcessName())) {
-            ObsTrustStore.prepare(this);
-            PluginTransaction.purgeOrphanedRevisions(PluginInstaller.getPluginsRoot(this));
+        if (isMainProcess) {
+            // Fast-path cached TLS check + async background preload of FFmpeg .so & orphan plugin cleanup
+            // so Application.onCreate() never blocks first-frame Flutter/Qt UI bring-up.
+            ObsTrustStore.prepareAsync(this);
+            final CountDownLatch preloadLatch = new CountDownLatch(1);
+            sPreloadLatch = preloadLatch;
+            final File pluginsRoot = PluginInstaller.getPluginsRoot(this);
+            Thread preloadThread = new Thread(() -> {
+                try {
+                    preloadFfmpegNow();
+                } finally {
+                    preloadLatch.countDown();
+                }
+                try {
+                    PluginTransaction.purgeOrphanedRevisions(pluginsRoot);
+                } catch (Throwable ignored) {}
+            }, "OBS-Preload");
+            preloadThread.setPriority(Thread.NORM_PRIORITY + 1);
+            preloadThread.start();
             registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
                 private int started;
                 public void onActivityStarted(android.app.Activity a) {

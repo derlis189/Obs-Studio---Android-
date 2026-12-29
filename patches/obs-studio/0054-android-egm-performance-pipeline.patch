@@ -1,0 +1,480 @@
+diff --git a/libobs/obs-hotkey.c b/libobs/obs-hotkey.c
+--- a/libobs/obs-hotkey.c
++++ b/libobs/obs-hotkey.c
+@@ -1164,6 +1164,12 @@
+ 		profile_store_name(obs_get_profiler_name_store(), "obs_hotkey_thread(%g" NBSP "ms)", 25.);
+ 	profile_register_root(hotkey_thread_name, (uint64_t)25000000);
+ 
++#ifdef __ANDROID__
++	/* Android has no global physical keyboard polling (routed hotkeys are
++	 * dispatched explicitly via obs_hotkey_trigger_routed_callback). Avoid
++	 * waking a CPU core 40 times/sec forever. */
++	os_event_wait(obs->hotkeys.stop_event);
++#else
+ 	while (os_event_timedwait(obs->hotkeys.stop_event, 25) == ETIMEDOUT) {
+ 		if (!lock())
+ 			continue;
+@@ -1176,6 +1182,7 @@
+ 
+ 		profile_reenable_thread();
+ 	}
++#endif
+ 	return NULL;
+ }
+ 
+diff --git a/libobs/obs-internal.h b/libobs/obs-internal.h
+--- a/libobs/obs-internal.h
++++ b/libobs/obs-internal.h
+@@ -351,6 +351,7 @@
+ 	gs_stagesurf_t *copy_surfaces_encode[NUM_TEXTURES];
+ #endif
+ 	gs_texture_t *render_texture;
++	gs_texture_t *display_texture;
+ 	gs_texture_t *output_texture;
+ 	enum gs_color_space render_space;
+ 	bool texture_rendered;
+diff --git a/libobs/obs.c b/libobs/obs.c
+--- a/libobs/obs.c
++++ b/libobs/obs.c
+@@ -828,6 +828,7 @@
+ 
+ 	gs_texture_destroy(video->output_texture);
+ 	video->render_texture = NULL;
++	video->display_texture = NULL;
+ 	video->output_texture = NULL;
+ 
+ 	gs_leave_context();
+@@ -2247,7 +2248,7 @@
+ 	const bool previous = gs_framebuffer_srgb_enabled();
+ 	gs_enable_framebuffer_srgb(true);
+ 
+-	tex = video->render_texture;
++	tex = video->display_texture ? video->display_texture : video->render_texture;
+ 	effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+ 	param = gs_effect_get_param_by_name(effect, "image");
+ 	gs_effect_set_texture_srgb(param, tex);
+@@ -2296,7 +2297,7 @@
+ 	if (!video->texture_rendered)
+ 		return NULL;
+ 
+-	return video->render_texture;
++	return video->display_texture ? video->display_texture : video->render_texture;
+ }
+ 
+ static obs_source_t *obs_load_source_type(obs_data_t *source_data, bool is_private)
+diff --git a/libobs/obs-video.c b/libobs/obs-video.c
+--- a/libobs/obs-video.c
++++ b/libobs/obs-video.c
+@@ -166,7 +166,8 @@
+ 
+ static inline void draw_mix_texture(const size_t mix_idx)
+ {
+-	gs_texture_t *tex = obs->video.mixes.array[mix_idx]->render_texture;
++	struct obs_core_video_mix *src_mix = obs->video.mixes.array[mix_idx];
++	gs_texture_t *tex = src_mix->display_texture ? src_mix->display_texture : src_mix->render_texture;
+ 	gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+ 	gs_eparam_t *param = gs_effect_get_param_by_name(effect, "image");
+ 	gs_effect_set_texture_srgb(param, tex);
+@@ -209,6 +210,8 @@
+ 		draw_mix_texture(reuse_idx);
+ 	else
+ 		obs_view_render(video->view);
++
++	video->display_texture = video->render_texture;
+ 
+ 	video->texture_rendered = true;
+ 
+@@ -953,9 +956,17 @@
+ 		profile_end(output_frame_download_frame_name);
+ 	}
+ 
++#ifdef __ANDROID__
++	if (!gpu_active || raw_active) {
++		profile_start(output_frame_gs_flush_name);
++		gs_flush();
++		profile_end(output_frame_gs_flush_name);
++	}
++#else
+ 	profile_start(output_frame_gs_flush_name);
+ 	gs_flush();
+ 	profile_end(output_frame_gs_flush_name);
++#endif
+ 
+ 	gs_leave_context();
+ 	profile_end(output_frame_gs_context_name);
+diff --git a/libobs/obs-video-gpu-encode.c b/libobs/obs-video-gpu-encode.c
+--- a/libobs/obs-video-gpu-encode.c
++++ b/libobs/obs-video-gpu-encode.c
+@@ -373,6 +373,7 @@
+ {
+ #ifdef __ANDROID__
+ 	video->android_rgba_pool_size = 0;
++	video->display_texture = NULL;
+ #endif
+ 	if (video->gpu_encode_semaphore) {
+ 		os_sem_destroy(video->gpu_encode_semaphore);
+diff --git a/libobs/util/android-encoder-pool.h b/libobs/util/android-encoder-pool.h
+--- a/libobs/util/android-encoder-pool.h
++++ b/libobs/util/android-encoder-pool.h
+@@ -36,10 +36,18 @@
+ static inline void android_queue_rgba_texture(struct obs_core_video_mix *video, struct obs_tex_frame *frame,
+ 					      gs_texture_t *output, bool raw_active, int count)
+ {
+-	/* Only the private scaling target can change owners. The original scene
+-	 * must stay available to displays, other mixes and raw consumers. */
++	/* Zero-copy swap for both scaled output_texture and 1:1 render_texture (pinning
++	 * display_texture to the just-rendered frame for displays and downstream mixes). */
+ 	if (output == video->output_texture && !raw_active && count == 1) {
+ 		video->output_texture = frame->tex;
++		frame->tex = output;
++	} else if (output == video->render_texture && !video->output_texture && !raw_active && count == 1 &&
++		   frame->tex &&
++		   gs_texture_get_width(frame->tex) == gs_texture_get_width(output) &&
++		   gs_texture_get_height(frame->tex) == gs_texture_get_height(output) &&
++		   gs_texture_get_color_format(frame->tex) == gs_texture_get_color_format(output)) {
++		video->display_texture = output;
++		video->render_texture = frame->tex;
+ 		frame->tex = output;
+ 	} else {
+ 		gs_copy_texture(frame->tex, output);
+diff --git a/libobs/media-io/audio-io.c b/libobs/media-io/audio-io.c
+--- a/libobs/media-io/audio-io.c
++++ b/libobs/media-io/audio-io.c
+@@ -34,6 +34,10 @@
+ #include <avrt.h>
+ #endif
+ 
++#if defined(__aarch64__)
++#include <arm_neon.h>
++#endif
++
+ extern profiler_name_store_t *obs_get_profiler_name_store(void);
+ 
+ /* #define DEBUG_AUDIO */
+@@ -46,6 +50,9 @@
+ struct audio_input {
+ 	struct audio_convert_info conversion;
+ 	audio_resampler_t *resampler;
++#if defined(__aarch64__)
++	bool fast_fltp_to_s16_stereo;
++#endif
+ 
+ 	audio_output_callback_t callback;
+ 	void *param;
+@@ -108,6 +115,9 @@
+ {
+ 	struct audio_mix *mix = &audio->mixes[mix_idx];
+ 	struct audio_data data;
++#if defined(__aarch64__)
++	int16_t fast_s16[AUDIO_OUTPUT_FRAMES * 2];
++#endif
+ 
+ 	pthread_mutex_lock(&audio->input_mutex);
+ 
+@@ -116,8 +126,35 @@
+ 
+ 		float (*buf)[AUDIO_OUTPUT_FRAMES] = input->conversion.allow_clipping ? mix->buffer_unclamped
+ 										     : mix->buffer;
+-		for (size_t i = 0; i < audio->planes; i++)
+-			data.data[i] = (uint8_t *)buf[i];
++#if defined(__aarch64__)
++		if (input->fast_fltp_to_s16_stereo && frames <= AUDIO_OUTPUT_FRAMES) {
++			const float *src_l = buf[0];
++			const float *src_r = buf[1];
++			int16_t *dst = fast_s16;
++			const float32x4_t scale = vdupq_n_f32(32767.0f);
++			uint32_t n = 0;
++			for (; n + 4 <= frames; n += 4) {
++				int16x4x2_t out;
++				out.val[0] = vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(src_l + n), scale)));
++				out.val[1] = vqmovn_s32(vcvtnq_s32_f32(vmulq_f32(vld1q_f32(src_r + n), scale)));
++				vst2_s16(dst + (n * 2), out);
++			}
++			for (; n < frames; n++) {
++				float fl = src_l[n] * 32767.0f;
++				float fr = src_r[n] * 32767.0f;
++				dst[n * 2] = (int16_t)(fl > 32767.0f ? 32767 : (fl < -32768.0f ? -32768 : (int)fl));
++				dst[n * 2 + 1] = (int16_t)(fr > 32767.0f ? 32767 : (fr < -32768.0f ? -32768 : (int)fr));
++			}
++			memset(data.data, 0, sizeof(data.data));
++			data.data[0] = (uint8_t *)fast_s16;
++			data.frames = frames;
++			data.timestamp = timestamp;
++			input->callback(input->param, mix_idx, &data);
++			continue;
++		}
++#endif
++		for (size_t p = 0; p < audio->planes; p++)
++			data.data[p] = (uint8_t *)buf[p];
+ 
+ 		data.frames = frames;
+ 		data.timestamp = timestamp;
+@@ -140,11 +177,20 @@
+ 		if (!mix->inputs.num)
+ 			continue;
+ 
++		bool need_unclamped = false;
++		for (size_t k = 0; k < mix->inputs.num; k++) {
++			if (mix->inputs.array[k].conversion.allow_clipping) {
++				need_unclamped = true;
++				break;
++			}
++		}
++
+ 		for (size_t plane = 0; plane < audio->planes; plane++) {
+ 			float *mix_data = mix->buffer[plane];
+ 			float *mix_end = &mix_data[float_size];
+-			/* Unclamped mix is copied directly. */
+-			memcpy(mix->buffer_unclamped[plane], mix_data, bytes);
++			/* Only copy unclamped mix when a consumer actually requested allow_clipping. */
++			if (need_unclamped)
++				memcpy(mix->buffer_unclamped[plane], mix_data, bytes);
+ 
+ 			while (mix_data < mix_end) {
+ 				float val = *mix_data;
+@@ -179,11 +225,11 @@
+ 	}
+ 	pthread_mutex_unlock(&audio->input_mutex);
+ 
+-	/* clear mix buffers */
++	/* clear only active mix buffers (avoids 160 KB/tick L1 thrash on unused tracks) */
+ 	for (size_t mix_idx = 0; mix_idx < MAX_AUDIO_MIXES; mix_idx++) {
+ 		struct audio_mix *mix = &audio->mixes[mix_idx];
+-
+-		memset(mix->buffer, 0, sizeof(mix->buffer));
++		if (active_mixes & (1u << mix_idx))
++			memset(mix->buffer, 0, sizeof(mix->buffer));
+ 
+ 		for (size_t i = 0; i < audio->planes; i++)
+ 			data[mix_idx].data[i] = mix->buffer[i];
+@@ -262,6 +308,17 @@
+ 
+ static inline bool audio_input_init(struct audio_input *input, struct audio_output *audio)
+ {
++#if defined(__aarch64__)
++	input->fast_fltp_to_s16_stereo = false;
++	if (audio->info.format == AUDIO_FORMAT_FLOAT_PLANAR && audio->planes == 2 &&
++	    input->conversion.format == AUDIO_FORMAT_16BIT &&
++	    input->conversion.samples_per_sec == audio->info.samples_per_sec &&
++	    input->conversion.speakers == audio->info.speakers) {
++		input->fast_fltp_to_s16_stereo = true;
++		input->resampler = NULL;
++		return true;
++	}
++#endif
+ 	if (input->conversion.format != audio->info.format ||
+ 	    input->conversion.samples_per_sec != audio->info.samples_per_sec ||
+ 	    input->conversion.speakers != audio->info.speakers) {
+diff --git a/libobs/obs-audio.c b/libobs/obs-audio.c
+--- a/libobs/obs-audio.c
++++ b/libobs/obs-audio.c
+@@ -87,8 +87,8 @@
+ 	return (size_t)util_mul_div64(t, sample_rate, 1000000000ULL);
+ }
+ 
+-static inline void mix_audio(struct audio_output_data *mixes, obs_source_t *source, size_t channels, size_t sample_rate,
+-			     struct ts_info *ts)
++static inline void mix_audio(struct audio_output_data *mixes, uint32_t mixers, obs_source_t *source, size_t channels,
++			     size_t sample_rate, struct ts_info *ts)
+ {
+ 	size_t total_floats = AUDIO_OUTPUT_FRAMES;
+ 	size_t start_point = 0;
+@@ -105,6 +105,8 @@
+ 	}
+ 
+ 	for (size_t mix_idx = 0; mix_idx < MAX_AUDIO_MIXES; mix_idx++) {
++		if (!(mixers & (1u << mix_idx)))
++			continue;
+ 		for (size_t ch = 0; ch < channels; ch++) {
+ 			register float *mix = mixes[mix_idx].data[ch];
+ 			register float *aud = source->audio_output_buf[mix_idx][ch];
+@@ -680,7 +682,7 @@
+ 			pthread_mutex_lock(&source->audio_buf_mutex);
+ 
+ 			if (source->audio_output_buf[0][0] && source->audio_ts)
+-				mix_audio(mixes, source, channels, sample_rate, &ts);
++				mix_audio(mixes, mixers, source, channels, sample_rate, &ts);
+ 
+ 			pthread_mutex_unlock(&source->audio_buf_mutex);
+ 		}
+diff --git a/libobs-opengl/gl-subsystem.h b/libobs-opengl/gl-subsystem.h
+--- a/libobs-opengl/gl-subsystem.h
++++ b/libobs-opengl/gl-subsystem.h
+@@ -670,6 +670,8 @@
+ 
+ 	struct fbo_info *cur_fbo;
+ 	bool scissor_enabled;
++	bool srgb_enabled;
++	bool srgb_known;
+ };
+ 
+ typedef void *gs_sync;
+diff --git a/libobs-opengl/gl-subsystem.c b/libobs-opengl/gl-subsystem.c
+--- a/libobs-opengl/gl-subsystem.c
++++ b/libobs-opengl/gl-subsystem.c
+@@ -1004,21 +1004,27 @@
+ 
+ void device_enable_framebuffer_srgb(gs_device_t *device, bool enable)
+ {
+-	UNUSED_PARAMETER(device);
++	if (device->srgb_known && device->srgb_enabled == enable)
++		return;
+ 
+ 	if (enable)
+ 		gl_enable(GL_FRAMEBUFFER_SRGB);
+ 	else
+ 		gl_disable(GL_FRAMEBUFFER_SRGB);
++	device->srgb_enabled = enable;
++	device->srgb_known = true;
+ }
+ 
+ bool device_framebuffer_srgb_enabled(gs_device_t *device)
+ {
+-	UNUSED_PARAMETER(device);
++	if (device->srgb_known)
++		return device->srgb_enabled;
+ 
+ 	const GLboolean enabled = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+-	gl_success("glIsEnabled");
+-	return enabled == GL_TRUE;
++	gl_hot_success("glIsEnabled");
++	device->srgb_enabled = (enabled == GL_TRUE);
++	device->srgb_known = true;
++	return device->srgb_enabled;
+ }
+ 
+ void device_copy_texture_region(gs_device_t *device, gs_texture_t *dst, uint32_t dst_x, uint32_t dst_y,
+@@ -1267,7 +1273,7 @@
+ 	}
+ 
+ 	glClear(gl_flags);
+-	if (!gl_success("glClear"))
++	if (!gl_hot_success("glClear"))
+ 		blog(LOG_ERROR, "device_clear (GL) failed");
+ 
+ 	UNUSED_PARAMETER(device);
+@@ -1361,7 +1367,7 @@
+ 	GLenum gl_dst = convert_gs_blend_type(dest);
+ 
+ 	glBlendFunc(gl_src, gl_dst);
+-	if (!gl_success("glBlendFunc"))
++	if (!gl_hot_success("glBlendFunc"))
+ 		blog(LOG_ERROR, "device_blend_function (GL) failed");
+ 
+ 	UNUSED_PARAMETER(device);
+@@ -1376,7 +1382,7 @@
+ 	GLenum gl_dst_a = convert_gs_blend_type(dest_a);
+ 
+ 	glBlendFuncSeparate(gl_src_c, gl_dst_c, gl_src_a, gl_dst_a);
+-	if (!gl_success("glBlendFuncSeparate"))
++	if (!gl_hot_success("glBlendFuncSeparate"))
+ 		blog(LOG_ERROR, "device_blend_function_separate (GL) failed");
+ 
+ 	UNUSED_PARAMETER(device);
+@@ -1387,7 +1393,7 @@
+ 	GLenum gl_blend_op = convert_gs_blend_op_type(op);
+ 
+ 	glBlendEquation(gl_blend_op);
+-	if (!gl_success("glBlendEquation"))
++	if (!gl_hot_success("glBlendEquation"))
+ 		blog(LOG_ERROR, "device_blend_op (GL) failed");
+ 
+ 	UNUSED_PARAMETER(device);
+@@ -1459,7 +1465,7 @@
+ 		gl_y = base_height - y - height;
+ 
+ 	glViewport(x, gl_y, width, height);
+-	if (!gl_success("glViewport"))
++	if (!gl_hot_success("glViewport"))
+ 		blog(LOG_ERROR, "device_set_viewport (GL) failed");
+ 
+ 	device->cur_viewport.x = x;
+@@ -1477,7 +1483,7 @@
+ {
+ 	if (rect != NULL) {
+ 		glScissor(rect->x, rect->y, rect->cx, rect->cy);
+-		if (gl_success("glScissor") && gl_enable(GL_SCISSOR_TEST)) {
++		if (gl_hot_success("glScissor") && gl_enable(GL_SCISSOR_TEST)) {
+ 			device->scissor_enabled = true;
+ 			return;
+ 		}
+diff --git a/libobs-opengl/gl-vertexbuffer.c b/libobs-opengl/gl-vertexbuffer.c
+--- a/libobs-opengl/gl-vertexbuffer.c
++++ b/libobs-opengl/gl-vertexbuffer.c
+@@ -218,11 +218,11 @@
+ 		return false;
+ 
+ 	glVertexAttribPointer(id, width, type, GL_TRUE, 0, 0);
+-	if (!gl_success("glVertexAttribPointer"))
++	if (!gl_hot_success("glVertexAttribPointer"))
+ 		success = false;
+ 
+ 	glEnableVertexAttribArray(id);
+-	if (!gl_success("glEnableVertexAttribArray"))
++	if (!gl_hot_success("glEnableVertexAttribArray"))
+ 		success = false;
+ 
+ 	if (!gl_bind_buffer(GL_ARRAY_BUFFER, 0))
+diff --git a/libobs-opengl/gl-helpers.c b/libobs-opengl/gl-helpers.c
+--- a/libobs-opengl/gl-helpers.c
++++ b/libobs-opengl/gl-helpers.c
+@@ -133,7 +133,7 @@
+ 		if (gl_copy_image_formats_compatible(src->gl_internal_format, dst->gl_internal_format)) {
+ 			glCopyImageSubData(src->texture, src->gl_target, 0, src_x, src_y, 0, dst->texture,
+ 					   dst->gl_target, 0, dst_x, dst_y, 0, width, height, 1);
+-			success = gl_success("glCopyImageSubData");
++			success = gl_hot_success("glCopyImageSubData");
+ 		} else {
+ 			success = gl_copy_fbo(dst, dst_x, dst_y, src, src_x, src_y, width, height);
+ 		}
+@@ -183,7 +183,7 @@
+ 	/* glMapBufferRange with these flags will actually give far better
+ 	 * performance than a plain glMapBuffer call */
+ 	ptr = glMapBufferRange(target, 0, size, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+-	success = gl_success("glMapBufferRange");
++	success = gl_hot_success("glMapBufferRange");
+ 	if (success && ptr) {
+ 		memcpy(ptr, data, size);
+ 		glUnmapBuffer(target);
+diff --git a/libobs-opengl/gl-texture2d.c b/libobs-opengl/gl-texture2d.c
+--- a/libobs-opengl/gl-texture2d.c
++++ b/libobs-opengl/gl-texture2d.c
+@@ -198,7 +198,9 @@
+ #ifdef __ANDROID__
+     *ptr = glMapBufferRange(GL_PIXEL_UNPACK_BUFFER, 0,
+         (GLsizeiptr)tex2d->height * ((tex2d->width * gs_get_format_bpp(tex->format) / 8 + 3) & ~3u),
+-        (tex->gl_format == GL_BGRA ? GL_MAP_READ_BIT | GL_MAP_WRITE_BIT : GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT));
++        (tex->gl_format == GL_BGRA
++             ? GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT
++             : GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT));
+ #else
+ 	*ptr = glMapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
+ #endif
+diff --git a/libobs-opengl/gl-stagesurf.c b/libobs-opengl/gl-stagesurf.c
+--- a/libobs-opengl/gl-stagesurf.c
++++ b/libobs-opengl/gl-stagesurf.c
+@@ -212,7 +212,8 @@
+ 
+ #ifdef __ANDROID__
+     *data = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0,
+-        (GLsizeiptr)stagesurf->height * ((stagesurf->width * stagesurf->bytes_per_pixel + 3) & ~3u), GL_MAP_READ_BIT | GL_MAP_WRITE_BIT);
++        (GLsizeiptr)stagesurf->height * ((stagesurf->width * stagesurf->bytes_per_pixel + 3) & ~3u),
++        stagesurf->gl_format == GL_BGRA ? (GL_MAP_READ_BIT | GL_MAP_WRITE_BIT) : GL_MAP_READ_BIT);
+ #else
+ 	*data = glMapBuffer(GL_PIXEL_PACK_BUFFER, GL_READ_ONLY);
+ #endif
+diff --git a/plugins/obs-ffmpeg/obs-ffmpeg-source.c b/plugins/obs-ffmpeg/obs-ffmpeg-source.c
+--- a/plugins/obs-ffmpeg/obs-ffmpeg-source.c
++++ b/plugins/obs-ffmpeg/obs-ffmpeg-source.c
+@@ -486,6 +486,11 @@
+ 	obs_data_set_default_bool(settings, "looping", false);
+ 	obs_data_set_default_bool(settings, "clear_on_media_end", true);
+ 	obs_data_set_default_bool(settings, "restart_on_activate", true);
++#ifdef __ANDROID__
++	/* Avoid keeping hardware MediaCodec decoders & ImageReaders active for
++	 * hidden scenes on mobile (preview_opened still preloads the first frame). */
++	obs_data_set_default_bool(settings, "close_when_inactive", true);
++#endif
+ 	obs_data_set_default_bool(settings, "linear_alpha", false);
+ 	obs_data_set_default_int(settings, "reconnect_delay_sec", 10);
+ 	obs_data_set_default_int(settings, "buffering_mb", 2);

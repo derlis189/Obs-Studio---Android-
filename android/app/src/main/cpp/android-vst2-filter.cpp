@@ -320,7 +320,10 @@ obs_audio_data *vst_filter_audio(void *data, obs_audio_data *audio) {
   auto *filter = static_cast<AndroidVst2Filter *>(data);
   if (!filter || !audio || !audio->frames)
     return audio;
-  std::lock_guard<std::recursive_mutex> lock(filter->mutex);
+  // Never stall the real-time audio mixing thread while a VST2 .so is loading/updating.
+  std::unique_lock<std::recursive_mutex> lock(filter->mutex, std::try_to_lock);
+  if (!lock.owns_lock())
+    return audio;
   AEffect *effect = filter->effect;
   if (!effect || !filter->active || !effect->process)
     return audio;

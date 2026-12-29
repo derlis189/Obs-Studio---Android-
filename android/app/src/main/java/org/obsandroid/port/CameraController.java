@@ -76,9 +76,12 @@ final class CameraController {
     void setStandby(boolean standby) {
         if (hiddenStandby == standby) return;
         hiddenStandby = standby;
-        if (!standby) {
+        if (standby) {
+            orientationListener.disable();
+        } else {
             nextStandbyNs = 0L;
             nextPreviewNs = 0L;
+            if (!stopped && orientationListener.canDetectOrientation()) orientationListener.enable();
         }
         pacePreview(standby || CaptureService.cameraIdle());
     }
@@ -783,28 +786,28 @@ final class CameraController {
             CaptureRequest.CONTROL_AWB_MODE_AUTO);
         setFirstSupported(request, CaptureRequest.EDGE_MODE,
             characteristics.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES),
-            CaptureRequest.EDGE_MODE_HIGH_QUALITY,
-            CaptureRequest.EDGE_MODE_FAST);
+            CaptureRequest.EDGE_MODE_FAST,
+            CaptureRequest.EDGE_MODE_HIGH_QUALITY);
         setFirstSupported(request, CaptureRequest.NOISE_REDUCTION_MODE,
             characteristics.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES),
-            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY,
-            CaptureRequest.NOISE_REDUCTION_MODE_FAST);
+            CaptureRequest.NOISE_REDUCTION_MODE_FAST,
+            CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
         setFirstSupported(request, CaptureRequest.HOT_PIXEL_MODE,
             characteristics.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES),
-            CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY,
-            CaptureRequest.HOT_PIXEL_MODE_FAST);
+            CaptureRequest.HOT_PIXEL_MODE_FAST,
+            CaptureRequest.HOT_PIXEL_MODE_HIGH_QUALITY);
         setFirstSupported(request, CaptureRequest.SHADING_MODE,
             characteristics.get(CameraCharacteristics.SHADING_AVAILABLE_MODES),
-            CaptureRequest.SHADING_MODE_HIGH_QUALITY,
-            CaptureRequest.SHADING_MODE_FAST);
+            CaptureRequest.SHADING_MODE_FAST,
+            CaptureRequest.SHADING_MODE_HIGH_QUALITY);
         setFirstSupported(request, CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
             characteristics.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES),
-            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY,
-            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_FAST);
+            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_FAST,
+            CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY);
         setFirstSupported(request, CaptureRequest.TONEMAP_MODE,
             characteristics.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES),
-            CaptureRequest.TONEMAP_MODE_HIGH_QUALITY,
-            CaptureRequest.TONEMAP_MODE_FAST);
+            CaptureRequest.TONEMAP_MODE_FAST,
+            CaptureRequest.TONEMAP_MODE_HIGH_QUALITY);
     }
 
     private void configureSession(Range<Integer>[] ranges, int effectiveFps) {
@@ -878,9 +881,9 @@ final class CameraController {
                 if (useCases != null && useCases.length > 0) {
                     long chosenUseCase = -1L;
                     long[] preferredUseCases = new long[] {
-                        android.hardware.camera2.CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW_VIDEO_STILL,
+                        android.hardware.camera2.CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD,
                         android.hardware.camera2.CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW,
-                        android.hardware.camera2.CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_VIDEO_RECORD
+                        android.hardware.camera2.CameraMetadata.SCALER_AVAILABLE_STREAM_USE_CASES_PREVIEW_VIDEO_STILL
                     };
                     outer:
                     for (long pref : preferredUseCases) {

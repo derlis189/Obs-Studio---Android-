@@ -73,14 +73,17 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private final ExecutorService mEngineExec =
         Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterCore"));
     private final ExecutorService mDisplayExec =
-        Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterDisplay"));
+        IdleWorkers.pool(1, task -> new Thread(task, "OBS-FlutterDisplay"));
     private final ExecutorService mAuxExec =
-        Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterAux"));
+        IdleWorkers.pool(1, task -> new Thread(task, "OBS-FlutterAux"));
     private final ExecutorService mMeterExec =
-        Executors.newSingleThreadExecutor(task -> new Thread(task, "OBS-FlutterVU"));
-    private final ExecutorService mImportExec = Executors.newSingleThreadExecutor();
-    private final ExecutorService mPcRemoteExec = Executors.newFixedThreadPool(2);
-    private final ExecutorService mPcShotExec = Executors.newFixedThreadPool(2);
+        IdleWorkers.pool(1, task -> new Thread(task, "OBS-FlutterVU"));
+    private final ExecutorService mImportExec =
+        IdleWorkers.pool(1, task -> new Thread(task, "OBS-FlutterImport"));
+    private final ExecutorService mPcRemoteExec =
+        IdleWorkers.pool(2, task -> new Thread(task, "OBS-PcRemote"));
+    private final ExecutorService mPcShotExec =
+        IdleWorkers.pool(2, task -> new Thread(task, "OBS-PcShot"));
     private final Object mPreviewLock = new Object();
     private final java.util.concurrent.atomic.AtomicLong mProgramPreviewGen = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong mStudioPreviewGen = new java.util.concurrent.atomic.AtomicLong();
@@ -128,7 +131,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         ObsHost.setActiveActivity(this);
         super.onCreate(savedInstanceState);
         captureQuickActionFromIntent(getIntent());
-        ObsHost.publishExistingFlutterRecordings();
+        mAuxExec.execute(ObsHost::publishExistingFlutterRecordings);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ObsHost.reapplyImmersiveMode(this);
 
@@ -151,6 +154,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private void bootDirectLibObsAsync() {
         mEngineExec.execute(() -> {
             try {
+                ObsApplication.ensureNativePreloaded();
                 ObsHost.prepareObsAssets(this);
                 File files = getFilesDir();
                 File data = new File(files, "obs-data");
@@ -187,8 +191,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 NativeBridge.registerGraphicsHost(LiveGraphicsManager.class);
                 NativeBridge.registerBgSegmenterHost(BgSegmenterManager.class);
 
-                mMainHandler.post(() -> {
-                    ThermalController.start(FlutterStudioActivity.this);
+                mMainHandler.post(() -> ThermalController.start(FlutterStudioActivity.this));
+                mAuxExec.execute(() -> {
                     LiveGraphicsManager.init(FlutterStudioActivity.this);
                     PtzControlManager.init(FlutterStudioActivity.this);
                 });
@@ -711,7 +715,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 String mode = call.argument("mode");
                 if ("qt".equals(mode) || "flutter".equals(mode)) {
                     SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-                    prefs.edit().putString(KEY_UI_MODE, mode).commit();
+                    prefs.edit().putString(KEY_UI_MODE, mode).apply();
                 }
                 result.success(null);
                 break;
@@ -1848,7 +1852,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 return;
             }
             final Uri uri = data.getData();
-            mEngineExec.execute(() -> {
+            mImportExec.execute(() -> {
                 String path = copyGraphicsLogoUri(uri);
                 mMainHandler.post(() -> pending.success(path));
             });
@@ -1863,7 +1867,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 return;
             }
             final Uri uri = data.getData();
-            mEngineExec.execute(() -> {
+            mImportExec.execute(() -> {
                 Map<String, Object> out = copyBugMediaUri(uri);
                 mMainHandler.post(() -> pending.success(out));
             });
@@ -1880,12 +1884,15 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 return;
             }
             final Uri uri = data.getData();
+            // Flush state briefly on mEngineExec, then perform heavy ZIP I/O on mImportExec so controls never freeze.
             mEngineExec.execute(() -> {
                 if (mEngineReady) {
                     try { NativeBridge.saveAllState(); } catch (Throwable ignored) {}
                 }
-                Map<String, Object> out = exportStudioBackupToUri(uri, includeKeys);
-                mMainHandler.post(() -> pending.success(out));
+                mImportExec.execute(() -> {
+                    Map<String, Object> out = exportStudioBackupToUri(uri, includeKeys);
+                    mMainHandler.post(() -> pending.success(out));
+                });
             });
             return;
         }
@@ -1898,20 +1905,25 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 return;
             }
             final Uri uri = data.getData();
-            mEngineExec.execute(() -> {
+            // Extract ZIP off mEngineExec, hopping to mEngineExec strictly for the fast reload_studio_state call.
+            mImportExec.execute(() -> {
                 Map<String, Object> out = importStudioBackupFromUri(uri);
                 if (Boolean.TRUE.equals(out.get("ok")) && mEngineReady) {
-                    try {
-                        String reload = NativeBridge.flutterExecuteAction("{\"action\":\"reload_studio_state\"}");
-                        if (reload != null && reload.contains("\"ok\":false")) {
-                            out.put("ok", false);
-                            out.put("message", "Backup extraído pero no se pudo recargar (detené la emisión/grabación y reintentá).");
+                    mEngineExec.execute(() -> {
+                        try {
+                            String reload = NativeBridge.flutterExecuteAction("{\"action\":\"reload_studio_state\"}");
+                            if (reload != null && reload.contains("\"ok\":false")) {
+                                out.put("ok", false);
+                                out.put("message", "Backup extraído pero no se pudo recargar (detené la emisión/grabación y reintentá).");
+                            }
+                        } catch (Throwable t) {
+                            Log.w(TAG, "Backup reload warning: " + t.getMessage());
                         }
-                    } catch (Throwable t) {
-                        Log.w(TAG, "Backup reload warning: " + t.getMessage());
-                    }
+                        mMainHandler.post(() -> pending.success(out));
+                    });
+                } else {
+                    mMainHandler.post(() -> pending.success(out));
                 }
-                mMainHandler.post(() -> pending.success(out));
             });
             return;
         }

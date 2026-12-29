@@ -498,7 +498,8 @@ void worker_loop(NdiSourceInstance *inst)
             if (ok && inst->source) {
                 obs_source_t *ref = obs_source_get_ref(inst->source);
                 if (ref) {
-                    obs_source_output_video(ref, &frame);
+                    if (obs_source_showing(ref))
+                        obs_source_output_video(ref, &frame);
                     obs_source_release(ref);
                 }
             }

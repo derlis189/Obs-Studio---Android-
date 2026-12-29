@@ -67,10 +67,22 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     _tabs = TabController(length: 5, vsync: this);
     _loadBooks();
     _refresh(syncFields: true);
-    _refreshTimer = Timer.periodic(
-      const Duration(seconds: 1),
-      (_) => _refresh(),
-    );
+  }
+
+  void _syncRefreshTimer() {
+    final sb = _group('scoreboard');
+    final tm = _group('timer');
+    final activeClock =
+        (sb['clockRunning'] == true) || (tm['running'] == true);
+    if (activeClock && _refreshTimer == null) {
+      _refreshTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _refresh(),
+      );
+    } else if (!activeClock && _refreshTimer != null) {
+      _refreshTimer?.cancel();
+      _refreshTimer = null;
+    }
   }
 
   @override
@@ -142,6 +154,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
         _error = '';
       });
       if (syncFields) _syncFields();
+      _syncRefreshTimer();
     } else if (mounted) {
       setState(() {
         _loading = false;
@@ -408,6 +421,8 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                   : Image.file(
                       File(path),
                       fit: BoxFit.contain,
+                      cacheWidth: 144,
+                      cacheHeight: 144,
                       errorBuilder: (_, _, _) => Icon(
                         Icons.broken_image_outlined,
                         color: _p.textMuted,

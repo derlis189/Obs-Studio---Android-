@@ -249,11 +249,11 @@ public final class BrowserSourceManager {
             tickQueued.set(false);
         }
 
-        // Retain the Firefox page but return offscreen graphics buffers when
-        // the user has explicitly chosen to pause this source while hidden.
+        // Retain the Firefox page (cookies, OAuth, WebSockets) while reclaiming
+        // 30-66 MB offscreen VirtualDisplay/ImageReader VRAM after a short hidden grace period.
         final Runnable releaseHiddenDisplay = new Runnable() {
             @Override public void run() {
-                if (destroyed || id <= 0 || visible || interacting || !pausePageWhenHidden) return;
+                if (destroyed || id <= 0 || visible || interacting) return;
                 if (capturePending) {
                     sMain.postDelayed(this, 250);
                     return;
@@ -268,8 +268,8 @@ public final class BrowserSourceManager {
         void updateVisibility() {
             refreshActiveCount();
             sMain.removeCallbacks(releaseHiddenDisplay);
-            if (id > 0 && !visible && !interacting && pausePageWhenHidden) {
-                sMain.postDelayed(releaseHiddenDisplay, 10000);
+            if (id > 0 && !visible && !interacting) {
+                sMain.postDelayed(releaseHiddenDisplay, pausePageWhenHidden ? 5000 : 8000);
             } else if (visible && !interacting && presentation == null && webView != null) {
                 Activity activity = ObsHost.getActiveActivity();
                 if (activity != null && !activity.isFinishing()) ensurePresentation(activity);

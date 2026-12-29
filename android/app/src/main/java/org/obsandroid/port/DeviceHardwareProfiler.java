@@ -313,7 +313,7 @@ final class DeviceHardwareProfiler {
             out.put("refresh_hz", refreshHz);
 
             // Hardware MediaCodec can advertise AV1 decoding independently of Surface encoding.
-            MediaCodecInfo[] codecs = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+            MediaCodecInfo[] codecs = CodecSelector.getRegularCodecs();
             inspectVideoEncoder(codecs, "video/avc", "h264", out);
             inspectVideoEncoder(codecs, "video/hevc", "hevc", out);
             inspectVideoEncoder(codecs, MediaFormat.MIMETYPE_VIDEO_AV1, "av1", out);

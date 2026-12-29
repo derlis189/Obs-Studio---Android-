@@ -146,8 +146,8 @@ struct MuxFile {
             }
         } else if (name == "mp4" || name == "mov") {
             // Hybrid crash-resilient fragmented MP4/MOV: every keyframe commits a self-contained moof+mdat fragment.
+            // Keep AVIO 64 KB buffering active for non-keyframe packets and flush explicitly on keyframes instead of AVFMT_FLAG_FLUSH_PACKETS.
             av_dict_set(&options, "movflags", "+frag_keyframe+empty_moov+default_base_moof+write_colr", 0);
-            format->flags |= AVFMT_FLAG_FLUSH_PACKETS;
         }
         int result = avformat_write_header(format, &options); av_dict_free(&options);
         if (result >= 0) reusablePkt = av_packet_alloc();
@@ -169,6 +169,7 @@ struct MuxFile {
         reusablePkt->dts = av_rescale_q(dts, srcTb, timebase) - originTicks;
         if (key) reusablePkt->flags |= AV_PKT_FLAG_KEY;
         int result = av_interleaved_write_frame(format, reusablePkt);
+        if (result >= 0 && video && key && format->pb) avio_flush(format->pb);
         return result >= 0;
     }
     bool write(const Packet &packet) {

@@ -587,7 +587,8 @@ void update_program_canvas(void *data, obs_data_t *settings)
 }
 
 void draw_fitted(const ProgramCanvas &canvas, float sw, float sh, bool fill,
-                 obs_source_t *source, int pan_x_pct = 0, int pos_y_pct = 0, int scale_pct = 100)
+                 obs_source_t *source, int pan_x_pct = 0, int pos_y_pct = 0, int scale_pct = 100,
+                 gs_texture_t *pre_rendered = nullptr)
 {
     if (sw <= 0 || sh <= 0)
         return;
@@ -621,7 +622,14 @@ void draw_fitted(const ProgramCanvas &canvas, float sw, float sh, bool fill,
     gs_matrix_push();
     gs_matrix_translate3f(tx, ty, 0);
     gs_matrix_scale3f(scale, scale, 1);
-    if (source)
+    if (pre_rendered) {
+        auto *effect = obs_get_base_effect(OBS_EFFECT_DEFAULT);
+        if (effect) {
+            gs_effect_set_texture(gs_effect_get_param_by_name(effect, "image"), pre_rendered);
+            while (gs_effect_loop(effect, "Draw"))
+                gs_draw_sprite(pre_rendered, 0, uint32_t(sw), uint32_t(sh));
+        }
+    } else if (source)
         obs_source_video_render(source);
     else
         obs_render_main_texture();
@@ -713,23 +721,24 @@ void draw_blurred(ProgramCanvas &canvas, gs_texture_t *program, int blur_amount)
 }
 
 // The main texture already contains channel 63. When a bug is visible,
-// use channel zero for the picture and generate the blur from that same input.
-gs_texture_t *clean_blur_frame(ProgramCanvas &canvas, obs_source_t *source, float w, float h)
+// render channel 0 ONCE into a single clean FBO reused by BOTH blur and foreground (eliminates 3x scene render).
+gs_texture_t *clean_program_frame(ProgramCanvas &canvas, obs_source_t *source, float w, float h)
 {
     if (!canvas.clean_blur_input)
         canvas.clean_blur_input = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
     auto *target = canvas.clean_blur_input;
     if (!target || w <= 0 || h <= 0) return nullptr;
+    const uint32_t cap = std::max(canvas.width, canvas.height);
+    const float ds = (std::max(w, h) > float(cap) && cap > 0) ? (float(cap) / std::max(w, h)) : 1.0f;
+    const uint32_t tw = std::max<uint32_t>(16, uint32_t(w * ds) & ~1u);
+    const uint32_t th = std::max<uint32_t>(16, uint32_t(h * ds) & ~1u);
     gs_texrender_reset(target);
-    if (!gs_texrender_begin(target, 144, 256)) return nullptr;
-    gs_ortho(0, 144, 0, 256, -100, 100);
+    if (!gs_texrender_begin(target, tw, th)) return nullptr;
+    gs_ortho(0, w, 0, h, -100, 100);
     vec4 black{};
     gs_clear(GS_CLEAR_COLOR, &black, 0, 0);
-    const float scale = std::max(144.f / w, 256.f / h);
     gs_matrix_push();
     gs_matrix_identity();
-    gs_matrix_translate3f((144.f - w * scale) * 0.5f, (256.f - h * scale) * 0.5f, 0);
-    gs_matrix_scale3f(scale, scale, 1);
     obs_source_video_render(source);
     gs_matrix_pop();
     gs_texrender_end(target);
@@ -761,8 +770,10 @@ void render_program_canvas(void *data, gs_effect_t *)
         obs_source_release(clean);
         return;
     }
+    gs_texture_t *clean_tex = nullptr;
     if (mode == 3 && (program || clean)) {
-        auto *texture = clean ? clean_blur_frame(canvas, clean, sw, sh) : program;
+        clean_tex = clean ? clean_program_frame(canvas, clean, sw, sh) : nullptr;
+        auto *texture = clean_tex ? clean_tex : program;
         if (texture) draw_blurred(canvas, texture, blur_amount);
     } else if (background) {
         draw_fitted(canvas, float(obs_source_get_width(background)), float(obs_source_get_height(background)),
@@ -777,7 +788,7 @@ void render_program_canvas(void *data, gs_effect_t *)
         }
     }
     obs_source_release(background);
-    draw_fitted(canvas, sw, sh, false, clean, pos_x, pos_y, scale_pct);
+    draw_fitted(canvas, sw, sh, false, clean, pos_x, pos_y, scale_pct, clean_tex);
     obs_source_release(clean);
 }
 

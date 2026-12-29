@@ -172,16 +172,7 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
                                 ),
                                 color: palette.statusReady,
                               ),
-                        overlay: ExcludeFocus(
-                          excluding: !_previewExpanded,
-                          child: IgnorePointer(
-                            ignoring: !_previewExpanded,
-                            child: Opacity(
-                              opacity: _previewExpanded ? 1 : 0,
-                              child: widget.previewEditor,
-                            ),
-                          ),
-                        ),
+                        overlay: _previewExpanded ? widget.previewEditor : null,
                         child: widget.previewVisual,
                       ),
                     ),
@@ -468,19 +459,21 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
           child: Row(
             children: [
               Expanded(
-                child: ValueListenableBuilder<Map<String, ObsAudioLevel>>(
-                  valueListenable: widget.audioLevels,
-                  builder: (_, levels, _) {
-                    final summary = obsMasterAudioSummary(state.audio, levels);
-                    return TcStudioStereoVuMeter(
-                      levelL: summary.left,
-                      levelR: summary.right,
-                      clipping: summary.clipping,
-                      muted: summary.allMuted,
-                      outputActive: outputActive,
-                      onTapMixer: widget.onOpenMixer,
-                    );
-                  },
+                child: RepaintBoundary(
+                  child: ValueListenableBuilder<Map<String, ObsAudioLevel>>(
+                    valueListenable: widget.audioLevels,
+                    builder: (_, levels, _) {
+                      final summary = obsMasterAudioSummary(state.audio, levels);
+                      return TcStudioStereoVuMeter(
+                        levelL: summary.left,
+                        levelR: summary.right,
+                        clipping: summary.clipping,
+                        muted: summary.allMuted,
+                        outputActive: outputActive,
+                        onTapMixer: widget.onOpenMixer,
+                      );
+                    },
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -809,8 +802,9 @@ class _StudioMonitor extends StatelessWidget {
                         child: Stack(
                           fit: StackFit.expand,
                           children: [
-                            child,
-                            ?overlay,
+                            RepaintBoundary(child: child),
+                            if (overlay != null)
+                              RepaintBoundary(child: overlay!),
                           ],
                         ),
                       ),

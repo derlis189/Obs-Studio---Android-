@@ -131,7 +131,13 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && measuring) setState(stop);
+    if (state == AppLifecycleState.resumed) {
+      poll ??= Timer.periodic(const Duration(seconds: 2), (_) => refresh());
+    } else {
+      poll?.cancel();
+      poll = null;
+      if (measuring) setState(stop);
+    }
   }
 
   @override

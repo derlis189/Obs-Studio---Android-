@@ -354,7 +354,7 @@
     },
     {
       "path": "libobs-opengl/gl-helpers.c",
-      "sha256Lf": "bb1f3af1a52862ae11b936aefc97988261ee147acc893a25dda3491ce4ef2ff5"
+      "sha256Lf": "a68d2207bf48ff4d8d3d69f16dde5fb666d437c652efc0e2c1f6ab0322f7e2ae"
     },
     {
       "path": "libobs-opengl/gl-helpers.h",
@@ -370,23 +370,27 @@
     },
     {
       "path": "libobs-opengl/gl-stagesurf.c",
-      "sha256Lf": "3ff63e364a75c1b45ccd01c398dfb4f6d695ee1125b8bad2da813f41ee0d84d5"
+      "sha256Lf": "1fb591f6687abf90c5a525e4236123426b3a98b1d290b08d6b92f38df851a7b8"
     },
     {
       "path": "libobs-opengl/gl-subsystem.c",
-      "sha256Lf": "9f04db1f564a3b5bb1c7aa97cc0906cd9041e50d1503a6282c77e0ae2b58a20e"
+      "sha256Lf": "af922d040ecd1ee52429ce09371d4fafcaea429dcfc019ad4007e68d0c006acc"
     },
     {
       "path": "libobs-opengl/gl-subsystem.h",
-      "sha256Lf": "1765c733cd6de59ed2d48878480c8b8c0591cfd733ebb283ceaaf36648e20c04"
+      "sha256Lf": "ad67343b131111d1695a9b6f468e925761c2fc09863cfae464cf3e07e5348978"
     },
     {
       "path": "libobs-opengl/gl-texture2d.c",
-      "sha256Lf": "487faea591f95e41899bf77bd6934422d4e43b99f673f12728399334894d3e1c"
+      "sha256Lf": "ac98c48c2bf94318532d8877719db8f331dadc61ab824976c59d9db061598757"
     },
     {
       "path": "libobs-opengl/gl-texture3d.c",
       "sha256Lf": "97155fbb7161db852cede5a3f0b9012ad5a95bb15f22b77c15431089afe54ad1"
+    },
+    {
+      "path": "libobs-opengl/gl-vertexbuffer.c",
+      "sha256Lf": "9e81e006210e485f549e237314917eb0182865a4b5b30f0e12ea7c475c626987"
     },
     {
       "path": "libobs/CMakeLists.txt",
@@ -433,6 +437,10 @@
       "sha256Lf": "b92f898228df6da114fe80cd40c1250c98629c4da12874fa7d32d360f94b7d32"
     },
     {
+      "path": "libobs/media-io/audio-io.c",
+      "sha256Lf": "573a2eecfea863794c547591cad49bf8257b00c253a55a619a9570deb8367f0a"
+    },
+    {
       "path": "libobs/media-io/video-io.c",
       "sha256Lf": "385b651fb6eb459768dd92e83ef172efb1cb915179d740186d95f06996658727"
     },
@@ -443,6 +451,10 @@
     {
       "path": "libobs/obs-android.c",
       "sha256Lf": "a0943d7dbf7dc7ab955c206473180c93dc4913fbd2d92c6e87b2557820100cd1"
+    },
+    {
+      "path": "libobs/obs-audio.c",
+      "sha256Lf": "ca633a5558fa730886be08c91caaa200b0ed5e480510c14155aa430abfdd08d3"
     },
     {
       "path": "libobs/obs-core-modules-loader-android.c",
@@ -461,8 +473,12 @@
       "sha256Lf": "4235fe616d7e0b47e43097a3fc83e6d237ea15ab76c1d6227c678a5137d388c1"
     },
     {
+      "path": "libobs/obs-hotkey.c",
+      "sha256Lf": "bf14307d9fdb8ac3b1c693d9b2763e19da40e52a03c567c9e8170537a30b8281"
+    },
+    {
       "path": "libobs/obs-internal.h",
-      "sha256Lf": "1aada031145c6d86d510ae109acaf214a957aa142bf3f458f0dd313806e825bf"
+      "sha256Lf": "4d0e8353b80f9c4e0c55f6f33d8be56d057fc14819d516669199821cf2d69ac4"
     },
     {
       "path": "libobs/obs-module.c",
@@ -482,15 +498,15 @@
     },
     {
       "path": "libobs/obs-video-gpu-encode.c",
-      "sha256Lf": "eab12e280b6abd6bf2eb24ec5e3b196e2d8aebf36becf036982eb60f7a2a71c9"
+      "sha256Lf": "aa5bc05780591619fe3e338da6282ea812229689e526b4978f1fdd66c55c8948"
     },
     {
       "path": "libobs/obs-video.c",
-      "sha256Lf": "9baf29e04ad62831655f19f3a4ba2379956d124a7667398c07c9ca5a0e5ddc99"
+      "sha256Lf": "f6485a0680248654d19cf1d211d33891bc87315bf00142ed0dc282d72bd4cf92"
     },
     {
       "path": "libobs/obs.c",
-      "sha256Lf": "ffca0d0b0403629647b096e0df56102319dc05ba93b48ce09ff4776f7f068967"
+      "sha256Lf": "b6abc8c8a4f840016ed1f37bfe087461ee719298dcba934baf957d8e75e92b13"
     },
     {
       "path": "libobs/obs.h",
@@ -498,7 +514,7 @@
     },
     {
       "path": "libobs/util/android-encoder-pool.h",
-      "sha256Lf": "519d78b661ab774754e1f87e461960067c264816804458e724fe827d52de5d28"
+      "sha256Lf": "dc50fb67b371ab8db73680a8db0072a58bc99a398e44749880e5d4114d6ebf07"
     },
     {
       "path": "libobs/util/android-live.h",
@@ -562,7 +578,7 @@
     },
     {
       "path": "plugins/obs-ffmpeg/obs-ffmpeg-source.c",
-      "sha256Lf": "d9de5b24a595b24a92638beadf27989c43e36db26a847e2f5f58f516af8b4231"
+      "sha256Lf": "d243b425d0e9fd6cad218af36d656e2c7f7f66a22303ed1be415a07eef6d3779"
     },
     {
       "path": "plugins/obs-filters/CMakeLists.txt",

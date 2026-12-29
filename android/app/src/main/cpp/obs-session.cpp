@@ -4,6 +4,7 @@
 #include <android/native_window_jni.h>
 #include <obs.h>
 #include <obs-module.h>
+#include <util/platform.h>
 #include "android-vst2-filter.h"
 #include "android-voice-modulator-filter.h"
 #include "android-sources.h"
@@ -85,6 +86,8 @@ static obs_display_t *g_pip_display = nullptr;
 static ANativeWindow *g_pip_window = nullptr;
 static jmethodID g_open_pip_method = nullptr;
 static std::atomic<int> g_pip_mode{0};
+static obs_weak_source_t *g_pip_cam_weak = nullptr;
+static uint64_t g_pip_cam_probe_ns = 0;
 static void detach_pip_preview_locked();
 static std::atomic<bool> g_shutdown_prepared{false};
 static std::atomic<int> g_thermal_tier{0};
@@ -1693,21 +1696,35 @@ static int open_recording_fd(const char *path) {
 
 static void draw_pip_preview(void *opaque, uint32_t cx, uint32_t cy) {
     if (g_pip_mode.load(std::memory_order_acquire) == 1 && cx && cy) {
-        struct FindCam { obs_source_t *found{nullptr}; } fc{};
-        obs_enum_sources([](void *param, obs_source_t *src) -> bool {
-            auto *f = static_cast<FindCam *>(param);
-            if (!src || f->found) return false;
-            const char *id = obs_source_get_id(src);
-            if (id && (std::strcmp(id, "android_camera") == 0 || std::strcmp(id, "android_usb_camera") == 0 ||
-                       std::strcmp(id, "android_ptp_camera") == 0) && obs_source_get_width(src) > 0) {
-                f->found = obs_source_get_ref(src);
-                return false;
+        obs_source_t *cam = g_pip_cam_weak ? obs_weak_source_get_source(g_pip_cam_weak) : nullptr;
+        if (cam && (obs_source_removed(cam) || obs_source_get_width(cam) == 0)) {
+            obs_source_release(cam);
+            cam = nullptr;
+        }
+        if (!cam) {
+            const uint64_t now = os_gettime_ns();
+            if (now >= g_pip_cam_probe_ns + 2000000000ULL) {
+                g_pip_cam_probe_ns = now;
+                if (g_pip_cam_weak) { obs_weak_source_release(g_pip_cam_weak); g_pip_cam_weak = nullptr; }
+                struct FindCam { obs_source_t *found{nullptr}; } fc{};
+                obs_enum_sources([](void *param, obs_source_t *src) -> bool {
+                    auto *f = static_cast<FindCam *>(param);
+                    if (!src || f->found) return false;
+                    const char *id = obs_source_get_id(src);
+                    if (id && (std::strcmp(id, "android_camera") == 0 || std::strcmp(id, "android_usb_camera") == 0 ||
+                               std::strcmp(id, "android_ptp_camera") == 0) && obs_source_get_width(src) > 0) {
+                        f->found = obs_source_get_ref(src);
+                        return false;
+                    }
+                    return true;
+                }, &fc);
+                cam = fc.found;
+                if (cam) g_pip_cam_weak = obs_source_get_weak_source(cam);
             }
-            return true;
-        }, &fc);
-        if (fc.found) {
-            uint32_t sw = obs_source_get_width(fc.found);
-            uint32_t sh = obs_source_get_height(fc.found);
+        }
+        if (cam) {
+            uint32_t sw = obs_source_get_width(cam);
+            uint32_t sh = obs_source_get_height(cam);
             if (sw > 0 && sh > 0) {
                 const float srcAspect = float(sw) / float(sh);
                 const float dstAspect = float(cx) / float(cy);
@@ -1723,13 +1740,13 @@ static void draw_pip_preview(void *opaque, uint32_t cx, uint32_t cy) {
                 gs_projection_push();
                 gs_set_viewport(vx, vy, std::max(1, vw), std::max(1, vh));
                 gs_ortho(0.0f, float(sw), 0.0f, float(sh), -100.0f, 100.0f);
-                obs_source_video_render(fc.found);
+                obs_source_video_render(cam);
                 gs_projection_pop();
                 gs_viewport_pop();
-                obs_source_release(fc.found);
+                obs_source_release(cam);
                 return;
             }
-            obs_source_release(fc.found);
+            obs_source_release(cam);
         }
     }
     draw_external_program(opaque, cx, cy);
@@ -1740,6 +1757,8 @@ static void detach_pip_preview_locked() {
         obs_display_remove_draw_callback(g_pip_display, draw_pip_preview, nullptr);
         obs_display_destroy(g_pip_display); g_pip_display = nullptr;
     }
+    if (g_pip_cam_weak) { obs_weak_source_release(g_pip_cam_weak); g_pip_cam_weak = nullptr; }
+    g_pip_cam_probe_ns = 0;
     if (g_pip_window) { ANativeWindow_release(g_pip_window); g_pip_window = nullptr; }
 }
 extern "C" JNIEXPORT void JNICALL

@@ -108,6 +108,8 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
     );
   }
 
+  bool _pollingLive = false;
+
   @override
   void dispose() {
     _pollTimer?.cancel();
@@ -154,29 +156,33 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
   }
 
   Future<void> _refreshLiveStatus() async {
-    if (!mounted || _busy) return;
+    if (!mounted || _busy || _pollingLive) return;
     final idx = _tabs.index;
-    if (idx == 0) {
-      final d = await widget.bridge.getDiagnostics();
-      if (mounted) setState(() => _diag = d);
-    } else if (idx == 1) {
-      final r = await widget.bridge.replayAction('status');
-      final i = await widget.bridge.isoAction('status');
-      if (mounted) {
-        setState(() {
-          _replay = _mapOf(r['stats']);
-          _iso = _mapOf(i['stats']);
-        });
+    // Tab 0 (Diagnostics) runs expensive MediaCodecList/NetworkInterface probes — refresh on manual tap only.
+    if (idx == 0) return;
+    _pollingLive = true;
+    try {
+      if (idx == 1) {
+        final r = await widget.bridge.replayAction('status');
+        final i = await widget.bridge.isoAction('status');
+        if (mounted) {
+          setState(() {
+            _replay = _mapOf(r['stats']);
+            _iso = _mapOf(i['stats']);
+          });
+        }
+      } else if (idx == 2) {
+        final s = await widget.bridge.srtAction('status');
+        final n = await widget.bridge.ndiAction('status');
+        if (mounted) {
+          setState(() {
+            _srt = _mapOf(s['status']);
+            _ndi = _mapOf(n['status']);
+          });
+        }
       }
-    } else if (idx == 2) {
-      final s = await widget.bridge.srtAction('status');
-      final n = await widget.bridge.ndiAction('status');
-      if (mounted) {
-        setState(() {
-          _srt = _mapOf(s['status']);
-          _ndi = _mapOf(n['status']);
-        });
-      }
+    } finally {
+      _pollingLive = false;
     }
   }
 

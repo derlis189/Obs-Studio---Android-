@@ -117,9 +117,16 @@ public final class CustomBrowserDockManager {
                 // Release its worker soon after the last pending callback completes.
                 // Page workers, updates and media sessions remain independent.
                 String prefs = "prefs:\n  media.autoplay.default: 0\n  media.geckoview.autoplay.request: true\n"
-                        // Embedded sources are opened explicitly. Don't keep
-                        // speculative content processes around for future tabs.
+                        // Embedded sources and login dashboards share one lean content process with bounded caches
+                        // while preserving persistent Firefox profile, OAuth popups, cookies, and active sessions 100%.
                         + "  dom.ipc.processPrelaunch.enabled: false\n"
+                        + "  dom.ipc.processCount: 1\n"
+                        + "  browser.sessionhistory.max_total_viewers: 0\n"
+                        + "  image.mem.surfacecache.max_size_kb: 32768\n"
+                        + "  media.memory_cache_max_size: 8192\n"
+                        + "  gfx.webrender.max-shared-surface-size: 1024\n"
+                        + "  dom.min_background_timeout_value: 2000\n"
+                        + "  dom.timeout.throttling_delay: 5000\n"
                         + "  javascript.options.mem.gc_allocation_threshold_mb: 12\n"
                         + "  services.settings.worker_idle_max_milliseconds: 1500\n"
                         + "  layout.frame_rate: 30\n";

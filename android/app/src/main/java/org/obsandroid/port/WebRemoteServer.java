@@ -884,9 +884,43 @@ public final class WebRemoteServer {
             clean = URLDecoder.decode(clean.replace("+", "%2B"), "UTF-8");
         } catch (Throwable ignored) {}
         if (clean.contains("..") || clean.contains("\\") || clean.startsWith("/")) return false;
+        final String assetPath = "web-remote/" + clean;
+        final boolean cacheable = allowCache
+            && !clean.endsWith(".html")
+            && !clean.equals("flutter_bootstrap.js")
+            && !clean.equals("manifest.json");
+        final String cacheHeader = cacheable ? "public, max-age=3600" : "no-cache";
+        // Fast streaming path for uncompressed APK assets (zero 2x ByteArrayOutputStream RAM peak).
+        try (android.content.res.AssetFileDescriptor afd = sAppCtx.getAssets().openFd(assetPath)) {
+            long len = afd.getLength();
+            if (len >= 0) {
+                String hdr = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: " + guessMime(clean) + "\r\n"
+                    + "Content-Length: " + len + "\r\n"
+                    + "X-Content-Type-Options: nosniff\r\n"
+                    + "X-Frame-Options: SAMEORIGIN\r\n"
+                    + "Cache-Control: " + cacheHeader + "\r\n"
+                    + "Connection: close\r\n\r\n";
+                out.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                try (InputStream in = afd.createInputStream()) {
+                    byte[] buf = new byte[32768];
+                    long rem = len;
+                    while (rem > 0) {
+                        int n = in.read(buf, 0, (int) Math.min(buf.length, rem));
+                        if (n <= 0) break;
+                        out.write(buf, 0, n);
+                        rem -= n;
+                    }
+                }
+                out.flush();
+                return true;
+            }
+        } catch (IOException ignored) {
+            // Asset is compressed inside APK; fall back to streaming open().
+        }
         InputStream asset;
         try {
-            asset = sAppCtx.getAssets().open("web-remote/" + clean);
+            asset = sAppCtx.getAssets().open(assetPath);
         } catch (IOException missing) {
             return false;
         }
@@ -895,16 +929,12 @@ public final class WebRemoteServer {
             int count;
             while ((count = in.read(buffer)) != -1) bytes.write(buffer, 0, count);
             byte[] payload = bytes.toByteArray();
-            boolean cacheable = allowCache
-                && !clean.endsWith(".html")
-                && !clean.equals("flutter_bootstrap.js")
-                && !clean.equals("manifest.json");
             String hdr = "HTTP/1.1 200 OK\r\n"
                 + "Content-Type: " + guessMime(clean) + "\r\n"
                 + "Content-Length: " + payload.length + "\r\n"
                 + "X-Content-Type-Options: nosniff\r\n"
                 + "X-Frame-Options: SAMEORIGIN\r\n"
-                + "Cache-Control: " + (cacheable ? "public, max-age=3600" : "no-cache") + "\r\n"
+                + "Cache-Control: " + cacheHeader + "\r\n"
                 + "Connection: close\r\n\r\n";
             out.write(hdr.getBytes(StandardCharsets.US_ASCII));
             if (payload.length > 0) out.write(payload);

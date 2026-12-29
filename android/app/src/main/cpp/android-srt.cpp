@@ -492,6 +492,7 @@ void SrtSourceWorker(SrtSourceInstance *inst)
                             if (w > 0 && h > 0) {
                                 obs_source_frame of{};
                                 bool frameReady = false;
+                            if (inst->source && obs_source_showing(inst->source)) {
                                 if ((frm->format == AV_PIX_FMT_YUV420P || frm->format == AV_PIX_FMT_YUVJ420P) &&
                                     frm->data[0] && frm->data[1] && frm->data[2]) {
                                     of.data[0] = frm->data[0]; of.data[1] = frm->data[1]; of.data[2] = frm->data[2];
@@ -545,6 +546,7 @@ void SrtSourceWorker(SrtSourceInstance *inst)
                                         obs_source_release(ref);
                                     }
                                 }
+                            }
                             }
                             av_frame_unref(frm);
                         }

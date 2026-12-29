@@ -995,6 +995,7 @@ void android_browser_register()
         auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
         if (!holder || !*holder) return;
         auto *inst = holder->get();
+        update_capture_scale(*inst);
         if (inst->hw.active.load(std::memory_order_acquire)) {
             // The upload already ran under OBS's graphics lock in
             // push_browser_hw_impl. Only sample the retained output here.
@@ -1015,7 +1016,6 @@ void android_browser_register()
                 return;
             }
         }
-        update_capture_scale(*inst);
         inst->frame.render(uint32_t(inst->width), uint32_t(inst->height));
     };
     info.icon_type = OBS_ICON_TYPE_BROWSER;

@@ -51,8 +51,8 @@ final class StudioIdle {
         }
         change(ThermalBudget.unattendedMode(CaptureService.outputBusy(),
                 FloatingSceneOverlay.isExpanded(), CaptureService.hasActiveUvc()));
-        // Catch remote/plugin operations that do not send a Qt keepalive.
-        main.postDelayed(check, active() ? 500 : 2000);
+        // Catch remote/plugin operations that do not send a Qt keepalive without tight 500ms polling.
+        main.postDelayed(check, 2000);
     }
 
     private static void change(StudioMode next) {

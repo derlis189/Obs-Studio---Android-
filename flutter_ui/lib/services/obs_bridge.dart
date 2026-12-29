@@ -618,7 +618,7 @@ class ObsStudioState {
     ];
     final hasDetails = detailFields.any(j.containsKey);
     final detailsKey = hasDetails
-        ? jsonEncode(detailFields.map((key) => j[key]).toList())
+        ? _hashJsonDetails(j, detailFields)
         : previous?._sceneDetailsKey ?? '';
     final cached = previous?._sceneDetailsKey == detailsKey ? previous : null;
 
@@ -2144,4 +2144,47 @@ class ObsBridge {
     } catch (_) {}
     return '';
   }
+}
+
+/// Zero-allocation structural hash for scene-detail diffing (avoids full jsonEncode on UI thread).
+String _hashJsonDetails(Map<String, dynamic> j, List<String> keys) {
+  int h1 = 0x811c9dc5;
+  int h2 = 0x9e3779b9;
+  void mix(int v) {
+    h1 = ((h1 ^ v) * 0x01000193) & 0x7fffffff;
+    h2 = ((h2 ^ (v + 0x9e3779b9)) * 0x27d4eb2d) & 0x7fffffff;
+  }
+  void walk(dynamic val) {
+    if (val == null) {
+      mix(0x11);
+    } else if (val is bool) {
+      mix(val ? 0x21 : 0x22);
+    } else if (val is num) {
+      mix(val.hashCode);
+    } else if (val is String) {
+      mix(0x31);
+      mix(val.length);
+      mix(val.hashCode);
+    } else if (val is List) {
+      mix(0x41);
+      mix(val.length);
+      for (final item in val) {
+        walk(item);
+      }
+    } else if (val is Map) {
+      mix(0x51);
+      mix(val.length);
+      for (final entry in val.entries) {
+        mix(entry.key.hashCode);
+        walk(entry.value);
+      }
+    } else {
+      mix(val.hashCode);
+    }
+  }
+  for (final k in keys) {
+    mix(k.hashCode);
+    walk(j[k]);
+  }
+  return '${h1.toRadixString(16)}:${h2.toRadixString(16)}';
 }

@@ -1922,7 +1922,10 @@ Future<void> showDynamicPropertiesSheet({
             }
 
             if (type == 'text') {
-              final ctrl = textCtrls[name] ?? TextEditingController();
+              final ctrl = textCtrls.putIfAbsent(
+                name,
+                () => TextEditingController(),
+              );
               final isPass = (p['password'] as bool?) ?? false;
               final isMulti = (p['multiline'] as bool?) ?? false;
               return TextField(
@@ -1932,12 +1935,19 @@ Future<void> showDynamicPropertiesSheet({
                 maxLines: isMulti ? 3 : 1,
                 decoration: InputDecoration(labelText: label),
                 onSubmitted: (v) => pushPatch({name: v}),
-                onTapOutside: (_) => pushPatch({name: ctrl.text}),
+                onTapOutside: (_) {
+                  if (ctrl.text != '${localVals[name] ?? ''}') {
+                    pushPatch({name: ctrl.text});
+                  }
+                },
               );
             }
 
             if (type == 'path') {
-              final ctrl = textCtrls[name] ?? TextEditingController();
+              final ctrl = textCtrls.putIfAbsent(
+                name,
+                () => TextEditingController(),
+              );
               const vtuberExtensions = <String, List<String>>{
                 'plugin_path': ['so'],
                 'live2d_file': ['zip'],

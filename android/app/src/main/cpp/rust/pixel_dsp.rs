@@ -288,3 +288,45 @@ pub unsafe extern "C" fn obs_rust_audio_planar_limit(
         r_dst[i] = soft_limit(r_src[i] * g);
     }
 }
+
+/// Converts normalized float32 confidence mask (`[0.0, 1.0]`) to `uint8_t` (`0..255`)
+/// using ARM64 NEON SIMD (8 pixels per iteration) — replaces MediaPipe's 36,864-iter Java loop.
+#[no_mangle]
+pub unsafe extern "C" fn obs_rust_f32_mask_to_u8(
+    src: *const f32,
+    dst: *mut u8,
+    count: usize,
+) {
+    if src.is_null() || dst.is_null() || count == 0 {
+        return;
+    }
+    let mut i = 0usize;
+    #[cfg(target_arch = "aarch64")]
+    {
+        let vscale = vdupq_n_f32(255.0);
+        let vzero = vdupq_n_f32(0.0);
+        let vmax = vdupq_n_f32(255.0);
+        while i + 8 <= count {
+            let f0 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(src.add(i)), vscale), vzero), vmax);
+            let f1 = vminq_f32(vmaxq_f32(vmulq_f32(vld1q_f32(src.add(i + 4)), vscale), vzero), vmax);
+            let u0 = vqmovn_u32(vcvtnq_u32_f32(f0));
+            let u1 = vqmovn_u32(vcvtnq_u32_f32(f1));
+            let u8x8 = vqmovn_u16(vcombine_u16(u0, u1));
+            vst1_u8(dst.add(i), u8x8);
+            i += 8;
+        }
+    }
+    while i < count {
+        let v = *src.add(i);
+        let scaled = if v.is_finite() { v * 255.0 + 0.5 } else { 0.0 };
+        let clamped = if scaled <= 0.0 {
+            0u8
+        } else if scaled >= 255.0 {
+            255u8
+        } else {
+            scaled as u8
+        };
+        *dst.add(i) = clamped;
+        i += 1;
+    }
+}

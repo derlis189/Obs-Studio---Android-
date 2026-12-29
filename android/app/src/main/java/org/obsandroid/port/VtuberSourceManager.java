@@ -40,14 +40,9 @@ import org.json.JSONObject;
 public final class VtuberSourceManager {
     private static final String TAG = "ObsVtuber";
     private static final Handler sMain = new Handler(Looper.getMainLooper());
-    private static final Handler sPngRender;
-    static {
-        android.os.HandlerThread t = new android.os.HandlerThread("OBS-VtuberPng");
-        t.start();
-        sPngRender = new Handler(t.getLooper());
-    }
+    private static final IdleWorkers sPngRender = new IdleWorkers("OBS-VtuberPng");
     private static final java.util.concurrent.ExecutorService sPrepExec =
-        java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+        IdleWorkers.pool(1, r -> {
             Thread t = new Thread(r, "OBS-VtuberPrep");
             t.setDaemon(true);
             return t;

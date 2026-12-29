@@ -52,7 +52,7 @@ struct AndroidRgbaFrame::State {
         GLsync fence{};
         uint64_t revision{}, imported_revision{}, storage_revision{}, imported_storage{};
         uint32_t width{}, height{};
-        bool ready{}, in_flight{}, premultiplied{true};
+        bool ready{}, in_flight{}, writing{}, premultiplied{true};
     };
     std::mutex mutex;
     std::array<Slot, 3> slots;
@@ -156,15 +156,20 @@ bool AndroidRgbaFrame::submit(const uint8_t *pixels, uint32_t w, uint32_t h, uin
 {
     if (!pixels || !w || !h || w > 4096 || h > 4096 || uint64_t(w) * h > 8294400 || stride < w * 4) return false;
     auto &s = *state;
-    std::lock_guard<std::mutex> lock(s.mutex);
     int index = -1;
-    for (int i = 0; i < 3; ++i) {
-        if (i != s.current && !s.slots[i].in_flight) {
-            index = i;
-            if (s.slots[i].ready) break; // Replace pending work instead of growing a queue.
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        for (int i = 0; i < 3; ++i) {
+            if (i != s.current && !s.slots[i].in_flight && !s.slots[i].writing) {
+                index = i;
+                if (s.slots[i].ready) break; // Replace pending work instead of growing a queue.
+            }
         }
+        if (index < 0) { ++busy_drops; return false; }
+        s.slots[index].writing = true;
+        s.slots[index].ready = false;
     }
-    if (index < 0) { ++busy_drops; return false; }
+    // Perform Gralloc allocation/lock and full-frame copy completely lock-free so obs_graphics_thread never stalls.
     auto &slot = s.slots[index];
     if (!slot.buffer || slot.width != w || slot.height != h) {
         if (slot.buffer) AHardwareBuffer_release(slot.buffer);
@@ -199,8 +204,12 @@ bool AndroidRgbaFrame::submit(const uint8_t *pixels, uint32_t w, uint32_t h, uin
             std::memcpy(slot.fallback.data() + size_t(y) * w * 4, pixels + size_t(flip ? h - 1 - y : y) * stride, size_t(w) * 4);
 #endif
     }
-    slot.revision = ++s.next_revision;
-    slot.ready = true;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        slot.revision = ++s.next_revision;
+        slot.writing = false;
+        slot.ready = true;
+    }
     s.width.store(w); s.height.store(h);
     ++submitted;
     return true;
@@ -226,36 +235,40 @@ bool AndroidRgbaFrame::submitBitmap(JNIEnv *env, jobject bitmap, bool paired, bo
 void AndroidRgbaFrame::render(uint32_t display_width, uint32_t display_height)
 {
     auto &s = *state;
-    std::lock_guard<std::mutex> lock(s.mutex);
-    for (auto &slot : s.slots) {
-        if (!slot.in_flight || !slot.fence) continue;
-        const GLenum wait = glClientWaitSync(slot.fence, 0, 0);
-        if (wait == GL_WAIT_FAILED) {
-            // Complete prior reads before recycling a slot whose fence cannot be queried.
-            glFinish();
-            blog(LOG_WARNING, "[android-rgba] Fence wait failed; recovered slot synchronously");
+    int draw_idx = -1;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        for (auto &slot : s.slots) {
+            if (!slot.in_flight || !slot.fence) continue;
+            const GLenum wait = glClientWaitSync(slot.fence, 0, 0);
+            if (wait == GL_WAIT_FAILED) {
+                // Complete prior reads before recycling a slot whose fence cannot be queried.
+                glFinish();
+                blog(LOG_WARNING, "[android-rgba] Fence wait failed; recovered slot synchronously");
+            }
+            if (wait == GL_ALREADY_SIGNALED || wait == GL_CONDITION_SATISFIED || wait == GL_WAIT_FAILED) {
+                glDeleteSync(slot.fence); slot.fence = nullptr; slot.in_flight = false;
+            }
         }
-        if (wait == GL_ALREADY_SIGNALED || wait == GL_CONDITION_SATISFIED || wait == GL_WAIT_FAILED) {
-            glDeleteSync(slot.fence); slot.fence = nullptr; slot.in_flight = false;
+        int newest = -1;
+        for (int i = 0; i < 3; ++i)
+            if (s.slots[i].ready && !s.slots[i].writing &&
+                (newest < 0 || s.slots[i].revision > s.slots[newest].revision)) newest = i;
+        if (newest >= 0 && s.import(s.slots[newest])) {
+            // submit() excludes s.current under s.mutex; a fence after its last draw covers prior reads.
+            if (s.current >= 0 && s.sampled) {
+                auto &old = s.slots[s.current];
+                old.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+                old.in_flight = old.fence != nullptr;
+                if (!old.fence) glFinish();
+            }
+            s.sampled = false;
+            s.current = newest;
+            for (auto &slot : s.slots) if (!slot.writing) slot.ready = false;
         }
+        draw_idx = s.current;
     }
-    int newest = -1;
-    for (int i = 0; i < 3; ++i)
-        if (s.slots[i].ready && (newest < 0 || s.slots[i].revision > s.slots[newest].revision)) newest = i;
-    if (newest >= 0 && s.import(s.slots[newest])) {
-        // submit() excludes the current slot under this mutex. A single fence
-        // after its last draw covers all prior reads on OBS's graphics context.
-        if (s.current >= 0 && s.sampled) {
-            auto &old = s.slots[s.current];
-            old.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-            old.in_flight = old.fence != nullptr;
-            if (!old.fence) glFinish();
-        }
-        s.sampled = false;
-        s.current = newest;
-        for (auto &slot : s.slots) slot.ready = false;
-    }
-    if (s.current < 0) return;
+    if (draw_idx < 0) return;
     if (!s.effect_attempted) {
         s.effect_attempted = true;
         char *path = obs_find_data_file("default.effect");
@@ -265,7 +278,7 @@ void AndroidRgbaFrame::render(uint32_t display_width, uint32_t display_height)
         bfree(error); bfree(path);
     }
     if (!s.effect) return;
-    auto &slot = s.slots[s.current];
+    auto &slot = s.slots[draw_idx];
     const bool linear = gs_get_linear_srgb();
     const bool previous = gs_framebuffer_srgb_enabled();
     gs_enable_framebuffer_srgb(linear);
@@ -276,7 +289,10 @@ void AndroidRgbaFrame::render(uint32_t display_width, uint32_t display_height)
         gs_draw_sprite(slot.texture, 0, display_width ? display_width : slot.width,
                        display_height ? display_height : slot.height);
     gs_enable_framebuffer_srgb(previous);
-    s.sampled = true;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.current == draw_idx) s.sampled = true;
+    }
     /* Do not call glFlush() mid-scene: on ANGLE Vulkan it splits the active
      * render pass and forces an extra vkQueueSubmit + GMEM store/load per source.
      * OBS's end-of-frame gs_flush()/eglSwapBuffers submits the fence cleanly. */

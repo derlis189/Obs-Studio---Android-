@@ -4,9 +4,9 @@ get_filename_component(PORT_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../../.." ABSO
 include("${PORT_ROOT}/android/cmake/ObsPgo.cmake")
 add_library(obs-gpu-sync SHARED android-gpu-sync.cpp)
 target_compile_features(obs-gpu-sync PRIVATE cxx_std_17)
-target_compile_options(obs-gpu-sync PRIVATE -ffunction-sections -fdata-sections)
+target_compile_options(obs-gpu-sync PRIVATE -O3 -flto=thin -ffunction-sections -fdata-sections)
 target_link_libraries(obs-gpu-sync PRIVATE EGL GLESv3)
-target_link_options(obs-gpu-sync PRIVATE -Wl,--gc-sections -Wl,--icf=safe -Wl,--no-undefined -Wl,-z,max-page-size=16384)
+target_link_options(obs-gpu-sync PRIVATE -flto=thin -Wl,--gc-sections -Wl,--icf=safe -Wl,--no-undefined -Wl,-z,max-page-size=16384)
 add_library(obs-graphics-probe SHARED android-graphics-probe.cpp)
 target_compile_features(obs-graphics-probe PRIVATE cxx_std_17)
 target_compile_options(obs-graphics-probe PRIVATE -ffunction-sections -fdata-sections)
@@ -21,7 +21,26 @@ add_library(obs-android-jni SHARED obs-jni.cpp obs-session.cpp obs-flutter-engin
 target_compile_features(obs-android-jni PRIVATE cxx_std_17)
 target_sources(obs-android-jni PRIVATE android-localvocal.cpp)
 target_sources(obs-android-jni PRIVATE android-alpha.cpp android-audio-simd.cpp)
-set_source_files_properties(android-alpha.cpp android-audio-simd.cpp PROPERTIES COMPILE_OPTIONS "-O3")
+set_source_files_properties(
+    android-alpha.cpp
+    android-audio-simd.cpp
+    android-ahb-sink.cpp
+    android-rgba-frame.cpp
+    android-encoders.cpp
+    android-sources.cpp
+    android-multistream.cpp
+    android-hw-video.cpp
+    android-uvc.cpp
+    android-browser.cpp
+    android-bg-removal-filter.cpp
+    android-move-transition.cpp
+    android-ffmpeg-output.cpp
+    android-srt.cpp
+    android-ndi.cpp
+    obs-flutter-engine.cpp
+    obs-session.cpp
+    PROPERTIES COMPILE_OPTIONS "-O3;-fomit-frame-pointer"
+)
 option(OBS_RUST_LEVELS "Rust/NEON PCM16 levels on Android ARM64" OFF)
 set(OBS_RUST_MEDIA "AUTO" CACHE STRING "Enable ARM64 Rust audio, CPU camera and core kernels (ON/OFF/AUTO)")
 find_program(OBS_RUSTC rustc HINTS "${PORT_ROOT}/out/rust-ab/tool/bin" NO_CMAKE_FIND_ROOT_PATH)

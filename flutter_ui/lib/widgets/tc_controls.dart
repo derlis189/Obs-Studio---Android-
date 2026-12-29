@@ -71,11 +71,21 @@ class ProductionConsoleMattePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final path = Path()
-      ..addRect(Offset.zero & size)
-      ..addRect(programFrame)
-      ..fillType = PathFillType.evenOdd;
-    canvas.drawPath(path, Paint()..color = color);
+    final paint = Paint()..color = color;
+    final top = programFrame.top.clamp(0.0, size.height);
+    final bottom = programFrame.bottom.clamp(0.0, size.height);
+    final left = programFrame.left.clamp(0.0, size.width);
+    final right = programFrame.right.clamp(0.0, size.width);
+    if (top > 0) canvas.drawRect(Rect.fromLTRB(0, 0, size.width, top), paint);
+    if (bottom < size.height) {
+      canvas.drawRect(Rect.fromLTRB(0, bottom, size.width, size.height), paint);
+    }
+    if (left > 0 && bottom > top) {
+      canvas.drawRect(Rect.fromLTRB(0, top, left, bottom), paint);
+    }
+    if (right < size.width && bottom > top) {
+      canvas.drawRect(Rect.fromLTRB(right, top, size.width, bottom), paint);
+    }
   }
 
   @override
@@ -285,8 +295,9 @@ class _TcProgramLoadingSkeletonState extends State<TcProgramLoadingSkeleton>
 
   @override
   Widget build(BuildContext context) {
-    return IgnorePointer(
-      child: ColoredBox(
+    return RepaintBoundary(
+      child: IgnorePointer(
+        child: ColoredBox(
         color: const Color(0xFF080808),
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -361,6 +372,7 @@ class _TcProgramLoadingSkeletonState extends State<TcProgramLoadingSkeleton>
           },
         ),
       ),
+    ),
     );
   }
 
@@ -428,8 +440,9 @@ class TcStreamStatusOverlay extends StatelessWidget {
       left: 8,
       right: 8,
       top: 6,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: RepaintBoundary(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
         children: [
           Center(
             child: FittedBox(
@@ -877,6 +890,7 @@ class TcStreamStatusOverlay extends StatelessWidget {
             ],
           ],
         ],
+      ),
       ),
     );
   }
@@ -1347,11 +1361,12 @@ class TcAudioLevelIndicator extends StatefulWidget {
 }
 
 class _TcAudioLevelIndicatorState extends State<TcAudioLevelIndicator> {
+  final Stopwatch _clock = Stopwatch()..start();
   double _peakL = 0.0;
   double _peakR = 0.0;
-  DateTime _holdL = DateTime.now();
-  DateTime _holdR = DateTime.now();
-  DateTime? _silenceStart;
+  int _holdUntilL = 0;
+  int _holdUntilR = 0;
+  int? _silenceStartMs;
   bool _silenceAlert = false;
 
   static const _green = Color(0xFF00E676);
@@ -1361,36 +1376,36 @@ class _TcAudioLevelIndicatorState extends State<TcAudioLevelIndicator> {
   @override
   void didUpdateWidget(TcAudioLevelIndicator oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final now = DateTime.now();
+    final nowMs = _clock.elapsedMilliseconds;
     final rawL = (widget.levelL ?? widget.level).clamp(0.0, 1.0).toDouble();
     final rawR = (widget.levelR ?? widget.level).clamp(0.0, 1.0).toDouble();
 
     if (rawL >= _peakL) {
       _peakL = rawL;
-      _holdL = now.add(const Duration(milliseconds: 1400));
-    } else if (now.isAfter(_holdL)) {
+      _holdUntilL = nowMs + 1400;
+    } else if (nowMs >= _holdUntilL) {
       _peakL = math.max(rawL, _peakL - 0.035);
     }
 
     if (rawR >= _peakR) {
       _peakR = rawR;
-      _holdR = now.add(const Duration(milliseconds: 1400));
-    } else if (now.isAfter(_holdR)) {
+      _holdUntilR = nowMs + 1400;
+    } else if (nowMs >= _holdUntilR) {
       _peakR = math.max(rawR, _peakR - 0.035);
     }
 
     if (widget.isLiveOrRecording && !widget.muted && widget.hasInput) {
       if (rawL < 0.005 && rawR < 0.005) {
-        _silenceStart ??= now;
-        if (now.difference(_silenceStart!).inSeconds >= 5) {
+        _silenceStartMs ??= nowMs;
+        if (nowMs - _silenceStartMs! >= 5000) {
           _silenceAlert = true;
         }
       } else {
-        _silenceStart = null;
+        _silenceStartMs = null;
         _silenceAlert = false;
       }
     } else {
-      _silenceStart = null;
+      _silenceStartMs = null;
       _silenceAlert = false;
     }
   }
@@ -1442,17 +1457,17 @@ class _TcAudioLevelIndicatorState extends State<TcAudioLevelIndicator> {
         ? 'Audio silenciado · Toca para activar · Mantén para Mezclador'
         : 'VU Estéreo · Toca para silenciar · Mantén para Mezclador';
 
-    return Tooltip(
-      message: tooltip,
-      child: GestureDetector(
-        onTap: widget.onTapMute,
-        onLongPress: widget.onTapMixer,
-        onDoubleTap: widget.onTapMixer,
-        child: AnimatedContainer(
-          key: const ValueKey('audio-level-indicator'),
-          duration: const Duration(milliseconds: 120),
-          width: widget.vertical ? 34 : 112,
-          height: widget.vertical ? 148 : 28,
+    return RepaintBoundary(
+      child: Tooltip(
+        message: tooltip,
+        child: GestureDetector(
+          onTap: widget.onTapMute,
+          onLongPress: widget.onTapMixer,
+          onDoubleTap: widget.onTapMixer,
+          child: Container(
+            key: const ValueKey('audio-level-indicator'),
+            width: widget.vertical ? 34 : 112,
+            height: widget.vertical ? 148 : 28,
           padding: widget.vertical
               ? const EdgeInsets.symmetric(horizontal: 3, vertical: 5)
               : const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
@@ -1568,6 +1583,7 @@ class _TcAudioLevelIndicatorState extends State<TcAudioLevelIndicator> {
                     ),
                   ],
                 ),
+          ),
         ),
       ),
     );
@@ -1598,6 +1614,10 @@ class _TcStereoVuPainter extends CustomPainter {
   static const _green = Color(0xFF00E676);
   static const _amber = Color(0xFFFFB300);
   static const _red = Color(0xFFFF334B);
+  static final Paint _troughPaint = Paint();
+  static final Paint _litPaint = Paint();
+  static final Paint _unlitPaint = Paint();
+  static final Paint _peakPaint = Paint();
 
   Color _meterColor(double val) {
     if (val >= 0.88) return _red;
@@ -1624,21 +1644,25 @@ class _TcStereoVuPainter extends CustomPainter {
     );
     const channelHeight = 5.0;
     final topOffset = math.max(0.0, (size.height - (channelHeight * 2 + 2)) / 2);
-    final trough = troughColor ?? const Color(0x801B1D26);
-    final unlit = unlitColor ?? const Color(0x40303642);
-    final troughPaint = Paint()..color = trough;
+    _troughPaint.color = troughColor ?? const Color(0x801B1D26);
+    _unlitPaint.color = unlitColor ?? const Color(0x40303642);
 
-    for (final y in [topOffset, topOffset + channelHeight + 2]) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(0, y, size.width, channelHeight),
-          const Radius.circular(2),
-        ),
-        troughPaint,
-      );
-    }
-    _drawHBar(canvas, topOffset, channelHeight, levelL, peakL, barCount, barWidth, gap, unlit);
-    _drawHBar(canvas, topOffset + channelHeight + 2, channelHeight, levelR, peakR, barCount, barWidth, gap, unlit);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(0, topOffset, size.width, channelHeight),
+        const Radius.circular(2),
+      ),
+      _troughPaint,
+    );
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(0, topOffset + channelHeight + 2, size.width, channelHeight),
+        const Radius.circular(2),
+      ),
+      _troughPaint,
+    );
+    _drawHBar(canvas, topOffset, channelHeight, levelL, peakL, barCount, barWidth, gap);
+    _drawHBar(canvas, topOffset + channelHeight + 2, channelHeight, levelR, peakR, barCount, barWidth, gap);
   }
 
   void _drawHBar(
@@ -1650,18 +1674,14 @@ class _TcStereoVuPainter extends CustomPainter {
     int barCount,
     double barWidth,
     double gap,
-    Color unlit,
   ) {
-    final litColor = _meterColor(level);
+    _litPaint.color = _meterColor(level);
     for (var i = 0; i < barCount; i++) {
       final threshold = (i + 1) / barCount;
       final x = i * (barWidth + gap);
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(x, top, barWidth, height),
-          const Radius.circular(1),
-        ),
-        Paint()..color = active && level >= threshold ? litColor : unlit,
+      canvas.drawRect(
+        Rect.fromLTWH(x, top, barWidth, height),
+        active && level >= threshold ? _litPaint : _unlitPaint,
       );
     }
     if (active && peak > 0.05) {
@@ -1669,13 +1689,8 @@ class _TcStereoVuPainter extends CustomPainter {
       final peakX = (peak.clamp(0.0, 1.0) * totalW)
           .clamp(0.0, math.max(0.0, totalW - 1.2))
           .toDouble();
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(peakX, top, 1.2, height),
-          const Radius.circular(0.6),
-        ),
-        Paint()..color = peak >= 0.88 ? _red : (peak >= 0.70 ? _amber : Colors.white),
-      );
+      _peakPaint.color = peak >= 0.88 ? _red : (peak >= 0.70 ? _amber : Colors.white);
+      canvas.drawRect(Rect.fromLTWH(peakX, top, 1.2, height), _peakPaint);
     }
   }
 
@@ -1686,29 +1701,25 @@ class _TcStereoVuPainter extends CustomPainter {
     const channelWidth = 5.5;
     final leftOffset = math.max(0.0, (size.width - (channelWidth * 2 + centerGap)) / 2);
     final segH = math.max(0.5, (size.height - gap * (barCount - 1)) / barCount);
-    final trough = troughColor ?? const Color(0x801B1D26);
-    final unlit = unlitColor ?? const Color(0x60303642);
-    final troughPaint = Paint()..color = trough;
+    _troughPaint.color = troughColor ?? const Color(0x801B1D26);
+    _unlitPaint.color = unlitColor ?? const Color(0x60303642);
 
-    canvas.save();
-    canvas.clipRect(Offset.zero & size);
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTWH(leftOffset, 0, channelWidth, size.height),
         const Radius.circular(2.5),
       ),
-      troughPaint,
+      _troughPaint,
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(
         Rect.fromLTWH(leftOffset + channelWidth + centerGap, 0, channelWidth, size.height),
         const Radius.circular(2.5),
       ),
-      troughPaint,
+      _troughPaint,
     );
-    _drawVBar(canvas, leftOffset, channelWidth, levelL, peakL, barCount, segH, gap, size.height, unlit);
-    _drawVBar(canvas, leftOffset + channelWidth + centerGap, channelWidth, levelR, peakR, barCount, segH, gap, size.height, unlit);
-    canvas.restore();
+    _drawVBar(canvas, leftOffset, channelWidth, levelL, peakL, barCount, segH, gap, size.height);
+    _drawVBar(canvas, leftOffset + channelWidth + centerGap, channelWidth, levelR, peakR, barCount, segH, gap, size.height);
   }
 
   void _drawVBar(
@@ -1721,33 +1732,24 @@ class _TcStereoVuPainter extends CustomPainter {
     double segH,
     double gap,
     double totalH,
-    Color unlit,
   ) {
-    final litColor = _meterColor(level);
+    _litPaint.color = _meterColor(level);
     for (var i = 0; i < barCount; i++) {
       final threshold = (i + 1) / barCount;
       final y = (totalH - segH - i * (segH + gap))
           .clamp(0.0, math.max(0.0, totalH - segH))
           .toDouble();
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(left, y, width, segH),
-          const Radius.circular(1),
-        ),
-        Paint()..color = active && level >= threshold ? litColor : unlit,
+      canvas.drawRect(
+        Rect.fromLTWH(left, y, width, segH),
+        active && level >= threshold ? _litPaint : _unlitPaint,
       );
     }
     if (active && peak > 0.05) {
       final peakY = (totalH - (peak.clamp(0.0, 1.0) * totalH))
           .clamp(0.0, math.max(0.0, totalH - 1.2))
           .toDouble();
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(left, peakY, width, 1.2),
-          const Radius.circular(0.6),
-        ),
-        Paint()..color = peak >= 0.88 ? _red : (peak >= 0.70 ? _amber : Colors.white),
-      );
+      _peakPaint.color = peak >= 0.88 ? _red : (peak >= 0.70 ? _amber : Colors.white);
+      canvas.drawRect(Rect.fromLTWH(left, peakY, width, 1.2), _peakPaint);
     }
   }
 
@@ -1943,6 +1945,10 @@ class _SingleLedBarPainter extends CustomPainter {
   static const _green = Color(0xFF00E676);
   static const _amber = Color(0xFFFFB300);
   static const _red = Color(0xFFFF334B);
+  static final Paint _troughPaint = Paint();
+  static final Paint _litPaint = Paint();
+  static final Paint _unlitPaint = Paint();
+  static final Paint _peakPaint = Paint();
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1950,22 +1956,21 @@ class _SingleLedBarPainter extends CustomPainter {
     final barCount = size.width < 100 ? 18 : 26;
     const gap = 1.2;
     final barW = math.max(1.0, (size.width - gap * (barCount - 1)) / barCount);
+    _troughPaint.color = trough;
+    _unlitPaint.color = unlit;
     canvas.drawRRect(
       RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(1.6)),
-      Paint()..color = trough,
+      _troughPaint,
     );
-    final activeColor = level >= 0.88
+    _litPaint.color = level >= 0.88
         ? _red
         : (level >= 0.70 ? _amber : _green);
     for (var i = 0; i < barCount; i++) {
       final threshold = (i + 1) / barCount;
       final x = i * (barW + gap);
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(x, 0, barW, size.height),
-          const Radius.circular(0.8),
-        ),
-        Paint()..color = !muted && level >= threshold ? activeColor : unlit,
+      canvas.drawRect(
+        Rect.fromLTWH(x, 0, barW, size.height),
+        !muted && level >= threshold ? _litPaint : _unlitPaint,
       );
     }
     if (!muted && peak > 0.05) {
@@ -1973,13 +1978,8 @@ class _SingleLedBarPainter extends CustomPainter {
       final peakX = (peak.clamp(0.0, 1.0) * totalW)
           .clamp(0.0, math.max(0.0, totalW - 1.2))
           .toDouble();
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(peakX, 0, 1.2, size.height),
-          const Radius.circular(0.6),
-        ),
-        Paint()..color = peak >= 0.88 ? _red : (peak >= 0.70 ? _amber : Colors.white),
-      );
+      _peakPaint.color = peak >= 0.88 ? _red : (peak >= 0.70 ? _amber : Colors.white);
+      canvas.drawRect(Rect.fromLTWH(peakX, 0, 1.2, size.height), _peakPaint);
     }
   }
 

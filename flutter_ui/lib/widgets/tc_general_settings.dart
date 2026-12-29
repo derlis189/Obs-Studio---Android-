@@ -147,7 +147,6 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
       server: _serverCtrl.text,
       key: _keyCtrl.text,
     );
-    setState(() {});
   }
 
   void _selectStreamPlatform(StreamPlatformPreset p) {
@@ -549,38 +548,42 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         label: const Text('Multistream'),
                       ),
                       children: [
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: [
-                            for (final p in kStreamPlatforms)
-                              Builder(
-                                builder: (_) {
-                                  final selected = _cfg.platform == p.id;
-                                  final hasSaved = selected
-                                      ? (_serverCtrl.text.trim().isNotEmpty ||
-                                            _keyCtrl.text.trim().isNotEmpty)
-                                      : _cfg.hasSavedProfile(p.id);
-                                  return ChoiceChip(
-                                    key: ValueKey('settings-platform-${p.id}'),
-                                    avatar: Icon(
-                                      hasSaved
-                                          ? Icons.check_circle_rounded
-                                          : p.icon,
-                                      size: 15,
-                                      color: hasSaved
-                                          ? const Color(0xFF37D247)
-                                          : (selected
-                                                ? palette.accent
-                                                : p.accent),
-                                    ),
-                                    label: Text(p.label),
-                                    selected: selected,
-                                    onSelected: (_) => _selectStreamPlatform(p),
-                                  );
-                                },
-                              ),
-                          ],
+                        ListenableBuilder(
+                          listenable: Listenable.merge([_serverCtrl, _keyCtrl]),
+                          builder: (_, _) => Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final p in kStreamPlatforms)
+                                Builder(
+                                  builder: (_) {
+                                    final selected = _cfg.platform == p.id;
+                                    final hasSaved = selected
+                                        ? (_serverCtrl.text.trim().isNotEmpty ||
+                                              _keyCtrl.text.trim().isNotEmpty)
+                                        : _cfg.hasSavedProfile(p.id);
+                                    return ChoiceChip(
+                                      key: ValueKey('settings-platform-${p.id}'),
+                                      avatar: Icon(
+                                        hasSaved
+                                            ? Icons.check_circle_rounded
+                                            : p.icon,
+                                        size: 15,
+                                        color: hasSaved
+                                            ? const Color(0xFF37D247)
+                                            : (selected
+                                                  ? palette.accent
+                                                  : p.accent),
+                                      ),
+                                      label: Text(p.label),
+                                      selected: selected,
+                                      onSelected: (_) =>
+                                          _selectStreamPlatform(p),
+                                    );
+                                  },
+                                ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 8),
                         Text(
@@ -602,42 +605,49 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                             hintText: presetForId(_cfg.platform).serverHint,
                           ),
                         ),
-                        if (_serverCtrl.text.trim().isEmpty &&
-                            presetForId(_cfg.platform).hasOfficialServer)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 4),
-                            child: Align(
-                              alignment: Alignment.centerLeft,
-                              child: TextButton.icon(
-                                key: const ValueKey(
-                                  'settings-fill-official-server',
-                                ),
-                                style: TextButton.styleFrom(
-                                  visualDensity: VisualDensity.compact,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
+                        ListenableBuilder(
+                          listenable: _serverCtrl,
+                          builder: (_, _) {
+                            if (_serverCtrl.text.trim().isNotEmpty ||
+                                !presetForId(_cfg.platform).hasOfficialServer) {
+                              return const SizedBox.shrink();
+                            }
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: TextButton.icon(
+                                  key: const ValueKey(
+                                    'settings-fill-official-server',
+                                  ),
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                  ),
+                                  onPressed: () {
+                                    final official = presetForId(
+                                      _cfg.platform,
+                                    ).defaultServer;
+                                    _serverCtrl.value = TextEditingValue(
+                                      text: official,
+                                      selection: TextSelection.collapsed(
+                                        offset: official.length,
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(Icons.bolt_rounded, size: 15),
+                                  label: Text(
+                                    'Usar servidor oficial de ${presetForId(_cfg.platform).label}',
+                                    style: const TextStyle(fontSize: 11.5),
                                   ),
                                 ),
-                                onPressed: () {
-                                  final official = presetForId(
-                                    _cfg.platform,
-                                  ).defaultServer;
-                                  _serverCtrl.value = TextEditingValue(
-                                    text: official,
-                                    selection: TextSelection.collapsed(
-                                      offset: official.length,
-                                    ),
-                                  );
-                                },
-                                icon: const Icon(Icons.bolt_rounded, size: 15),
-                                label: Text(
-                                  'Usar servidor oficial de ${presetForId(_cfg.platform).label}',
-                                  style: const TextStyle(fontSize: 11.5),
-                                ),
                               ),
-                            ),
-                          ),
+                            );
+                          },
+                        ),
                         const SizedBox(height: 10),
                         TextField(
                           key: const ValueKey('settings-stream-key'),
@@ -659,35 +669,41 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                             ),
                           ),
                         ),
-                        if (_serverCtrl.text.trim().isNotEmpty ||
-                            _keyCtrl.text.trim().isNotEmpty)
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: TextButton.icon(
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                foregroundColor: palette.textSecondary,
+                        ListenableBuilder(
+                          listenable: Listenable.merge([_serverCtrl, _keyCtrl]),
+                          builder: (_, _) {
+                            if (_serverCtrl.text.trim().isEmpty &&
+                                _keyCtrl.text.trim().isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            return Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  visualDensity: VisualDensity.compact,
+                                  foregroundColor: palette.textSecondary,
+                                ),
+                                onPressed: () {
+                                  _serverCtrl.clear();
+                                  _keyCtrl.clear();
+                                  _cfg.setProfile(
+                                    _cfg.platform,
+                                    server: '',
+                                    key: '',
+                                  );
+                                },
+                                icon: const Icon(
+                                  Icons.delete_outline_rounded,
+                                  size: 15,
+                                ),
+                                label: Text(
+                                  'Limpiar ${presetForId(_cfg.platform).label}',
+                                  style: const TextStyle(fontSize: 11.5),
+                                ),
                               ),
-                              onPressed: () {
-                                _serverCtrl.clear();
-                                _keyCtrl.clear();
-                                _cfg.setProfile(
-                                  _cfg.platform,
-                                  server: '',
-                                  key: '',
-                                );
-                                setState(() {});
-                              },
-                              icon: const Icon(
-                                Icons.delete_outline_rounded,
-                                size: 15,
-                              ),
-                              label: Text(
-                                'Limpiar ${presetForId(_cfg.platform).label}',
-                                style: const TextStyle(fontSize: 11.5),
-                              ),
-                            ),
-                          ),
+                            );
+                          },
+                        ),
                         if (_cfg.platform == 'hls_lan' && _hlsBaseUrl.isNotEmpty) ...[
                           const SizedBox(height: 6),
                           Container(

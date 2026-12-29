@@ -87,50 +87,36 @@ final class Rfc6455Transport {
         hdr[1] = (byte) b1;
         if (hdrTotal > 2 && !readFully(in, hdr, 2, hdrTotal - 2)) return null;
 
-        int opcode;
-        boolean fin;
+        // Parse 2-14 byte RFC 6455 header directly in Java (avoids per-frame JNI hop + long[5] alloc).
+        int opcode = b0 & 0x0F;
+        boolean fin = (b0 & 0x80) != 0;
         long len;
-        int maskLe = 0;
-        long[] info = new long[5];
-        int st = -2;
-        try {
-            st = NativeBridge.rustWsParseHeader(hdr, hdrTotal, maxFrameBytes, requireMask, info);
-        } catch (LinkageError ignored) {}
-        if (st == -1) {
-            throw new IOException("Invalid or unsupported WebSocket frame");
-        } else if (st == 1) {
-            opcode = (int) info[0];
-            fin = info[1] != 0;
-            len = info[3];
-            maskLe = (int) info[4];
+        int pos = 2;
+        if (shortLen == 126) {
+            len = ((hdr[2] & 0xFF) << 8) | (hdr[3] & 0xFF);
+            pos = 4;
+        } else if (shortLen == 127) {
+            len = 0;
+            for (int i = 0; i < 8; ++i) len = (len << 8) | (hdr[2 + i] & 0xFFL);
+            pos = 10;
         } else {
-            opcode = b0 & 0x0F;
-            fin = (b0 & 0x80) != 0;
-            int pos = 2;
-            if (shortLen == 126) {
-                len = ((hdr[2] & 0xFF) << 8) | (hdr[3] & 0xFF);
-                pos = 4;
-            } else if (shortLen == 127) {
-                len = 0;
-                for (int i = 0; i < 8; ++i) len = (len << 8) | (hdr[2 + i] & 0xFFL);
-                pos = 10;
-            } else {
-                len = shortLen;
-            }
-            if ((b0 & 0x70) != 0 || (requireMask && !masked) || len < 0 || len > maxFrameBytes
-                    || (opcode >= 8 && (len > 125 || !fin))) {
-                throw new IOException("Invalid or unsupported WebSocket frame");
-            }
-            if (masked) {
-                maskLe = (hdr[pos] & 0xFF) | ((hdr[pos + 1] & 0xFF) << 8)
-                        | ((hdr[pos + 2] & 0xFF) << 16) | ((hdr[pos + 3] & 0xFF) << 24);
-            }
+            len = shortLen;
+        }
+        if ((b0 & 0x70) != 0 || (requireMask && !masked) || len < 0 || len > maxFrameBytes
+                || (opcode >= 8 && (len > 125 || !fin))) {
+            throw new IOException("Invalid or unsupported WebSocket frame");
+        }
+        int maskLe = 0;
+        if (masked) {
+            maskLe = (hdr[pos] & 0xFF) | ((hdr[pos + 1] & 0xFF) << 8)
+                    | ((hdr[pos + 2] & 0xFF) << 16) | ((hdr[pos + 3] & 0xFF) << 24);
         }
         byte[] payload = len == 0 ? new byte[0] : new byte[(int) len];
         if (len > 0 && !readFully(in, payload, 0, (int) len)) return null;
         if (masked && payload.length > 0) {
             boolean unmasked = false;
-            if (payload.length >= 64) {
+            // Only cross JNI for >= 4 KB payloads where NEON outweighs GetByteArrayElements cost.
+            if (payload.length >= 4096) {
                 try {
                     unmasked = NativeBridge.rustWsMaskInplace(payload, payload.length, maskLe);
                 } catch (LinkageError fallback) {

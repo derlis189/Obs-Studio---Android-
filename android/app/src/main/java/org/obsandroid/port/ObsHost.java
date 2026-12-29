@@ -47,7 +47,19 @@ public final class ObsHost {
     private static java.util.function.Consumer<String> sDirectoryResult;
     private static java.util.function.Consumer<String> sBiblePickResult;
     private static final ExecutorService RECORDING_EXPORT_EXECUTOR =
-        Executors.newSingleThreadExecutor(r -> new Thread(r, "flutter-rec-publish"));
+        IdleWorkers.pool(1, r -> new Thread(r, "flutter-rec-publish"));
+    private static final ExecutorService PSS_SAMPLER_EXECUTOR =
+        IdleWorkers.pool(1, r -> new Thread(r, "obs-pss-sampler"));
+    private static final long PSS_SAMPLE_INTERVAL_MS = 30000L;
+    private static final java.util.concurrent.atomic.AtomicBoolean sBatteryReceiverRegistered =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static final java.util.concurrent.atomic.AtomicBoolean sPssSampling =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile int sCachedBatteryPct = -1;
+    private static volatile float sCachedBatteryTempC = 0f;
+    private static volatile boolean sCachedBatteryCharging = false;
+    private static volatile long sCachedPssMb = -1L;
+    private static volatile long sLastPssSampleMs = 0L;
     private static volatile Activity sActivity;
     private static volatile Context sAppCtx;
     private static volatile String sPendingCamDevice = "default";
@@ -484,39 +496,91 @@ public final class ObsHost {
         return json;
     }
 
+    private static void updateBatteryFromIntent(Intent bi) {
+        if (bi == null) return;
+        int lvl = bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+        int scale = bi.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
+        if (lvl >= 0 && scale > 0) sCachedBatteryPct = Math.round(lvl * 100f / scale);
+        int t = bi.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0);
+        if (t > 0) sCachedBatteryTempC = t / 10.0f;
+        int st = bi.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1);
+        sCachedBatteryCharging = (st == android.os.BatteryManager.BATTERY_STATUS_CHARGING
+            || st == android.os.BatteryManager.BATTERY_STATUS_FULL);
+    }
+
+    private static void ensureBatteryReceiver(Context ctx) {
+        if (ctx == null || !sBatteryReceiverRegistered.compareAndSet(false, true)) return;
+        try {
+            Context appCtx = ctx.getApplicationContext();
+            android.content.BroadcastReceiver receiver = new android.content.BroadcastReceiver() {
+                @Override public void onReceive(Context c, Intent intent) {
+                    updateBatteryFromIntent(intent);
+                }
+            };
+            Intent sticky = appCtx.registerReceiver(
+                receiver, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            updateBatteryFromIntent(sticky);
+        } catch (Throwable ignored) {
+            sBatteryReceiverRegistered.set(false);
+        }
+    }
+
+    private static long readFastRssMb() {
+        try (java.io.BufferedReader br = new java.io.BufferedReader(
+                new java.io.FileReader("/proc/self/statm"), 128)) {
+            String line = br.readLine();
+            if (line != null) {
+                String[] parts = line.trim().split("\\s+");
+                if (parts.length >= 2) {
+                    long rssPages = Long.parseLong(parts[1]);
+                    long pageSize = android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE);
+                    if (pageSize <= 0) pageSize = 4096L;
+                    return (rssPages * pageSize) / 1048576L;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 0L;
+    }
+
+    private static long getProcessPssMbAsync() {
+        long now = SystemClock.elapsedRealtime();
+        long cached = sCachedPssMb;
+        if ((cached < 0 || now - sLastPssSampleMs >= PSS_SAMPLE_INTERVAL_MS)
+                && sPssSampling.compareAndSet(false, true)) {
+            PSS_SAMPLER_EXECUTOR.execute(() -> {
+                try {
+                    android.os.Debug.MemoryInfo processMemory = new android.os.Debug.MemoryInfo();
+                    android.os.Debug.getMemoryInfo(processMemory);
+                    sCachedPssMb = processMemory.getTotalPss() / 1024L;
+                    sLastPssSampleMs = SystemClock.elapsedRealtime();
+                } catch (Throwable ignored) {
+                } finally {
+                    sPssSampling.set(false);
+                }
+            });
+        }
+        return cached >= 0 ? cached : readFastRssMb();
+    }
+
     private static String sampleDeviceHealth(Context ctx, String screenCapture) {
-        int thermal = 0, battery = -1;
-        float tempC = 0f;
-        boolean charging = false;
+        int thermal = 0;
         if (ctx != null) {
+            ensureBatteryReceiver(ctx);
             try {
                 if (Build.VERSION.SDK_INT >= 29) {
                     android.os.PowerManager pm = (android.os.PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
                     if (pm != null) thermal = pm.getCurrentThermalStatus();
                 }
             } catch (Throwable ignored) {}
-            try {
-                Intent bi = ctx.registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-                if (bi != null) {
-                    int lvl = bi.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
-                    int scale = bi.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100);
-                    if (lvl >= 0 && scale > 0) battery = Math.round(lvl * 100f / scale);
-                    int t = bi.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0);
-                    if (t > 0) tempC = t / 10.0f;
-                    int st = bi.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1);
-                    charging = (st == android.os.BatteryManager.BATTERY_STATUS_CHARGING
-                        || st == android.os.BatteryManager.BATTERY_STATUS_FULL);
-                }
-            } catch (Throwable ignored) {}
         }
+        int battery = sCachedBatteryPct;
+        float tempC = sCachedBatteryTempC;
+        boolean charging = sCachedBatteryCharging;
         org.json.JSONObject result = new org.json.JSONObject();
         try {
             long javaHeapUsedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1048576;
             long javaHeapMaxMb = Runtime.getRuntime().maxMemory() / 1048576;
-            long processPssMb = 0;
-            android.os.Debug.MemoryInfo processMemory = new android.os.Debug.MemoryInfo();
-            android.os.Debug.getMemoryInfo(processMemory);
-            processPssMb = processMemory.getTotalPss() / 1024;
+            long processPssMb = getProcessPssMbAsync();
             long systemRamTotalMb = 0, systemRamAvailableMb = 0;
             boolean lowMemory = false;
             if (ctx != null) {

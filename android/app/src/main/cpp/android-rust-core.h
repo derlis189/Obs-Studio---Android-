@@ -417,6 +417,11 @@ void obs_rust_audio_planar_limit(
     uint32_t frames,
     float gain);
 
+void obs_rust_f32_mask_to_u8(
+    const float *src,
+    uint8_t *dst,
+    size_t count);
+
 // ---------------------------------------------------------------------------
 // 14. Zero-GC Live Chat Protocol Parser (Twitch IRCv3 + Hex Color)
 // ---------------------------------------------------------------------------

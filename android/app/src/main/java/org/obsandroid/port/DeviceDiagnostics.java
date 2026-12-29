@@ -64,10 +64,9 @@ public final class DeviceDiagnostics {
             out.put("maxHeight", 0);
             out.put("maxBitrateKbps", 0);
 
-            MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
             MediaCodecInfo best = null;
             boolean bestHw = false;
-            for (MediaCodecInfo info : list.getCodecInfos()) {
+            for (MediaCodecInfo info : CodecSelector.getRegularCodecs()) {
                 if (!info.isEncoder()) continue;
                 boolean match = false;
                 for (String t : info.getSupportedTypes()) {

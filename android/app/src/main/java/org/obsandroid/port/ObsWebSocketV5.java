@@ -408,17 +408,39 @@ final class ObsWebSocketV5 {
         return null;
     }
 
+    private static final Object STATE_CACHE_LOCK = new Object();
+    private static volatile JSONObject sCachedState;
+    private static volatile long sCachedStateAtNs = 0L;
+
     private static JSONObject getObsState() {
-        try {
-            String raw = NativeBridge.remoteGetState();
-            if (raw != null && !raw.isEmpty()) return new JSONObject(raw);
-        } catch (Throwable ignored) {}
-        return new JSONObject();
+        long now = System.nanoTime();
+        JSONObject cached = sCachedState;
+        if (cached != null && now - sCachedStateAtNs < 350_000_000L) {
+            return cached;
+        }
+        synchronized (STATE_CACHE_LOCK) {
+            now = System.nanoTime();
+            cached = sCachedState;
+            if (cached != null && now - sCachedStateAtNs < 350_000_000L) {
+                return cached;
+            }
+            try {
+                String raw = NativeBridge.remoteGetState();
+                if (raw != null && !raw.isEmpty()) {
+                    JSONObject parsed = new JSONObject(raw);
+                    sCachedState = parsed;
+                    sCachedStateAtNs = System.nanoTime();
+                    return parsed;
+                }
+            } catch (Throwable ignored) {}
+            return cached != null ? cached : new JSONObject();
+        }
     }
 
     private static boolean execAction(JSONObject payload) {
         try {
             String res = NativeBridge.remoteExecuteAction(payload.toString());
+            sCachedStateAtNs = 0L;
             if (res == null || res.isEmpty()) return false;
             return new JSONObject(res).optBoolean("ok", true);
         } catch (Throwable ignored) {

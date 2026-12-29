@@ -152,8 +152,11 @@ class _VerticalEditorState extends State<VerticalEditor>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      if (_vState != null) _schedulePoll(_vState!);
       if (_texture == null) unawaited(_attach());
     } else if (state == AppLifecycleState.paused) {
+      _pollTimer?.cancel();
+      _pollTimer = null;
       _generation++;
       setState(() {
         _texture = null;
@@ -549,9 +552,11 @@ class _VerticalEditorState extends State<VerticalEditor>
                 fit: StackFit.expand,
                 children: [
                   if (_texture != null)
-                    Texture(
-                      textureId: _texture!,
-                      filterQuality: FilterQuality.high,
+                    RepaintBoundary(
+                      child: Texture(
+                        textureId: _texture!,
+                        filterQuality: FilterQuality.low,
+                      ),
                     )
                   else if (_loading)
                     const Center(child: CircularProgressIndicator())

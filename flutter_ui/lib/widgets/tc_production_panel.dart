@@ -796,19 +796,21 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                 ],
               ),
               const SizedBox(height: 8),
-              ValueListenableBuilder<Map<String, ObsAudioLevel>>(
-                valueListenable: widget.audioLevels,
-                builder: (_, levels, _) {
-                  final summary = obsMasterAudioSummary(channels, levels);
-                  return TcStudioStereoVuMeter(
-                    levelL: summary.left,
-                    levelR: summary.right,
-                    clipping: summary.clipping,
-                    muted: summary.allMuted,
-                    outputActive:
-                        widget.state.streaming || widget.state.recording,
-                  );
-                },
+              RepaintBoundary(
+                child: ValueListenableBuilder<Map<String, ObsAudioLevel>>(
+                  valueListenable: widget.audioLevels,
+                  builder: (_, levels, _) {
+                    final summary = obsMasterAudioSummary(channels, levels);
+                    return TcStudioStereoVuMeter(
+                      levelL: summary.left,
+                      levelR: summary.right,
+                      clipping: summary.clipping,
+                      muted: summary.allMuted,
+                      outputActive:
+                          widget.state.streaming || widget.state.recording,
+                    );
+                  },
+                ),
               ),
             ],
           ),
@@ -831,23 +833,25 @@ class _TcProductionPanelState extends State<TcProductionPanel>
   }
 
   Widget _buildAudioChannelCard(ObsAudioChannel ch, TcPalette palette) {
-    final vol = widget.draggingVolumes[ch.name] ?? ch.volume;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.fromLTRB(10, 8, 8, 4),
-      decoration: BoxDecoration(
-        color: palette.panelRaised,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: ch.muted ? palette.liveRed : palette.borderGray,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
+    return StatefulBuilder(
+      builder: (context, setCardState) {
+        final vol = widget.draggingVolumes[ch.name] ?? ch.volume;
+        return Container(
+          margin: const EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.fromLTRB(10, 8, 8, 4),
+          decoration: BoxDecoration(
+            color: palette.panelRaised,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: ch.muted ? palette.liveRed : palette.borderGray,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(
+              Row(
+                children: [
+                  Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1030,11 +1034,21 @@ class _TcProductionPanelState extends State<TcProductionPanel>
           ),
           Slider(
             value: vol.clamp(0.0, 1.0),
-            onChanged: (v) => widget.onVolumeChanged(ch.name, v),
-            onChangeEnd: (v) => widget.onVolumeChangeEnd(ch.name, v),
+            onChanged: (v) {
+              widget.draggingVolumes[ch.name] = v;
+              setCardState(() {});
+              widget.onVolumeChanged(ch.name, v);
+            },
+            onChangeEnd: (v) {
+              widget.draggingVolumes.remove(ch.name);
+              setCardState(() {});
+              widget.onVolumeChangeEnd(ch.name, v);
+            },
           ),
         ],
       ),
+    );
+      },
     );
   }
 

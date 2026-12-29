@@ -8,7 +8,7 @@ import org.json.JSONObject;
 final class CodecSelector {
     private static volatile MediaCodecInfo[] sCachedCodecs;
 
-    private static MediaCodecInfo[] getRegularCodecs() {
+    static MediaCodecInfo[] getRegularCodecs() {
         MediaCodecInfo[] cached = sCachedCodecs;
         if (cached != null) return cached;
         cached = new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();

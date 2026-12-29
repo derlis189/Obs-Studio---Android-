@@ -32,17 +32,31 @@ class VerticalOutputPanel extends StatefulWidget {
   State<VerticalOutputPanel> createState() => _VerticalOutputPanelState();
 }
 
-class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
+class _VerticalOutputPanelState extends State<VerticalOutputPanel>
+    with WidgetsBindingObserver {
   ObsVerticalStreamState? _state;
   int _section = 0;
   int _request = 0;
   Timer? _timer;
   bool _busy = false;
+  bool _resumed = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _reload();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _resumed = state == AppLifecycleState.resumed;
+    if (_resumed) {
+      _reload();
+    } else {
+      _timer?.cancel();
+      _timer = null;
+    }
   }
 
   @override
@@ -57,17 +71,20 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     super.dispose();
   }
 
   Future<void> _reload() async {
+    if (!_resumed) return;
     final request = ++_request;
     final next = (await widget.bridge.getMultistream()).vertical;
     if (!mounted || request != _request) return;
     setState(() => _state = next);
     _timer?.cancel();
-    if (_section == 2 &&
+    if (_resumed &&
+        _section == 2 &&
         (next.active ||
             next.reconnecting ||
             next.recording ||

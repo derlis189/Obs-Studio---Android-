@@ -15,7 +15,7 @@ final class GpuImageLease implements AutoCloseable {
     private static native boolean waitAndCloseFence(int fd);
     private static final Semaphore BUDGET = new Semaphore(24);
     private static final AtomicInteger PENDING = new AtomicInteger();
-    private static final ExecutorService RELEASE = Executors.newFixedThreadPool(4, task -> {
+    private static final ExecutorService RELEASE = IdleWorkers.pool(2, task -> {
         Thread thread = new Thread(task, "obs-gpu-image-release");
         thread.setDaemon(true);
         return thread;

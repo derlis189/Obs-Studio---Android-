@@ -2281,7 +2281,7 @@ std::string build_direct_settings_json_locked()
     return out;
 }
 
-std::string build_direct_state_json_locked(bool include_scene_details = true)
+std::string build_direct_state_json_locked(bool include_scene_details = true, const char *prefetched_health_json = nullptr)
 {
     if (g_fe_reconfiguring) return "{\"ready\":false,\"reconfiguring\":true}";
     if (!obs_initialized() || !g_fe_active) return "";
@@ -2437,12 +2437,20 @@ std::string build_direct_state_json_locked(bool include_scene_details = true)
     obs_data_set_string(j, "stingerPath", g_stinger_path.c_str());
     obs_data_set_int(j, "stingerPointMs", g_stinger_point_ms);
 
-    char healthBuf[16384] = {};
-    if (obs_android_get_device_health(healthBuf, sizeof(healthBuf)) && healthBuf[0]) {
-        obs_data_t *hObj = obs_data_create_from_json(healthBuf);
+    if (prefetched_health_json && prefetched_health_json[0]) {
+        obs_data_t *hObj = obs_data_create_from_json(prefetched_health_json);
         if (hObj) {
             obs_data_set_obj(j, "health", hObj);
             obs_data_release(hObj);
+        }
+    } else {
+        char healthBuf[16384] = {};
+        if (obs_android_get_device_health(healthBuf, sizeof(healthBuf)) && healthBuf[0]) {
+            obs_data_t *hObj = obs_data_create_from_json(healthBuf);
+            if (hObj) {
+                obs_data_set_obj(j, "health", hObj);
+                obs_data_release(hObj);
+            }
         }
     }
 
@@ -3054,8 +3062,10 @@ std::string execute_direct_action_locked(const std::string &raw)
 bool fe_remote_state_cb(char *buf, size_t cap)
 {
     if (!buf || cap == 0) return false;
+    char healthBuf[16384] = {};
+    obs_android_get_device_health(healthBuf, sizeof(healthBuf));
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
-    std::string json = build_direct_state_json_locked();
+    std::string json = build_direct_state_json_locked(true, healthBuf);
     if (json.empty()) return false;
     size_t n = std::min(json.size(), cap - 1);
     memcpy(buf, json.data(), n);
@@ -3242,15 +3252,19 @@ Java_org_obsandroid_port_NativeBridge_flutterStopEngine(JNIEnv *, jclass)
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_obsandroid_port_NativeBridge_flutterGetState(JNIEnv *env, jclass)
 {
+    char healthBuf[16384] = {};
+    obs_android_get_device_health(healthBuf, sizeof(healthBuf));
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
-    return env->NewStringUTF(build_direct_state_json_locked().c_str());
+    return env->NewStringUTF(build_direct_state_json_locked(true, healthBuf).c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_obsandroid_port_NativeBridge_flutterGetStateCompact(JNIEnv *env, jclass)
 {
+    char healthBuf[16384] = {};
+    obs_android_get_device_health(healthBuf, sizeof(healthBuf));
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
-    return env->NewStringUTF(build_direct_state_json_locked(false).c_str());
+    return env->NewStringUTF(build_direct_state_json_locked(false, healthBuf).c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -3690,6 +3704,12 @@ Java_org_obsandroid_port_NativeBridge_flutterGetAudioLevels(JNIEnv *env, jclass)
             if (obs_source_muted(pr.second) ||
                 os_gettime_ns() > it->second->updated.load(std::memory_order_relaxed) + 500000000ULL)
                 pL = pR = mL = mR = -60.0f;
+            auto qdb = [](float v) -> float {
+                if (v <= -59.5f) return -60.0f;
+                if (v >= 0.0f) return 0.0f;
+                return std::round(v * 2.0f) * 0.5f;
+            };
+            mL = qdb(mL); mR = qdb(mR); pL = qdb(pL); pR = qdb(pR);
             if (!first) out.push_back(',');
             first = false;
             out.push_back('"');

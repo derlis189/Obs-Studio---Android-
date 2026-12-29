@@ -227,6 +227,61 @@ struct BgRemovalFilter {
 	int infer_fps{24};
 };
 
+#ifdef OBS_RUST_CORE
+#include "android-rust-core.h"
+#endif
+#include <pthread.h>
+
+namespace {
+struct BgThreadJni {
+	JavaVM *jvm{nullptr};
+	jbyteArray reusable_arr{nullptr};
+	jsize reusable_len{0};
+};
+pthread_key_t g_bg_jni_key;
+pthread_once_t g_bg_jni_once = PTHREAD_ONCE_INIT;
+
+void bg_jni_thread_cleanup(void *ptr)
+{
+	auto *state = static_cast<BgThreadJni *>(ptr);
+	if (!state) return;
+	if (state->jvm) {
+		JNIEnv *env = nullptr;
+		if (state->jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK && env) {
+			if (state->reusable_arr) {
+				env->DeleteGlobalRef(state->reusable_arr);
+				state->reusable_arr = nullptr;
+			}
+			state->jvm->DetachCurrentThread();
+		}
+	}
+	delete state;
+}
+
+void bg_jni_key_init() { pthread_key_create(&g_bg_jni_key, bg_jni_thread_cleanup); }
+
+JNIEnv *bg_get_or_attach_env(JavaVM *jvm, BgThreadJni **out_state)
+{
+	pthread_once(&g_bg_jni_once, bg_jni_key_init);
+	JNIEnv *env = nullptr;
+	int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+	auto *state = static_cast<BgThreadJni *>(pthread_getspecific(g_bg_jni_key));
+	if (st == JNI_EDETACHED) {
+		if (jvm->AttachCurrentThread(&env, nullptr) != 0)
+			return nullptr;
+		if (!state) {
+			state = new BgThreadJni();
+			state->jvm = jvm;
+			pthread_setspecific(g_bg_jni_key, state);
+		}
+	} else if (st != JNI_OK) {
+		return nullptr;
+	}
+	if (out_state) *out_state = state;
+	return env;
+}
+} // namespace
+
 void dispatch_frame_to_java(int64_t id, const uint8_t *rgba, int w, int h)
 {
 	JavaVM *jvm = nullptr;
@@ -241,28 +296,40 @@ void dispatch_frame_to_java(int64_t id, const uint8_t *rgba, int w, int h)
 	if (!jvm || !cls || !mid || !rgba || w <= 0 || h <= 0)
 		return;
 
-	JNIEnv *env = nullptr;
-	bool detach = false;
-	int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
-	if (st == JNI_EDETACHED) {
-		if (jvm->AttachCurrentThread(&env, nullptr) != 0)
-			return;
-		detach = true;
-	} else if (st != JNI_OK) {
+	BgThreadJni *tls = nullptr;
+	JNIEnv *env = bg_get_or_attach_env(jvm, &tls);
+	if (!env)
 		return;
-	}
 
 	const jsize len = jsize(w * h * 4);
-	jbyteArray arr = env->NewByteArray(len);
+	jbyteArray arr = nullptr;
+	bool temp_local = false;
+	if (tls) {
+		if (!tls->reusable_arr || tls->reusable_len != len) {
+			if (tls->reusable_arr) {
+				env->DeleteGlobalRef(tls->reusable_arr);
+				tls->reusable_arr = nullptr;
+				tls->reusable_len = 0;
+			}
+			jbyteArray local = env->NewByteArray(len);
+			if (local) {
+				tls->reusable_arr = static_cast<jbyteArray>(env->NewGlobalRef(local));
+				tls->reusable_len = len;
+				env->DeleteLocalRef(local);
+			}
+		}
+		arr = tls->reusable_arr;
+	} else {
+		arr = env->NewByteArray(len);
+		temp_local = true;
+	}
 	if (arr) {
 		env->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte *>(rgba));
 		env->CallStaticVoidMethod(cls, mid, jlong(id), arr, jint(w), jint(h));
-		env->DeleteLocalRef(arr);
+		if (temp_local) env->DeleteLocalRef(arr);
 	}
 	if (env->ExceptionCheck())
 		env->ExceptionClear();
-	if (detach)
-		jvm->DetachCurrentThread();
 }
 
 void destroy_java_instance(int64_t id)
@@ -824,6 +891,32 @@ Java_org_obsandroid_port_NativeBridge_pushBgMask(JNIEnv *env, jclass, jlong inst
 		return;
 	push_mask_internal(int64_t(instanceId), reinterpret_cast<const uint8_t *>(ptr), int(width), int(height));
 	env->ReleaseByteArrayElements(maskBytes, ptr, JNI_ABORT);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_pushBgMaskFloatBuffer(JNIEnv *env, jclass, jlong instanceId,
+							    jobject floatBuf, jint width, jint height)
+{
+	AndroidCallbackScope callback;
+	if (!callback) return;
+	if (!floatBuf || width <= 0 || height <= 0)
+		return;
+	const auto *src = static_cast<const float *>(env->GetDirectBufferAddress(floatBuf));
+	const jlong capBytes = env->GetDirectBufferCapacity(floatBuf);
+	const size_t count = size_t(width) * size_t(height);
+	if (!src || capBytes < jlong(count * sizeof(float)))
+		return;
+	thread_local std::vector<uint8_t> tls_u8;
+	if (tls_u8.size() < count) tls_u8.resize(count);
+#ifdef OBS_RUST_CORE
+	obs_rust_f32_mask_to_u8(src, tls_u8.data(), count);
+#else
+	for (size_t i = 0; i < count; ++i) {
+		float v = src[i] * 255.0f + 0.5f;
+		tls_u8[i] = v <= 0.0f ? 0 : (v >= 255.0f ? 255 : uint8_t(v));
+	}
+#endif
+	push_mask_internal(int64_t(instanceId), tls_u8.data(), int(width), int(height));
 }
 
 // Helper for native on-device GPU test harness (pushes synthetic mask to all active filter instances)

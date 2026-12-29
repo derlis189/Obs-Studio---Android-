@@ -50,6 +50,7 @@ final class NativeBridge {
     static native void registerGraphicsHost(Class<?> hostClass);
     static native void registerBgSegmenterHost(Class<?> hostClass);
     static native void pushBgMask(long instanceId, byte[] maskBytes, int width, int height);
+    static native void pushBgMaskFloatBuffer(long instanceId, java.nio.ByteBuffer floatBuf, int width, int height);
     static native float getMicLevel();
     static native void pushVtuberFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
     static native boolean pushGraphicsFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);

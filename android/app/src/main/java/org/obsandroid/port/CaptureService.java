@@ -159,10 +159,21 @@ public final class CaptureService extends Service {
         });
     }
 
+    private static volatile boolean sCachedNativeBusy = false;
+    private static volatile long sLastNativeBusyCheckMs = 0L;
+
+    static boolean isStudioVisible() { return visibleStudio; }
+
     static boolean outputBusy() {
         if (qtBroadcastActive || screenProducing || uvcActive || nativeShutdownRequested) return true;
-        try { return NativeBridge.hasActiveVideoOutputs(); }
-        catch (Throwable unavailable) { return true; }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - sLastNativeBusyCheckMs < 400L) return sCachedNativeBusy;
+        try {
+            boolean busy = NativeBridge.hasActiveVideoOutputs();
+            sCachedNativeBusy = busy;
+            sLastNativeBusyCheckMs = now;
+            return busy;
+        } catch (Throwable unavailable) { return true; }
     }
 
     private static void setStudioIdle(boolean idle) {
@@ -199,8 +210,8 @@ public final class CaptureService extends Service {
             foreground();
             Log.i("ObsCaptureService","Idle preview suspended");
         }
-        // Also catch outputs started by plugins without a broadcast callback.
-        main.postDelayed(idleCheck, sleeping ? 1000 : PREVIEW_GRACE_MS);
+        // Back off aggressively while sleeping in background to let Android Doze save battery.
+        main.postDelayed(idleCheck, sleeping ? 15000 : PREVIEW_GRACE_MS);
     }
 
     private void wakeInputs() {

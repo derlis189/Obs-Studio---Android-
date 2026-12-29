@@ -50,9 +50,15 @@ final class ThermalController {
     private static volatile int browserLimit = 60;
     private static volatile boolean ecoMode = false;
     private static final PowerManager.OnThermalStatusChangedListener LISTENER = ThermalController::onStatus;
+    private static volatile boolean pollScheduled = false;
     private static final Runnable POLL = new Runnable() {
         @Override public void run() {
+            pollScheduled = false;
             if (power == null) return;
+            // Pause 15s Binder headroom polling when studio is backgrounded & idle; OnThermalStatusChangedListener still runs.
+            if (!CaptureService.isStudioVisible() && !CaptureService.outputBusy()) {
+                return;
+            }
             try {
                 if (Build.VERSION.SDK_INT >= 30) {
                     try { headroom = power.getThermalHeadroom(10); }
@@ -63,9 +69,17 @@ final class ThermalController {
                 onStatus(power.getCurrentThermalStatus());
                 if (previous != guarding) apply(Math.max(0, appliedStatus));
             } catch (RuntimeException ignored) { }
+            pollScheduled = true;
             MAIN.postDelayed(this, 15000); // Android requires infrequent headroom requests.
         }
     };
+
+    private static void ensurePollScheduled() {
+        if (power != null && !pollScheduled && (CaptureService.isStudioVisible() || CaptureService.outputBusy())) {
+            pollScheduled = true;
+            MAIN.postDelayed(POLL, 15000);
+        }
+    }
     private static final Runnable RECOVER = () -> onStatus(latestStatus);
 
     static boolean isEcoMode() { return ecoMode; }
@@ -164,7 +178,12 @@ final class ThermalController {
         }
     }
 
-    static void refreshPreview() { runOnMain(() -> apply(Math.max(0, appliedStatus))); }
+    static void refreshPreview() {
+        runOnMain(() -> {
+            ensurePollScheduled();
+            apply(Math.max(0, appliedStatus));
+        });
+    }
 
     static boolean preserveWebMotion() { return preserveWebMotion; }
 
