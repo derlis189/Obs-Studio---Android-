@@ -133,6 +133,8 @@ class ObsAudioChannel {
   final int monitoring;
   final int audioMixers;
   final bool vocalPro;
+  final bool ducking;
+  final String duckingSource;
 
   const ObsAudioChannel({
     required this.name,
@@ -143,6 +145,8 @@ class ObsAudioChannel {
     this.monitoring = 0,
     this.audioMixers = 1,
     this.vocalPro = false,
+    this.ducking = false,
+    this.duckingSource = '',
   });
 
   factory ObsAudioChannel.fromJson(Map<String, dynamic> j) => ObsAudioChannel(
@@ -154,6 +158,8 @@ class ObsAudioChannel {
     monitoring: (j['monitoring'] as num?)?.toInt() ?? 0,
     audioMixers: (j['audioMixers'] as num?)?.toInt() ?? 1,
     vocalPro: (j['vocalPro'] as bool?) ?? false,
+    ducking: (j['ducking'] as bool?) ?? false,
+    duckingSource: (j['duckingSource'] as String?) ?? '',
   );
 }
 
@@ -173,6 +179,12 @@ class ObsAudioLevel {
 
 typedef ObsSceneCollection = ({String id, String name});
 typedef ObsSceneTemplate = ({String id, String name, String description});
+typedef ObsSceneTransitionOverride = ({
+  String id,
+  int duration,
+  String stingerPath,
+  int stingerPointMs,
+});
 
 class ObsSavedStreamProfile {
   final String server;
@@ -424,6 +436,8 @@ class ObsStudioState {
   final int stateRev;
   final bool streaming;
   final bool recording;
+  final bool recordingPaused;
+  final bool canPauseRecording;
   final bool replayActive;
   final bool studioMode;
   final bool reconnecting;
@@ -470,6 +484,7 @@ class ObsStudioState {
   final String activeScene;
   final String previewScene;
   final List<String> scenes;
+  final Map<String, ObsSceneTransitionOverride> sceneTransitions;
   final List<ObsSourceItem> sources;
   final List<ObsAudioChannel> audio;
   final List<ObsBugSlot> bugs;
@@ -493,6 +508,8 @@ class ObsStudioState {
     this.stateRev = 0,
     this.streaming = false,
     this.recording = false,
+    this.recordingPaused = false,
+    this.canPauseRecording = false,
     this.replayActive = false,
     this.studioMode = false,
     this.reconnecting = false,
@@ -539,6 +556,7 @@ class ObsStudioState {
     this.activeScene = '',
     this.previewScene = '',
     this.scenes = const [],
+    this.sceneTransitions = const {},
     this.sources = const [],
     this.audio = const [],
     this.bugs = const [],
@@ -564,6 +582,8 @@ class ObsStudioState {
     engineMode,
     streaming,
     recording,
+    recordingPaused,
+    canPauseRecording,
     reconnecting,
     replayActive,
     studioMode,
@@ -643,6 +663,31 @@ class ObsStudioState {
           .toList();
     }
 
+    Map<String, ObsSceneTransitionOverride> parseSceneTransitions() {
+      final objects = j['sceneObjs'];
+      if (objects is! List) return const {};
+      final out = <String, ObsSceneTransitionOverride>{};
+      for (final raw in objects) {
+        if (raw is! Map) continue;
+        final name = raw['name'];
+        final tid = raw['transitionId'];
+        if (name is! String ||
+            name.isEmpty ||
+            tid is! String ||
+            tid.isEmpty ||
+            tid == 'default') {
+          continue;
+        }
+        out[name] = (
+          id: tid,
+          duration: (raw['transitionDuration'] as num?)?.toInt() ?? 300,
+          stingerPath: (raw['stingerPath'] as String?) ?? '',
+          stingerPointMs: (raw['stingerPointMs'] as num?)?.toInt() ?? 300,
+        );
+      }
+      return out;
+    }
+
     List<T> parseList<T>(String key, T Function(Map<String, dynamic>) parse) {
       final values = j[key];
       return values is List
@@ -656,6 +701,8 @@ class ObsStudioState {
       stateRev: (j['stateRev'] as num?)?.toInt() ?? 0,
       streaming: (j['streaming'] as bool?) ?? false,
       recording: (j['recording'] as bool?) ?? false,
+      recordingPaused: (j['recordingPaused'] as bool?) ?? false,
+      canPauseRecording: (j['canPauseRecording'] as bool?) ?? false,
       replayActive: (j['replayActive'] as bool?) ?? false,
       studioMode: (j['studioMode'] as bool?) ?? false,
       reconnecting: (j['reconnecting'] as bool?) ?? false,
@@ -712,6 +759,7 @@ class ObsStudioState {
       activeScene: (j['activeScene'] as String?) ?? '',
       previewScene: (j['previewScene'] as String?) ?? '',
       scenes: cached?.scenes ?? parseScenes(),
+      sceneTransitions: cached?.sceneTransitions ?? parseSceneTransitions(),
       sources: cached?.sources ?? parseList('sources', ObsSourceItem.fromJson),
       audio: cached?.audio ?? parseList('audio', ObsAudioChannel.fromJson),
       bugs: cached?.bugs ?? parseList('bugs', ObsBugSlot.fromJson),
@@ -1279,16 +1327,26 @@ class ObsBridge {
     } catch (_) {}
   }
 
-  Future<({String tcTheme, bool operatorDock, int previewMaxEdge})> uiPrefs({
+  Future<
+    ({
+      String tcTheme,
+      bool operatorDock,
+      int previewMaxEdge,
+      bool hotkeysEnabled,
+    })
+  >
+  uiPrefs({
     String? tcTheme,
     bool? operatorDock,
     int? previewMaxEdge,
+    bool? hotkeysEnabled,
   }) async {
     try {
       final raw = await _channel.invokeMapMethod<String, dynamic>('uiPrefs', {
         'tcTheme': ?tcTheme,
         'operatorDock': ?operatorDock,
         'previewMaxEdge': ?previewMaxEdge,
+        'hotkeysEnabled': ?hotkeysEnabled,
       });
       if (raw != null) {
         final rawEdge = (raw['previewMaxEdge'] as num?)?.toInt();
@@ -1296,6 +1354,8 @@ class ObsBridge {
           tcTheme: (raw['tcTheme'] as String?) ?? 'dark',
           operatorDock: (raw['operatorDock'] as bool?) ?? true,
           previewMaxEdge: rawEdge ?? (previewMaxEdge ?? 1920),
+          hotkeysEnabled:
+              (raw['hotkeysEnabled'] as bool?) ?? (hotkeysEnabled ?? true),
         );
       }
     } catch (_) {}
@@ -1303,6 +1363,7 @@ class ObsBridge {
       tcTheme: tcTheme ?? 'dark',
       operatorDock: operatorDock ?? true,
       previewMaxEdge: previewMaxEdge ?? 1920,
+      hotkeysEnabled: hotkeysEnabled ?? true,
     );
   }
 
@@ -1716,6 +1777,28 @@ class ObsBridge {
   Future<void> detachStudioPreview() async {
     try {
       await _channel.invokeMethod<void>('detachStudioPreview');
+    } catch (_) {}
+  }
+
+  Future<int?> attachMultiview({
+    required int width,
+    required int height,
+    required List<String> scenes,
+  }) async {
+    try {
+      return await _channel.invokeMethod<int>('attachMultiview', {
+        'width': width,
+        'height': height,
+        'scenes': scenes,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> detachMultiview() async {
+    try {
+      await _channel.invokeMethod<void>('detachMultiview');
     } catch (_) {}
   }
 

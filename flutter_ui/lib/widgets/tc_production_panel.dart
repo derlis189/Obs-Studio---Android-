@@ -38,6 +38,8 @@ class TcProductionPanel extends StatefulWidget {
     required this.onCreateScene,
     required this.onRenameScene,
     required this.onDeleteScene,
+    this.onConfigureSceneTransition,
+    this.onOpenMultiview,
     required this.onOpenCollections,
     required this.onSelectSource,
     required this.onAddSource,
@@ -61,6 +63,8 @@ class TcProductionPanel extends StatefulWidget {
     required this.onVolumeChangeEnd,
     required this.onToggleMute,
     this.onToggleVocalPro,
+    this.onToggleDucking,
+    this.onConfigureDucking,
     required this.onOpenAdvancedAudio,
     required this.onOpenAudioFilters,
     required this.onOpenVerticalEditor,
@@ -127,6 +131,8 @@ class TcProductionPanel extends StatefulWidget {
   final VoidCallback onCreateScene;
   final ValueChanged<String> onRenameScene;
   final ValueChanged<String> onDeleteScene;
+  final ValueChanged<String>? onConfigureSceneTransition;
+  final VoidCallback? onOpenMultiview;
   final VoidCallback onOpenCollections;
   final ValueChanged<int?> onSelectSource;
   final VoidCallback onAddSource;
@@ -150,6 +156,8 @@ class TcProductionPanel extends StatefulWidget {
   final void Function(String sourceName, double value) onVolumeChangeEnd;
   final void Function(String sourceName, bool muted) onToggleMute;
   final void Function(String sourceName, bool enabled)? onToggleVocalPro;
+  final void Function(ObsAudioChannel channel, bool enabled)? onToggleDucking;
+  final ValueChanged<ObsAudioChannel>? onConfigureDucking;
   final ValueChanged<ObsAudioChannel> onOpenAdvancedAudio;
   final ValueChanged<ObsAudioChannel> onOpenAudioFilters;
   final Future<void> Function(String scene) onOpenVerticalEditor;
@@ -458,26 +466,68 @@ class _TcProductionPanelState extends State<TcProductionPanel>
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
           child: Row(
             children: [
-              Text(
-                'Escenas',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  color: palette.textPrimary,
+              Flexible(
+                child: Text(
+                  'Escenas (${allScenes.length})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: palette.textPrimary,
+                  ),
                 ),
               ),
-              const SizedBox(width: 6),
-              Text(
-                '${allScenes.length}',
-                style: TextStyle(color: palette.textSecondary, fontSize: 12),
-              ),
               const Spacer(),
+              if (widget.onOpenMultiview != null &&
+                  !widget.state.pcRemoteMode) ...[
+                InkWell(
+                  key: const ValueKey('scenes-open-multiview'),
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: widget.state.connected ? widget.onOpenMultiview : null,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: palette.accent.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.grid_view_rounded,
+                          size: 13,
+                          color: palette.accent,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Multiview',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            color: palette.accent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+              ],
               IconButton(
                 tooltip: _searchScenes ? 'Cerrar búsqueda' : 'Buscar escenas',
                 visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(width: 30, height: 30),
                 icon: Icon(
                   _searchScenes ? Icons.search_off_rounded : Icons.search_rounded,
-                  size: 19,
+                  size: 18,
                 ),
                 onPressed: () => setState(() {
                   _searchScenes = !_searchScenes;
@@ -487,6 +537,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                   }
                 }),
               ),
+              const SizedBox(width: 4),
               Tooltip(
                 message: 'Nueva escena o plantilla',
                 child: InkWell(
@@ -503,7 +554,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                     padding: const EdgeInsets.all(4),
                     child: Icon(
                       Icons.add_rounded,
-                      size: 19,
+                      size: 18,
                       color: palette.textPrimary,
                     ),
                   ),
@@ -562,8 +613,14 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                       isProgram: isProgram,
                       isPreview: isPreview,
                       canDelete: allScenes.length > 1,
+                      transitionOverride: widget.state.sceneTransitions[name],
                       onTap: () => widget.onSelectScene(name),
                       onRename: () => widget.onRenameScene(name),
+                      onConfigureTransition:
+                          widget.onConfigureSceneTransition != null &&
+                              !widget.state.pcRemoteMode
+                          ? () => widget.onConfigureSceneTransition!(name)
+                          : null,
                       onDelete: () => widget.onDeleteScene(name),
                     );
                   },
@@ -912,6 +969,61 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                                       fontWeight: FontWeight.w900,
                                       color: ch.vocalPro
                                           ? palette.accent
+                                          : palette.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        if (widget.onToggleDucking != null &&
+                            !widget.state.pcRemoteMode)
+                          InkWell(
+                            key: ValueKey('audio-ducking-${ch.name}'),
+                            borderRadius: BorderRadius.circular(6),
+                            onTap: () =>
+                                widget.onToggleDucking!(ch, !ch.ducking),
+                            onLongPress: widget.onConfigureDucking != null
+                                ? () => widget.onConfigureDucking!(ch)
+                                : null,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: ch.ducking
+                                    ? palette.statusReady.withValues(
+                                        alpha: 0.22,
+                                      )
+                                    : palette.panelBlack,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(
+                                  color: ch.ducking
+                                      ? palette.statusReady
+                                      : palette.borderGray,
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.record_voice_over_rounded,
+                                    size: 11,
+                                    color: ch.ducking
+                                        ? palette.statusReady
+                                        : palette.textSecondary,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    ch.ducking && ch.duckingSource.isNotEmpty
+                                        ? 'DUCKING · ${ch.duckingSource}'
+                                        : 'DUCKING',
+                                    style: TextStyle(
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.w900,
+                                      color: ch.ducking
+                                          ? palette.statusReady
                                           : palette.textSecondary,
                                     ),
                                   ),
@@ -1370,8 +1482,10 @@ class _ObsSceneCard extends StatelessWidget {
     required this.isProgram,
     required this.isPreview,
     required this.canDelete,
+    this.transitionOverride,
     required this.onTap,
     required this.onRename,
+    this.onConfigureTransition,
     required this.onDelete,
   });
 
@@ -1380,9 +1494,26 @@ class _ObsSceneCard extends StatelessWidget {
   final bool isProgram;
   final bool isPreview;
   final bool canDelete;
+  final ObsSceneTransitionOverride? transitionOverride;
   final VoidCallback onTap;
   final VoidCallback onRename;
+  final VoidCallback? onConfigureTransition;
   final VoidCallback onDelete;
+
+  static String _shortTransitionLabel(ObsSceneTransitionOverride ov) {
+    final label = switch (ov.id) {
+      'cut_transition' => 'Corte',
+      'fade_transition' => 'Fundido',
+      'android_move_transition' => 'Move',
+      'obs_stinger_transition' => 'Stinger',
+      'swipe_transition' => 'Deslizar',
+      'slide_transition' => 'Diapositiva',
+      'fade_to_color_transition' => 'Color',
+      'wipe_transition' => 'Wipe',
+      _ => ov.id,
+    };
+    return ov.id == 'cut_transition' ? label : '$label ${ov.duration}ms';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1451,9 +1582,12 @@ class _ObsSceneCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(height: 2),
-                      Row(
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 2,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          if (isPreview) ...[
+                          if (isPreview)
                             Text(
                               'PREVIEW',
                               style: TextStyle(
@@ -1462,28 +1596,66 @@ class _ObsSceneCard extends StatelessWidget {
                                 color: palette.statusReady,
                               ),
                             ),
-                            const SizedBox(width: 6),
-                          ],
-                          if (isProgram) ...[
+                          if (isProgram)
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 6,
+                                  height: 6,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: palette.liveRed,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'PROGRAM',
+                                  style: TextStyle(
+                                    fontSize: 9,
+                                    fontWeight: FontWeight.w800,
+                                    color: palette.liveRed,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          if (transitionOverride != null)
                             Container(
-                              width: 6,
-                              height: 6,
+                              key: ValueKey('scene-transition-badge-$name'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
                               decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: palette.liveRed,
+                                color: palette.accent.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(4),
+                                border: Border.all(
+                                  color: palette.accent.withValues(alpha: 0.5),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.auto_awesome_motion_rounded,
+                                    size: 10,
+                                    color: palette.accent,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    _shortTransitionLabel(transitionOverride!),
+                                    style: TextStyle(
+                                      fontSize: 8.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: palette.accent,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'PROGRAM',
-                              style: TextStyle(
-                                fontSize: 9,
-                                fontWeight: FontWeight.w800,
-                                color: palette.liveRed,
-                              ),
-                            ),
-                          ],
-                          if (!isProgram && !isPreview)
+                          if (!isProgram &&
+                              !isPreview &&
+                              transitionOverride == null)
                             Text(
                               'Toca para activar',
                               style: TextStyle(
@@ -1497,13 +1669,30 @@ class _ObsSceneCard extends StatelessWidget {
                   ),
                 ),
                 PopupMenuButton<String>(
+                  key: ValueKey('scene-menu-$name'),
                   tooltip: 'Opciones de escena',
                   icon: const Icon(Icons.more_vert_rounded, size: 18),
                   onSelected: (cmd) {
+                    if (cmd == 'transition') onConfigureTransition?.call();
                     if (cmd == 'rename') onRename();
                     if (cmd == 'delete') onDelete();
                   },
                   itemBuilder: (_) => [
+                    if (onConfigureTransition != null)
+                      PopupMenuItem(
+                        value: 'transition',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.auto_awesome_motion_rounded,
+                              size: 16,
+                              color: palette.accent,
+                            ),
+                            const SizedBox(width: 8),
+                            const Text('Transición de esta escena'),
+                          ],
+                        ),
+                      ),
                     const PopupMenuItem(
                       value: 'rename',
                       child: Text('Renombrar'),

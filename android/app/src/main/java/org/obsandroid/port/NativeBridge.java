@@ -170,5 +170,7 @@ final class NativeBridge {
     static native void setScreenTouchCursor(float normX, float normY, boolean pressed);
     static native String remuxRecordingFd(int inFd, int outFd, String extHint);
     static native String remuxRecordingToPath(int inFd, String outPath, String extHint);
+    static native boolean attachFlutterMultiview(android.view.Surface surface, int width, int height, String[] sceneNames);
+    static native void detachFlutterMultiview();
     private NativeBridge() {}
 }

@@ -494,11 +494,9 @@ public final class CaptureService extends Service {
         STOP_EXECUTOR.execute(() -> {
             try { FaceTrackerManager.stopBackgroundFrontCamera(); } catch (Throwable ignored) {}
             if (oldCam != null) { try { oldCam.stop(); } catch (Throwable ignored) {} }
-            main.post(() -> {
-                if (camera == nextCam && cameraActive && cameraDesired && !nativeShutdownRequested) {
-                    nextCam.start();
-                }
-            });
+            if (camera == nextCam && cameraActive && cameraDesired && !nativeShutdownRequested) {
+                nextCam.start();
+            }
         });
     }
 

@@ -329,7 +329,7 @@ void save(void *data, calldata_t *) {
 void android_ffmpeg_outputs_register() {
     obs_output_info info{};
     info.id = "ffmpeg_muxer";
-    info.flags = OBS_OUTPUT_AV | OBS_OUTPUT_ENCODED | OBS_OUTPUT_MULTI_TRACK_AUDIO;
+    info.flags = OBS_OUTPUT_AV | OBS_OUTPUT_ENCODED | OBS_OUTPUT_MULTI_TRACK_AUDIO | OBS_OUTPUT_CAN_PAUSE;
     info.encoded_video_codecs = "h264;hevc;av1"; info.encoded_audio_codecs = "aac";
     info.get_name = [](void *) { return "FFmpeg Android (sin subprocesos)"; };
     info.create = [](obs_data_t *, obs_output_t *output) -> void * {
@@ -419,7 +419,9 @@ void android_ffmpeg_outputs_register() {
     info.get_total_bytes = [](void *data) { return static_cast<Output *>(data)->bytes.load(); };
     info.get_defaults = [](obs_data_t *data) { obs_data_set_default_int(data, "max_time_sec", 20); obs_data_set_default_int(data, "max_size_mb", 64); obs_data_set_default_string(data, "extension", "mkv"); };
     obs_register_output(&info);
-    info.id = "replay_buffer"; obs_register_output(&info);
+    info.id = "replay_buffer";
+    info.flags &= ~OBS_OUTPUT_CAN_PAUSE;
+    obs_register_output(&info);
 }
 
 namespace {

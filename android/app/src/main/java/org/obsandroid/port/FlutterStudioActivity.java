@@ -87,6 +87,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private final Object mPreviewLock = new Object();
     private final java.util.concurrent.atomic.AtomicLong mProgramPreviewGen = new java.util.concurrent.atomic.AtomicLong();
     private final java.util.concurrent.atomic.AtomicLong mStudioPreviewGen = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong mMultiviewGen = new java.util.concurrent.atomic.AtomicLong();
     private volatile java.util.Set<String> mLocalFilterIds;
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
     private boolean profilingSources;
@@ -99,6 +100,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private Surface mPreviewSurface;
     private TextureRegistry.SurfaceTextureEntry mStudioPreviewEntry;
     private Surface mStudioPreviewSurface;
+    private TextureRegistry.SurfaceTextureEntry mMultiviewEntry;
+    private Surface mMultiviewSurface;
     private volatile boolean mEngineReady = false;
     private StudioAutomation automation;
     private BondedSrt bond; // accessed on mEngineExec
@@ -568,6 +571,83 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 result.success(null);
                 break;
 
+            case "attachMultiview": {
+                Integer wObj = call.argument("width");
+                Integer hObj = call.argument("height");
+                java.util.List<String> scenesList = call.argument("scenes");
+                final int width = (wObj != null && wObj > 0) ? wObj : 1280;
+                final int height = (hObj != null && hObj > 0) ? hObj : 720;
+                final String[] sceneArr = scenesList != null
+                        ? scenesList.toArray(new String[0])
+                        : new String[0];
+                if (!mEngineReady || mSwitchingMode || sceneArr.length == 0) {
+                    result.success(null);
+                    return;
+                }
+                final TextureRegistry.SurfaceTextureEntry entry;
+                final Surface surface;
+                final long gen = mMultiviewGen.incrementAndGet();
+                final Surface oldSurface;
+                final TextureRegistry.SurfaceTextureEntry oldEntry;
+                try {
+                    entry = engine.getRenderer().createSurfaceTexture();
+                    SurfaceTexture st = entry.surfaceTexture();
+                    st.setDefaultBufferSize(width, height);
+                    surface = new Surface(st);
+                    synchronized (mPreviewLock) {
+                        oldSurface = mMultiviewSurface;
+                        oldEntry = mMultiviewEntry;
+                        mMultiviewSurface = surface;
+                        mMultiviewEntry = entry;
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "attachMultiview texture creation failed", t);
+                    result.success(null);
+                    return;
+                }
+                mDisplayExec.execute(() -> {
+                    try { NativeBridge.detachFlutterMultiview(); } catch (Throwable ignored) {}
+                    releaseSurfaceAndEntryOnMain(oldSurface, oldEntry);
+                    boolean ok = false;
+                    if (mMultiviewGen.get() == gen && mEngineReady && !mSwitchingMode && surface.isValid()) {
+                        try { ok = NativeBridge.attachFlutterMultiview(surface, width, height, sceneArr); }
+                        catch (Throwable t) { Log.e(TAG, "attachMultiview native failed", t); }
+                    }
+                    if (ok) {
+                        final int texId = (int) entry.id();
+                        mMainHandler.post(() -> result.success(texId));
+                    } else {
+                        synchronized (mPreviewLock) {
+                            if (mMultiviewSurface == surface) {
+                                mMultiviewSurface = null;
+                                mMultiviewEntry = null;
+                            }
+                        }
+                        releaseSurfaceAndEntryOnMain(surface, entry);
+                        mMainHandler.post(() -> result.success(null));
+                    }
+                });
+                break;
+            }
+
+            case "detachMultiview": {
+                mMultiviewGen.incrementAndGet();
+                final Surface oldS;
+                final TextureRegistry.SurfaceTextureEntry oldE;
+                synchronized (mPreviewLock) {
+                    oldS = mMultiviewSurface;
+                    oldE = mMultiviewEntry;
+                    mMultiviewSurface = null;
+                    mMultiviewEntry = null;
+                }
+                mDisplayExec.execute(() -> {
+                    try { NativeBridge.detachFlutterMultiview(); } catch (Throwable ignored) {}
+                    releaseSurfaceAndEntryOnMain(oldS, oldE);
+                });
+                result.success(null);
+                break;
+            }
+
             case "getAudioLevels":
                 if (ObsPcRemoteClient.get().isConnected()) {
                     mMeterExec.execute(() -> {
@@ -751,7 +831,8 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 String tcThemeArg = call.argument("tcTheme");
                 Boolean dockArg = call.argument("operatorDock");
                 Number previewEdgeArg = call.argument("previewMaxEdge");
-                if (tcThemeArg != null || dockArg != null || previewEdgeArg != null) {
+                Boolean hotkeysArg = call.argument("hotkeysEnabled");
+                if (tcThemeArg != null || dockArg != null || previewEdgeArg != null || hotkeysArg != null) {
                     SharedPreferences.Editor ed = prefs.edit();
                     if (tcThemeArg != null && !tcThemeArg.isEmpty()) {
                         ed.putString("tc_ui_theme", tcThemeArg);
@@ -764,12 +845,16 @@ public final class FlutterStudioActivity extends FlutterActivity {
                         int norm = v <= 960 ? 960 : (v <= 1280 ? 1280 : 1920);
                         ed.putInt("tc_preview_max_edge", norm);
                     }
+                    if (hotkeysArg != null) {
+                        ed.putBoolean("tc_hw_hotkeys", hotkeysArg);
+                    }
                     ed.apply();
                 }
                 Map<String, Object> out = new HashMap<>();
                 out.put("tcTheme", prefs.getString("tc_ui_theme", "dark"));
                 out.put("operatorDock", prefs.getBoolean("tc_operator_dock", true));
                 out.put("previewMaxEdge", prefs.getInt("tc_preview_max_edge", 1920));
+                out.put("hotkeysEnabled", prefs.getBoolean("tc_hw_hotkeys", true));
                 result.success(out);
                 break;
             }

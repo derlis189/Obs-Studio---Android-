@@ -12,6 +12,7 @@ import 'theme/obs_theme.dart';
 import 'theme/tc_theme.dart';
 import 'widgets/director_deck_sheet.dart';
 import 'widgets/mobile_performance.dart';
+import 'widgets/multiview_sheet.dart';
 import 'widgets/pc_remote_studio_screen.dart';
 import 'widgets/production_tools_sheet.dart';
 import 'widgets/studio_pro_widgets.dart';
@@ -105,6 +106,64 @@ const List<ObsTransitionPreset> kObsTransitions = [
   ),
 ];
 
+typedef LiveDashboardPreset = ({
+  String id,
+  String title,
+  String url,
+  String hostMatch,
+  String platformId,
+  IconData icon,
+  Color color,
+});
+
+const List<LiveDashboardPreset> kLiveDashboardPresets = [
+  (
+    id: 'youtube',
+    title: 'YouTube Live',
+    url: 'https://studio.youtube.com/channel/UC/livestreaming',
+    hostMatch: 'studio.youtube.com',
+    platformId: 'youtube',
+    icon: Icons.play_circle_filled_rounded,
+    color: Color(0xFFFF0033),
+  ),
+  (
+    id: 'facebook',
+    title: 'Facebook Live',
+    url: 'https://www.facebook.com/live/producer/',
+    hostMatch: 'facebook.com',
+    platformId: 'facebook',
+    icon: Icons.facebook_rounded,
+    color: Color(0xFF1877F2),
+  ),
+  (
+    id: 'twitch',
+    title: 'Twitch Panel',
+    url: 'https://dashboard.twitch.tv/stream-manager',
+    hostMatch: 'dashboard.twitch.tv',
+    platformId: 'twitch',
+    icon: Icons.live_tv_rounded,
+    color: Color(0xFF9146FF),
+  ),
+  (
+    id: 'kick',
+    title: 'Kick Panel',
+    url: 'https://dashboard.kick.com/stream',
+    hostMatch: 'dashboard.kick.com',
+    platformId: 'kick',
+    icon: Icons.bolt_rounded,
+    color: Color(0xFF53FC18),
+  ),
+  (
+    id: 'tiktok',
+    title: 'TikTok Live',
+    url: 'https://www.tiktok.com/studio/live',
+    hostMatch: 'tiktok.com',
+    platformId: 'tiktok',
+    icon: Icons.music_note_rounded,
+    color: Color(0xFFFF2C55),
+  ),
+];
+
 class ObsMobileStudioApp extends StatelessWidget {
   const ObsMobileStudioApp({super.key});
 
@@ -166,6 +225,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   bool _operatorDockEnabled = true;
   bool _oneHand = false;
   int _previewMaxEdge = kDefaultPreviewMaxEdge;
+  bool _hotkeysEnabled = true;
+  bool _multiviewOpen = false;
+  bool _netAlertDismissed = false;
+  int _lastNetAlertHealth = 0;
 
   // Host / UI capabilities
   bool _hasDesktopFallback = true;
@@ -241,6 +304,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     TcThemeController.instance.onThemeChanged = (theme) {
       unawaited(_bridge.uiPrefs(tcTheme: theme.id));
     };
@@ -269,6 +333,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         _operatorDockEnabled = prefs.operatorDock;
         _oneHand = oneHand;
         _previewMaxEdge = normalizePreviewMaxEdge(prefs.previewMaxEdge);
+        _hotkeysEnabled = prefs.hotkeysEnabled;
         if (_selectedDockIndex >= _browserDocks.length) _selectedDockIndex = 0;
       });
     }
@@ -377,6 +442,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       ((_leftPanelOpen && _productionTab == TcProductionPanel.tabPanels) ||
           _dockExpanded) &&
       !_settingsScreenOpen &&
+      !_multiviewOpen &&
       !_modalSuspended &&
       !_safeLockActive;
 
@@ -513,6 +579,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   bool get _canAttachPreviews =>
       !_verticalEditorOpen &&
+      !_multiviewOpen &&
       _foreground &&
       !_dockExpanded &&
       !_settingsScreenOpen &&
@@ -791,6 +858,27 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       _schedulePlaybackSilenceAutoHide();
     }
 
+    bool netAlertChanged = false;
+    final int nextNetLevel =
+        next.streaming && !next.reconnecting
+            ? (next.streamHealth >= 2 || next.streamCongestion >= 0.70
+                  ? 2
+                  : (next.streamHealth == 1 || next.streamCongestion >= 0.45
+                        ? 1
+                        : 0))
+            : 0;
+    if (nextNetLevel == 0) {
+      if (_netAlertDismissed || _lastNetAlertHealth != 0) {
+        _netAlertDismissed = false;
+        _lastNetAlertHealth = 0;
+        netAlertChanged = true;
+      }
+    } else if (nextNetLevel > _lastNetAlertHealth) {
+      _netAlertDismissed = false;
+      _lastNetAlertHealth = nextNetLevel;
+      netAlertChanged = true;
+    }
+
     final editorChanged =
         next.editorState != _state.editorState ||
         extra != _extraActiveStreams ||
@@ -798,6 +886,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         clearBanner ||
         screenAuthChanged ||
         silenceNoticeChanged ||
+        netAlertChanged ||
         (selected != null && !keepSelection);
     if (editorChanged) {
       setState(() {
@@ -843,6 +932,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     state.pcRemoteHost,
     state.streaming,
     state.recording,
+    state.recordingPaused,
+    state.canPauseRecording,
     state.replayActive,
     state.reconnecting,
     state.streamSec,
@@ -851,6 +942,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     state.baseH,
     state.fps.toStringAsFixed(0),
     state.streamBitrateKbps.toStringAsFixed(0),
+    state.streamHealth,
+    state.droppedFrames,
+    state.streamCongestion.toStringAsFixed(2),
     state.tempC.toStringAsFixed(1),
     state.ramMb,
     state.battery,
@@ -974,6 +1068,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     WidgetsBinding.instance.removeObserver(this);
     TcThemeController.instance.onThemeChanged = null;
     _pollTimer?.cancel();
@@ -1520,6 +1615,469 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     await _refreshState();
     if (!res.ok && res.error.isNotEmpty) {
       _showSnack(res.error, isError: true);
+    }
+  }
+
+  Future<void> _togglePauseRecord() async {
+    if (!_state.recording || !_state.canPauseRecording) return;
+    final res = await _bridge.executeAction({'action': 'toggle_pause_record'});
+    await _refreshState();
+    if (!res.ok && res.error.isNotEmpty) {
+      _showSnack(res.error, isError: true);
+    } else {
+      _showSnack(
+        _state.recordingPaused
+            ? 'Grabación en pausa (sin cortar el archivo)'
+            : 'Grabación reanudada',
+      );
+    }
+  }
+
+  void _openMultiview() {
+    if (_multiviewOpen || !_state.connected || _state.pcRemoteMode) return;
+    setState(() {
+      _multiviewOpen = true;
+      _leftPanelOpen = false;
+      _dockExpanded = false;
+    });
+    unawaited(_bridge.browserDockSuspend(true));
+    _syncPreviewAttachments();
+    _scheduleBrowserDockSync();
+  }
+
+  void _closeMultiview() {
+    if (!_multiviewOpen) return;
+    setState(() => _multiviewOpen = false);
+    if (!_safeLockActive && !_modalSuspended && !_settingsScreenOpen) {
+      unawaited(_bridge.browserDockSuspend(false));
+    }
+    _syncPreviewAttachments();
+    _scheduleBrowserDockSync();
+  }
+
+  Future<void> _openSceneTransitionDialog(String sceneName) async {
+    if (_state.pcRemoteMode) return;
+    await _withDockSuspended(() async {
+      final existing = _state.sceneTransitions[sceneName];
+      String selectedId = existing?.id ?? 'default';
+      double duration = (existing?.duration ?? _state.transitionDuration)
+          .toDouble()
+          .clamp(50, 3000);
+      String stingerPath = existing?.stingerPath ?? _state.stingerPath;
+      double stingerPoint = (existing?.stingerPointMs ?? _state.stingerPointMs)
+          .toDouble()
+          .clamp(0, 5000);
+
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: Text('Transición · $sceneName'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Se aplica automáticamente cada vez que pasas a "$sceneName".',
+                    style: TextStyle(fontSize: 12, color: _tc.textSecondary),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      ChoiceChip(
+                        key: const ValueKey('scene-tr-default'),
+                        label: const Text('Usar global'),
+                        selected: selectedId == 'default',
+                        onSelected: (_) => setDlg(() => selectedId = 'default'),
+                      ),
+                      for (final tr in kObsTransitions)
+                        ChoiceChip(
+                          key: ValueKey('scene-tr-${tr.id}'),
+                          avatar: Icon(tr.icon, size: 15),
+                          label: Text(tr.label),
+                          selected: selectedId == tr.id,
+                          onSelected: (_) => setDlg(() => selectedId = tr.id),
+                        ),
+                    ],
+                  ),
+                  if (selectedId == 'obs_stinger_transition') ...[
+                    const SizedBox(height: 10),
+                    TcDarkButton(
+                      label: stingerPath.isNotEmpty
+                          ? 'Stinger: ${stingerPath.split('/').last}'
+                          : 'Elegir video Stinger (MP4 / WebM)',
+                      icon: Icons.movie_filter_outlined,
+                      onPressed: () async {
+                        final picked = await _bridge.pickBugMedia();
+                        if (picked != null && ctx.mounted) {
+                          setDlg(() => stingerPath = picked.path);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                    Text('Punto de corte: ${stingerPoint.round()} ms'),
+                    Slider(
+                      value: stingerPoint,
+                      min: 0,
+                      max: 5000,
+                      divisions: 100,
+                      onChanged: (v) => setDlg(() => stingerPoint = v),
+                    ),
+                  ] else if (selectedId != 'default' &&
+                      selectedId != 'cut_transition') ...[
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        const Expanded(child: Text('Duración')),
+                        Text(
+                          '${duration.round()} ms',
+                          style: TextStyle(
+                            color: _tc.accent,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: duration,
+                      min: 50,
+                      max: 3000,
+                      divisions: 59,
+                      onChanged: (v) => setDlg(() => duration = v),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                key: const ValueKey('scene-tr-save'),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Guardar'),
+              ),
+            ],
+          ),
+        ),
+      );
+
+      if (saved != true || !mounted) return;
+      final res = await _bridge.executeAction({
+        'action': 'set_scene_transition',
+        'scene': sceneName,
+        'id': selectedId,
+        'duration': duration.round(),
+        if (selectedId == 'obs_stinger_transition') ...{
+          'stingerPath': stingerPath,
+          'stingerPointMs': stingerPoint.round(),
+        },
+      });
+      await _refreshState();
+      if (!res.ok) {
+        _showSnack(
+          res.error.isNotEmpty
+              ? res.error
+              : 'No se pudo guardar la transición de escena.',
+          isError: true,
+        );
+      } else {
+        _showSnack(
+          selectedId == 'default'
+              ? '"$sceneName" volverá a usar la transición global.'
+              : 'Transición propia guardada para "$sceneName".',
+        );
+      }
+    });
+  }
+
+  Future<void> _toggleAudioDucking(ObsAudioChannel ch, bool enabled) async {
+    final res = await _bridge.executeAction({
+      'action': 'set_audio_ducking',
+      'source': ch.name,
+      'enabled': enabled,
+      if (ch.duckingSource.isNotEmpty && ch.duckingSource != ch.name)
+        'sidechainSource': ch.duckingSource,
+    });
+    await _refreshState();
+    if (!res.ok) {
+      _showSnack(
+        res.error.isNotEmpty
+            ? res.error
+            : 'No se pudo configurar Audio Ducking en ${ch.name}.',
+        isError: true,
+      );
+    } else {
+      _showSnack(
+        enabled
+            ? 'Ducking activado en "${ch.name}" (baja automáticamente al hablar)'
+            : 'Ducking desactivado en "${ch.name}"',
+      );
+    }
+  }
+
+  Future<void> _openAudioDuckingDialog(ObsAudioChannel ch) async {
+    final candidates = _state.audio
+        .map((a) => a.name)
+        .where((name) => name.isNotEmpty && name != ch.name)
+        .toList();
+    if (candidates.isEmpty) {
+      _showSnack(
+        'Se necesitan al menos 2 pistas de audio (ej. Micrófono y Música) para elegir el disparador de Ducking.',
+        isError: true,
+      );
+      return;
+    }
+    await _withDockSuspended(() async {
+      String selectedSrc = candidates.contains(ch.duckingSource)
+          ? ch.duckingSource
+          : candidates.first;
+      bool enabled = ch.ducking || true;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) => AlertDialog(
+            title: Text('Audio Ducking · ${ch.name}'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Atenúa automáticamente "${ch.name}" cuando entra señal en la fuente seleccionada (Sidechain).',
+                    style: TextStyle(fontSize: 12, color: _tc.textSecondary),
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Ducking activo'),
+                    value: enabled,
+                    onChanged: (v) => setDlg(() => enabled = v),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Fuente disparadora (voz / micrófono):',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final cand in candidates)
+                        ChoiceChip(
+                          label: Text(cand),
+                          selected: selectedSrc == cand,
+                          onSelected: (_) => setDlg(() => selectedSrc = cand),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Aplicar'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (ok != true || !mounted) return;
+      final res = await _bridge.executeAction({
+        'action': 'set_audio_ducking',
+        'source': ch.name,
+        'enabled': enabled,
+        'sidechainSource': selectedSrc,
+      });
+      await _refreshState();
+      if (!res.ok) {
+        _showSnack(
+          res.error.isNotEmpty ? res.error : 'Error al aplicar Ducking.',
+          isError: true,
+        );
+      } else {
+        _showSnack(
+          enabled
+              ? 'Ducking en "${ch.name}" activado con "$selectedSrc"'
+              : 'Ducking desactivado en "${ch.name}"',
+        );
+      }
+    });
+  }
+
+  bool _isTextInputFocused() {
+    final focus = FocusManager.instance.primaryFocus;
+    final ctx = focus?.context;
+    if (ctx == null) return false;
+    if (ctx.widget is EditableText) return true;
+    return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    if (event is! KeyDownEvent) return false;
+    if (!_hotkeysEnabled ||
+        !_foreground ||
+        !_state.connected ||
+        _settingsScreenOpen ||
+        _safeLockActive ||
+        _modalSuspended ||
+        _verticalEditorOpen ||
+        _isTextInputFocused()) {
+      return false;
+    }
+    final hw = HardwareKeyboard.instance;
+    if (hw.isControlPressed || hw.isAltPressed || hw.isMetaPressed) {
+      return false;
+    }
+    final key = event.logicalKey;
+
+    if (key == LogicalKeyboardKey.escape && _multiviewOpen) {
+      _closeMultiview();
+      return true;
+    }
+
+    // 1..9 (top row & numpad) -> direct scene switch
+    const digitKeys = <LogicalKeyboardKey>[
+      LogicalKeyboardKey.digit1,
+      LogicalKeyboardKey.digit2,
+      LogicalKeyboardKey.digit3,
+      LogicalKeyboardKey.digit4,
+      LogicalKeyboardKey.digit5,
+      LogicalKeyboardKey.digit6,
+      LogicalKeyboardKey.digit7,
+      LogicalKeyboardKey.digit8,
+      LogicalKeyboardKey.digit9,
+    ];
+    const numpadKeys = <LogicalKeyboardKey>[
+      LogicalKeyboardKey.numpad1,
+      LogicalKeyboardKey.numpad2,
+      LogicalKeyboardKey.numpad3,
+      LogicalKeyboardKey.numpad4,
+      LogicalKeyboardKey.numpad5,
+      LogicalKeyboardKey.numpad6,
+      LogicalKeyboardKey.numpad7,
+      LogicalKeyboardKey.numpad8,
+      LogicalKeyboardKey.numpad9,
+    ];
+    int sceneIdx = digitKeys.indexOf(key);
+    if (sceneIdx < 0) sceneIdx = numpadKeys.indexOf(key);
+    if (sceneIdx >= 0) {
+      if (sceneIdx < _state.scenes.length) {
+        final target = _state.scenes[sceneIdx];
+        unawaited(_switchSceneQuick(target));
+        return true;
+      }
+      return false;
+    }
+
+    if (key == LogicalKeyboardKey.space ||
+        key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      unawaited(_state.studioMode ? _performTake() : _performCut());
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyC) {
+      unawaited(_performCut());
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyM) {
+      unawaited(_togglePrimaryMicOrAllMute());
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyR) {
+      unawaited(_toggleRecord());
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyP) {
+      if (_state.recording && _state.canPauseRecording) {
+        unawaited(_togglePauseRecord());
+        return true;
+      }
+      return false;
+    }
+    if (key == LogicalKeyboardKey.f10) {
+      unawaited(_state.replayActive ? _saveReplay() : _toggleReplay());
+      return true;
+    }
+    if (key == LogicalKeyboardKey.f11) {
+      if (_multiviewOpen) {
+        _closeMultiview();
+      } else {
+        _openMultiview();
+      }
+      return true;
+    }
+    if (key == LogicalKeyboardKey.f12) {
+      unawaited(
+        _bridge.executeAction({'action': 'toggle_studio'}).then((_) {
+          if (mounted) return _refreshState();
+        }),
+      );
+      return true;
+    }
+    if (key == LogicalKeyboardKey.pageUp ||
+        key == LogicalKeyboardKey.arrowLeft) {
+      unawaited(_stepScene(-1));
+      return true;
+    }
+    if (key == LogicalKeyboardKey.pageDown ||
+        key == LogicalKeyboardKey.arrowRight) {
+      unawaited(_stepScene(1));
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _switchSceneQuick(String scene) async {
+    await _bridge.executeAction({'action': 'switch_scene', 'scene': scene});
+    await _refreshState();
+  }
+
+  Future<void> _stepScene(int delta) async {
+    if (_state.scenes.length < 2) return;
+    final curName = _state.studioMode && _state.previewScene.isNotEmpty
+        ? _state.previewScene
+        : _state.activeScene;
+    final idx = _state.scenes.indexOf(curName);
+    final nextIdx =
+        ((idx < 0 ? 0 : idx) + delta) % _state.scenes.length;
+    final wrapped = nextIdx < 0 ? nextIdx + _state.scenes.length : nextIdx;
+    await _switchSceneQuick(_state.scenes[wrapped]);
+  }
+
+  Future<void> _togglePrimaryMicOrAllMute() async {
+    if (_state.audio.isEmpty) return;
+    ObsAudioChannel? mic;
+    for (final ch in _state.audio) {
+      final low = ch.name.toLowerCase();
+      if (low.contains('mic') || low.contains('voz')) {
+        mic = ch;
+        break;
+      }
+    }
+    if (mic != null) {
+      await _bridge.executeAction({
+        'action': 'set_mute',
+        'source': mic.name,
+        'muted': !mic.muted,
+      });
+      await _refreshState();
+      _showSnack(
+        !mic.muted ? '${mic.name} silenciado' : '${mic.name} activado',
+      );
+    } else {
+      await _toggleAllAudioMute();
     }
   }
 
@@ -2825,6 +3383,85 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           ),
                           onPressed: () => _openBrowserDockEditor(null),
                         ),
+                        const SizedBox(width: 4),
+                        PopupMenuButton<LiveDashboardPreset>(
+                          key: const ValueKey('panels-live-dashboards-menu'),
+                          tooltip: 'Abrir panel en vivo (YouTube, Facebook, Twitch, Kick, TikTok)',
+                          onSelected: (preset) =>
+                              unawaited(_openLiveDashboardPreset(preset)),
+                          itemBuilder: (_) => [
+                            for (final preset in kLiveDashboardPresets)
+                              PopupMenuItem<LiveDashboardPreset>(
+                                value: preset,
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      preset.icon,
+                                      size: 16,
+                                      color: preset.color,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(preset.title),
+                                  ],
+                                ),
+                              ),
+                          ],
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _tc.panelRaised,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: _tc.borderGray),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.dashboard_customize_rounded,
+                                  size: 13,
+                                  color: _tc.accent,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  'Dashboards',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: _tc.textPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        ActionChip(
+                          key: const ValueKey('panels-paste-stream-key'),
+                          visualDensity: const VisualDensity(
+                            horizontal: -3,
+                            vertical: -4,
+                          ),
+                          materialTapTargetSize:
+                              MaterialTapTargetSize.shrinkWrap,
+                          labelPadding: const EdgeInsets.only(right: 4),
+                          avatar: Icon(
+                            Icons.vpn_key_rounded,
+                            size: 13,
+                            color: _tc.statusReady,
+                          ),
+                          label: const Text(
+                            'Pegar clave',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          onPressed: () =>
+                              unawaited(_pasteStreamKeyFromClipboard()),
+                        ),
                         if (active != null) ...[
                           const SizedBox(width: 4),
                           tinyBtn(
@@ -2927,8 +3564,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         else
           Expanded(
             child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(20),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -2952,6 +3589,29 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 12, color: _tc.textSecondary),
                     ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        for (final preset in kLiveDashboardPresets)
+                          ActionChip(
+                            key: ValueKey('panels-quick-${preset.id}'),
+                            avatar: Icon(
+                              preset.icon,
+                              size: 15,
+                              color: preset.color,
+                            ),
+                            label: Text(
+                              preset.title,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            onPressed: () =>
+                                unawaited(_openLiveDashboardPreset(preset)),
+                          ),
+                      ],
+                    ),
                     const SizedBox(height: 14),
                     FilledButton.icon(
                       onPressed: () => _openBrowserDockEditor(null),
@@ -2965,6 +3625,200 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           ),
       ],
     );
+  }
+
+  Future<void> _openLiveDashboardPreset(LiveDashboardPreset preset) async {
+    final existingIdx = _browserDocks.indexWhere(
+      (d) =>
+          d.url.toLowerCase().contains(preset.hostMatch) ||
+          d.title.toLowerCase() == preset.title.toLowerCase(),
+    );
+    if (existingIdx >= 0) {
+      setState(() => _selectedDockIndex = existingIdx);
+      _scheduleBrowserDockSync();
+      return;
+    }
+    final dock = ObsBrowserDock(
+      uuid: '${DateTime.now().microsecondsSinceEpoch.toRadixString(16)}dock',
+      title: preset.title,
+      url: preset.url,
+      desktop: true,
+    );
+    final next = [..._browserDocks, dock];
+    final ok = await _bridge.saveBrowserDocks(next);
+    if (!mounted) return;
+    if (!ok) {
+      _showSnack('No se pudo abrir ${preset.title}.', isError: true);
+      return;
+    }
+    setState(() {
+      _browserDocks = next;
+      _selectedDockIndex = next.length - 1;
+    });
+    _scheduleBrowserDockSync();
+    _showSnack('${preset.title} listo en Firefox');
+  }
+
+  Future<void> _pasteStreamKeyFromClipboard() async {
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = clip?.text?.trim() ?? '';
+    if (!mounted) return;
+    if (text.isEmpty) {
+      _showSnack(
+        'El portapapeles está vacío. Copia tu clave o servidor desde el panel web y toca Pegar clave.',
+        isError: true,
+      );
+      return;
+    }
+    final lower = text.toLowerCase();
+    final isServerUrl =
+        lower.startsWith('rtmp://') ||
+        lower.startsWith('rtmps://') ||
+        lower.startsWith('srt://') ||
+        lower.startsWith('rist://') ||
+        lower.startsWith('http://') ||
+        lower.startsWith('https://');
+    final cfg = await _bridge.getSettings();
+    if (!mounted) return;
+
+    // Infer platform from the currently active browser dock if possible.
+    String inferredPlatform = cfg.platform;
+    if (_browserDocks.isNotEmpty &&
+        _selectedDockIndex < _browserDocks.length) {
+      final curUrl = _browserDocks[_selectedDockIndex].url.toLowerCase();
+      for (final preset in kLiveDashboardPresets) {
+        if (curUrl.contains(preset.hostMatch)) {
+          inferredPlatform = preset.platformId;
+          break;
+        }
+      }
+    }
+
+    await _withDockSuspended(() async {
+      String targetPlatform = inferredPlatform;
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDlg) {
+            final preset = presetForId(targetPlatform);
+            final previewText = isServerUrl
+                ? text
+                : (text.length > 10
+                      ? '${text.substring(0, 4)}••••${text.substring(text.length - 4)}'
+                      : '••••••');
+            return AlertDialog(
+              title: Text(
+                isServerUrl
+                    ? 'Guardar servidor desde portapapeles'
+                    : 'Guardar clave desde portapapeles',
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isServerUrl ? 'Servidor detectado:' : 'Clave detectada:',
+                      style: TextStyle(fontSize: 11.5, color: _tc.textSecondary),
+                    ),
+                    const SizedBox(height: 4),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: _tc.panelRaised,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: _tc.borderGray),
+                      ),
+                      child: Text(
+                        previewText,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Guardar en plataforma:',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final p in kStreamPlatforms)
+                          ChoiceChip(
+                            label: Text(p.label),
+                            selected: targetPlatform == p.id,
+                            onSelected: (_) =>
+                                setDlg(() => targetPlatform = p.id),
+                          ),
+                      ],
+                    ),
+                    if (!isServerUrl && preset.hasOfficialServer) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'Si el servidor de ${preset.label} estaba vacío, se completará con el servidor oficial.',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: _tc.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancelar'),
+                ),
+                FilledButton.icon(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  icon: const Icon(Icons.save_rounded, size: 16),
+                  label: const Text('Guardar'),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+
+      if (saved != true || !mounted) return;
+      final existingProfile = cfg.profileFor(targetPlatform);
+      final preset = presetForId(targetPlatform);
+      String nextServer = existingProfile.server.isNotEmpty
+          ? existingProfile.server
+          : (targetPlatform == cfg.platform ? cfg.server : '');
+      String nextKey = existingProfile.key.isNotEmpty
+          ? existingProfile.key
+          : (targetPlatform == cfg.platform ? cfg.key : '');
+      if (isServerUrl) {
+        nextServer = normalizeStreamServer(text, platformId: targetPlatform);
+      } else {
+        nextKey = text;
+        if (nextServer.trim().isEmpty && preset.hasOfficialServer) {
+          nextServer = preset.defaultServer;
+        }
+      }
+      cfg.platform = targetPlatform;
+      cfg.server = nextServer;
+      cfg.key = nextKey;
+      cfg.setProfile(targetPlatform, server: nextServer, key: nextKey);
+      final ok = await _bridge.saveSettings(cfg);
+      await _refreshState();
+      _showSnack(
+        ok
+            ? '${isServerUrl ? "Servidor" : "Clave"} guardada para ${preset.label}. ¡Listo para transmitir!'
+            : 'No se pudo guardar la configuración de transmisión.',
+        isError: !ok,
+      );
+    });
   }
 
   Future<void> _openBrowserDockEditor(int? editIndex) async {
@@ -3337,6 +4191,30 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         tone: _tc.recordRed,
         onPressed: _state.connected ? _toggleRecord : null,
       ),
+      if (_state.recording && _state.canPauseRecording)
+        TcToolButton(
+          key: const ValueKey('rail-pause-record'),
+          tooltip: _state.recordingPaused
+              ? 'Reanudar grabación'
+              : 'Pausar grabación',
+          icon: _state.recordingPaused
+              ? Icons.play_arrow_rounded
+              : Icons.pause_rounded,
+          label: _state.recordingPaused ? 'SEG' : 'PAUSA',
+          selected: _state.recordingPaused,
+          tone: _tc.statusWarn,
+          onPressed: _togglePauseRecord,
+        ),
+      if (!_state.pcRemoteMode)
+        TcToolButton(
+          key: const ValueKey('rail-multiview'),
+          tooltip: 'Multiview en vivo (mosaico GPU de escenas)',
+          icon: Icons.grid_view_rounded,
+          label: 'MULTI',
+          selected: _multiviewOpen,
+          tone: _tc.accent,
+          onPressed: _state.connected ? _openMultiview : null,
+        ),
       TcToolButton(
         key: const ValueKey('rail-replay'),
         tooltip: _state.replayActive
@@ -3604,6 +4482,77 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     );
   }
 
+  Widget _buildNetworkHealthChip() {
+    final critical =
+        _state.streamHealth >= 2 || _state.streamCongestion >= 0.70;
+    final tone = critical ? _tc.liveRed : _tc.statusWarn;
+    final kbps = _state.streamBitrateKbps.round();
+    final label = _state.droppedFrames > 0
+        ? 'Red ${critical ? "crítica" : "inestable"} · ${_state.droppedFrames} drop'
+        : 'Red ${critical ? "crítica" : "inestable"} · ${kbps > 0 ? "$kbps kbps" : "${(_state.streamCongestion * 100).round()}%"}';
+    return Material(
+      key: const ValueKey('network-health-warning-chip'),
+      color: _tc.panelBlack.withValues(alpha: 0.92),
+      shape: StadiumBorder(side: BorderSide(color: tone.withValues(alpha: 0.9))),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            borderRadius: const BorderRadius.horizontal(
+              left: Radius.circular(999),
+            ),
+            onTap: () => _withDockSuspended(() async {
+              await showStatsSheet(
+                context: context,
+                palette: _p,
+                stateProvider: () => _state,
+              );
+            }),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(9, 4, 6, 4),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    critical
+                        ? Icons.wifi_tethering_error_rounded
+                        : Icons.network_check_rounded,
+                    size: 13,
+                    color: tone,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      color: tone,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          InkWell(
+            key: const ValueKey('network-health-warning-dismiss'),
+            borderRadius: const BorderRadius.horizontal(
+              right: Radius.circular(999),
+            ),
+            onTap: () => setState(() => _netAlertDismissed = true),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 8, 4),
+              child: Icon(
+                Icons.close_rounded,
+                size: 13,
+                color: _tc.textSecondary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ===========================================================================
   // MAIN BUILD — TC STUDIO FULLSCREEN PRODUCTION CONSOLE
   // ===========================================================================
@@ -3619,12 +4568,15 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     return PopScope(
       canPop:
           !_safeLockActive &&
+          !_multiviewOpen &&
           !_settingsScreenOpen &&
           !_dockExpanded &&
           !_leftPanelOpen,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (_settingsScreenOpen) {
+        if (_multiviewOpen) {
+          _closeMultiview();
+        } else if (_settingsScreenOpen) {
           _closeGeneralSettings();
         } else if (_dockExpanded) {
           _setDockExpanded(false);
@@ -3941,14 +4893,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   ),
                                 ),
 
-                                // 3. COMPACT STATUS-BAR CHIPS (SCREEN AUTH & SILENT INTERNAL AUDIO)
+                                // 3. COMPACT STATUS-BAR CHIPS (SCREEN AUTH, SILENT AUDIO & PREVENTIVE NETWORK HEALTH)
                                 if ((!const [
                                       'stopped',
                                       'active',
                                     ].contains(_state.screenCaptureStatus) &&
                                         !_screenAuthDismissed) ||
                                     (_state.playbackSilenced &&
-                                        !_playbackSilenceDismissed))
+                                        !_playbackSilenceDismissed) ||
+                                    (_state.streaming &&
+                                        !_state.reconnecting &&
+                                        (_state.streamHealth >= 1 ||
+                                            _state.streamCongestion >= 0.45) &&
+                                        !_netAlertDismissed))
                                   Positioned(
                                     left: portrait ? 10 : 62,
                                     top: portrait
@@ -3969,6 +4926,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         if (_state.playbackSilenced &&
                                             !_playbackSilenceDismissed)
                                           _buildPlaybackSilencedChip(),
+                                        if (_state.streaming &&
+                                            !_state.reconnecting &&
+                                            (_state.streamHealth >= 1 ||
+                                                _state.streamCongestion >=
+                                                    0.45) &&
+                                            !_netAlertDismissed)
+                                          _buildNetworkHealthChip(),
                                       ],
                                     ),
                                   ),
@@ -4203,6 +5167,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                       onCreateScene: _promptCreateScene,
                                       onRenameScene: _promptRenameScene,
                                       onDeleteScene: _confirmDeleteScene,
+                                      onConfigureSceneTransition:
+                                          _openSceneTransitionDialog,
+                                      onOpenMultiview: _openMultiview,
                                       onOpenCollections: () =>
                                           _withDockSuspended(() async {
                                             await showCollectionsSheet(
@@ -4368,6 +5335,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                               : 'Voz Pro desactivada en $name',
                                         );
                                       },
+                                      onToggleDucking: _toggleAudioDucking,
+                                      onConfigureDucking:
+                                          _openAudioDuckingDialog,
                                       onOpenAdvancedAudio: (ch) =>
                                           _withDockSuspended(() async {
                                             await showAdvancedAudioSheet(
@@ -4448,6 +5418,31 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 },
               ),
 
+            // 9B. LIVE GPU MULTIVIEW GRID OVERLAY
+            if (_multiviewOpen)
+              Positioned.fill(
+                child: MultiviewLiveOverlay(
+                  bridge: _bridge,
+                  state: _state,
+                  extraActiveStreams: _extraActiveStreams,
+                  onSelectScene: _switchSceneQuick,
+                  onCutScene: (scene) async {
+                    await _bridge.executeAction({
+                      'action': 'set_program_scene',
+                      'scene': scene,
+                      'forceCut': true,
+                    });
+                    await _refreshState();
+                  },
+                  onTake: _performTake,
+                  onToggleStudioMode: () async {
+                    await _bridge.executeAction({'action': 'toggle_studio'});
+                    await _refreshState();
+                  },
+                  onClose: _closeMultiview,
+                ),
+              ),
+
             // 10. FULLSCREEN GENERAL SETTINGS (TC STUDIO STYLE + QT SWITCH!)
             if (_settingsScreenOpen)
               Positioned.fill(
@@ -4460,6 +5455,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   operatorDockEnabled: _operatorDockEnabled,
                   oneHandEnabled: _oneHand,
                   previewMaxEdge: _previewMaxEdge,
+                  hotkeysEnabled: _hotkeysEnabled,
                   onClose: _closeGeneralSettings,
                   onSettingsSaved: _refreshState,
                   onUiModeChanged: (m) => setState(() => _defaultUiMode = m),
@@ -4472,6 +5468,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     if (mounted) setState(() => _oneHand = next);
                   },
                   onPreviewMaxEdgeChanged: _setPreviewMaxEdge,
+                  onHotkeysEnabledChanged: (enabled) {
+                    setState(() => _hotkeysEnabled = enabled);
+                    unawaited(_bridge.uiPrefs(hotkeysEnabled: enabled));
+                  },
                   onSwitchToQt: _confirmAndSwitchToDesktop,
                   onOpenMultistream: _handleLiveButtonTap,
                   onOpenSafeLock: _enterSafeLock,

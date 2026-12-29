@@ -1260,10 +1260,24 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
     _startTimer();
   }
 
+  final List<double> _bitrateHistory = <double>[];
+
+  void _recordBitrateSample() {
+    final s = widget.stateProvider();
+    if (!s.streaming) return;
+    _bitrateHistory.add(s.streamBitrateKbps.clamp(0.0, 50000.0));
+    if (_bitrateHistory.length > 30) {
+      _bitrateHistory.removeAt(0);
+    }
+  }
+
   void _startTimer() {
+    _recordBitrateSample();
     _t?.cancel();
     _t = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      _recordBitrateSample();
+      setState(() {});
     });
   }
 
@@ -1393,6 +1407,17 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
                   : '0 kbps',
               valueColor: s.streaming ? p.primaryLight : p.textMuted,
             ),
+            if (s.streaming || _bitrateHistory.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              _BitrateSparklineCard(
+                samples: _bitrateHistory,
+                targetKbps: s.adaptiveBitrateKbps,
+                congestion: s.streamCongestion,
+                healthLevel: s.streamHealth,
+                palette: p,
+              ),
+              const SizedBox(height: 6),
+            ],
             statRow(
               'Fotogramas perdidos (Red)',
               '${s.droppedFrames} / ${s.totalStreamFrames} (${dropPct.toStringAsFixed(1)}%)',
@@ -1409,8 +1434,14 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
             const Divider(height: 14),
             statRow(
               'Grabación',
-              s.recording ? 'REC · ${formatDurationHms(s.recSec)}' : 'Inactiva',
-              valueColor: s.recording ? p.recAmber : p.textMuted,
+              s.recording
+                  ? (s.recordingPaused
+                        ? 'PAUSADA · ${formatDurationHms(s.recSec)}'
+                        : 'REC · ${formatDurationHms(s.recSec)}')
+                  : 'Inactiva',
+              valueColor: s.recording
+                  ? (s.recordingPaused ? p.recAmber : p.liveRed)
+                  : p.textMuted,
             ),
             statRow(
               'Búfer de Repetición (30s)',
@@ -1724,4 +1755,166 @@ Future<void> showCollectionsSheet({
       },
     ),
   );
+}
+
+class _BitrateSparklineCard extends StatelessWidget {
+  const _BitrateSparklineCard({
+    required this.samples,
+    required this.targetKbps,
+    required this.congestion,
+    required this.healthLevel,
+    required this.palette,
+  });
+
+  final List<double> samples;
+  final int targetKbps;
+  final double congestion;
+  final int healthLevel;
+  final ObsThemePalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color lineColor = healthLevel >= 2
+        ? palette.liveRed
+        : (healthLevel == 1 ? palette.recAmber : const Color(0xFF22C55E));
+    final healthLabel = healthLevel >= 2
+        ? 'Red crítica'
+        : (healthLevel == 1 ? 'Red inestable' : 'Conexión estable');
+    return Container(
+      key: const ValueKey('stats-bitrate-sparkline'),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: palette.bgButton,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: palette.borderStrong),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Text(
+                'Bitrate en vivo (30s)',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textMuted,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '$healthLabel · Congestión ${(congestion * 100).round()}%',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w800,
+                  color: lineColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 46,
+            child: CustomPaint(
+              painter: _BitrateSparklinePainter(
+                samples: samples,
+                targetKbps: targetKbps.toDouble(),
+                lineColor: lineColor,
+                gridColor: palette.border,
+              ),
+            ),
+          ),
+          if (targetKbps > 0) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Objetivo AIMD: $targetKbps kbps',
+              style: TextStyle(fontSize: 10, color: palette.textMuted),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _BitrateSparklinePainter extends CustomPainter {
+  const _BitrateSparklinePainter({
+    required this.samples,
+    required this.targetKbps,
+    required this.lineColor,
+    required this.gridColor,
+  });
+
+  final List<double> samples;
+  final double targetKbps;
+  final Color lineColor;
+  final Color gridColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final gridPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = 1;
+    canvas.drawLine(
+      Offset(0, size.height * 0.5),
+      Offset(size.width, size.height * 0.5),
+      gridPaint,
+    );
+    canvas.drawLine(
+      Offset(0, size.height - 0.5),
+      Offset(size.width, size.height - 0.5),
+      gridPaint,
+    );
+
+    if (samples.isEmpty) return;
+    double maxVal = math.max(targetKbps * 1.2, 1000.0);
+    for (final v in samples) {
+      if (v > maxVal) maxVal = v * 1.15;
+    }
+
+    if (targetKbps > 0) {
+      final ty =
+          size.height - (targetKbps / maxVal).clamp(0.0, 1.0) * size.height;
+      final targetPaint = Paint()
+        ..color = Colors.white.withValues(alpha: 0.25)
+        ..strokeWidth = 1;
+      canvas.drawLine(Offset(0, ty), Offset(size.width, ty), targetPaint);
+    }
+
+    final path = Path();
+    final fillPath = Path();
+    final int count = samples.length;
+    final double stepX = count > 1 ? size.width / (count - 1) : size.width;
+    for (int i = 0; i < count; i++) {
+      final x = count == 1 ? size.width : i * stepX;
+      final y =
+          size.height -
+          (samples[i] / maxVal).clamp(0.0, 1.0) * (size.height - 4) -
+          2;
+      if (i == 0) {
+        path.moveTo(x, y);
+        fillPath.moveTo(x, size.height);
+        fillPath.lineTo(x, y);
+      } else {
+        path.lineTo(x, y);
+        fillPath.lineTo(x, y);
+      }
+    }
+    fillPath.lineTo(count == 1 ? size.width : (count - 1) * stepX, size.height);
+    fillPath.close();
+
+    canvas.drawPath(fillPath, Paint()..color = lineColor.withValues(alpha: 0.16));
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = lineColor
+        ..strokeWidth = 2.0
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _BitrateSparklinePainter old) => true;
 }

@@ -22,12 +22,14 @@ class TcGeneralSettingsScreen extends StatefulWidget {
     required this.operatorDockEnabled,
     required this.oneHandEnabled,
     this.previewMaxEdge = 1920,
+    this.hotkeysEnabled = true,
     required this.onClose,
     required this.onSettingsSaved,
     required this.onUiModeChanged,
     required this.onOperatorDockChanged,
     required this.onOneHandChanged,
     this.onPreviewMaxEdgeChanged,
+    this.onHotkeysEnabledChanged,
     required this.onSwitchToQt,
     required this.onOpenMultistream,
     required this.onOpenSafeLock,
@@ -45,12 +47,14 @@ class TcGeneralSettingsScreen extends StatefulWidget {
   final bool operatorDockEnabled;
   final bool oneHandEnabled;
   final int previewMaxEdge;
+  final bool hotkeysEnabled;
   final VoidCallback onClose;
   final Future<void> Function() onSettingsSaved;
   final ValueChanged<String> onUiModeChanged;
   final ValueChanged<bool> onOperatorDockChanged;
   final Future<void> Function(bool enabled) onOneHandChanged;
   final ValueChanged<int>? onPreviewMaxEdgeChanged;
+  final ValueChanged<bool>? onHotkeysEnabledChanged;
   final Future<void> Function() onSwitchToQt;
   final Future<void> Function() onOpenMultistream;
   final Future<void> Function() onOpenSafeLock;
@@ -70,6 +74,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
   late bool _operatorDock;
   late bool _oneHand;
   late int _previewMaxEdge;
+  late bool _hotkeysEnabled;
   late String _transitionId;
   late double _transitionDuration;
   late String _stingerPath;
@@ -96,6 +101,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     _operatorDock = widget.operatorDockEnabled;
     _oneHand = widget.oneHandEnabled;
     _previewMaxEdge = normalizePreviewMaxEdge(widget.previewMaxEdge);
+    _hotkeysEnabled = widget.hotkeysEnabled;
     _transitionId = widget.state.transitionId;
     _transitionDuration = widget.state.transitionDuration.toDouble().clamp(
       50,
@@ -555,6 +561,75 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                             setState(() => _oneHand = v);
                             await widget.onOneHandChanged(v);
                           },
+                        ),
+                      ],
+                    ),
+
+                    // 4B. ATAJOS DE TECLADO BLUETOOTH / USB Y PEDALERA
+                    TcSettingsSection(
+                      key: const ValueKey('settings-hotkeys-section'),
+                      title: 'Teclado Bluetooth / USB y pedalera',
+                      children: [
+                        SwitchListTile(
+                          key: const ValueKey('settings-hotkeys-toggle'),
+                          contentPadding: EdgeInsets.zero,
+                          title: const Text('Activar atajos de teclado físico'),
+                          subtitle: const Text(
+                            'Controla escenas, grabación y Multiview desde teclados externos o pedales HID',
+                          ),
+                          value: _hotkeysEnabled,
+                          onChanged: (v) {
+                            setState(() => _hotkeysEnabled = v);
+                            widget.onHotkeysEnabledChanged?.call(v);
+                          },
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
+                            for (final item in const [
+                              ('1–9', 'Escenas'),
+                              ('Espacio / Enter', 'Take'),
+                              ('C', 'Corte'),
+                              ('M', 'Mutear Mic'),
+                              ('R', 'Grabar'),
+                              ('P', 'Pausar Rec'),
+                              ('F10', 'Replay'),
+                              ('F11', 'Multiview'),
+                              ('F12', 'Estudio'),
+                              ('RePág / AvPág', 'Escena ant/sig'),
+                            ])
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: palette.panelRaised,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(color: palette.borderGray),
+                                ),
+                                child: RichText(
+                                  text: TextSpan(
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: palette.textSecondary,
+                                    ),
+                                    children: [
+                                      TextSpan(
+                                        text: '${item.$1} ',
+                                        style: TextStyle(
+                                          fontWeight: FontWeight.w800,
+                                          color: palette.accent,
+                                        ),
+                                      ),
+                                      TextSpan(text: item.$2),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ],
                     ),

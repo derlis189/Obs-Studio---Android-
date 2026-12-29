@@ -599,22 +599,31 @@ class TcStreamStatusOverlay extends StatelessWidget {
                             if (state.recording) ...[
                               const SizedBox(width: 7),
                               Container(
+                                key: const ValueKey('status-rec-pill'),
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 4,
                                   vertical: 1,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: palette.recordRed.withValues(
-                                    alpha: 0.3,
-                                  ),
+                                  color:
+                                      (state.recordingPaused
+                                              ? palette.statusWarn
+                                              : palette.recordRed)
+                                          .withValues(alpha: 0.3),
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
-                                  state.recSec > 0
-                                      ? 'REC ${formatDurationHms(state.recSec)}'
-                                      : 'REC',
+                                  state.recordingPaused
+                                      ? (state.recSec > 0
+                                            ? 'PAUSA ${formatDurationHms(state.recSec)}'
+                                            : 'PAUSA')
+                                      : (state.recSec > 0
+                                            ? 'REC ${formatDurationHms(state.recSec)}'
+                                            : 'REC'),
                                   style: TextStyle(
-                                    color: palette.recordRed,
+                                    color: state.recordingPaused
+                                        ? palette.statusWarn
+                                        : palette.recordRed,
                                     fontSize: 8.5,
                                     fontWeight: FontWeight.w900,
                                   ),

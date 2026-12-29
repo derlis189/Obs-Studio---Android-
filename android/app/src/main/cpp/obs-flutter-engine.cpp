@@ -199,9 +199,12 @@ void fe_record_stop_cb(void *, calldata_t *cd)
 // Live stats tracking (duration + bitrate delta + adaptive AIMD controller)
 uint64_t g_stream_start_ms = 0;
 uint64_t g_rec_start_ms = 0;
+uint64_t g_rec_pause_started_ms = 0;
+uint64_t g_rec_paused_total_ms = 0;
 uint64_t g_last_stream_bytes = 0;
 uint64_t g_last_stream_bytes_ms = 0;
 double g_stream_bitrate_kbps = 0.0;
+obs_source_t *g_override_transition = nullptr;
 #ifdef OBS_RUST_CORE
 ObsRustBitrateCtrl g_stream_br_ctrl{};
 uint64_t g_last_br_ctrl_ms = 0;
@@ -215,6 +218,14 @@ obs_display_t *g_studio_preview_display = nullptr;
 obs_source_t *g_preview_showing_src = nullptr;
 // The render thread owns a strong reference for its whole callback, independently of the UI lock.
 std::shared_ptr<obs_source_t> g_preview_render_source;
+
+// Live GPU Multiview Grid Display (renders up to 9 scenes into one SurfaceTexture)
+std::mutex g_multiview_mutex;
+ANativeWindow *g_multiview_window = nullptr;
+obs_display_t *g_multiview_display = nullptr;
+std::vector<obs_source_t *> g_multiview_scenes;
+int g_multiview_cols = 2;
+int g_multiview_rows = 2;
 
 // Real-time Audio VU Meters (obs_volmeter_t per audio source)
 struct FlutterVolMeter {
@@ -356,6 +367,84 @@ static void detach_flutter_studio_preview_locked()
     if (g_studio_preview_window) {
         ANativeWindow_release(g_studio_preview_window);
         g_studio_preview_window = nullptr;
+    }
+}
+
+static void draw_flutter_multiview(void *, uint32_t cx, uint32_t cy)
+{
+    obs_video_info ovi{};
+    if (!obs_get_video_info(&ovi) || !ovi.base_width || !ovi.base_height || !cx || !cy)
+        return;
+
+    std::vector<obs_source_t *> refs;
+    int cols = 2, rows = 2;
+    {
+        std::lock_guard<std::mutex> lock(g_multiview_mutex);
+        cols = std::max(1, g_multiview_cols);
+        rows = std::max(1, g_multiview_rows);
+        refs.reserve(g_multiview_scenes.size());
+        for (obs_source_t *s : g_multiview_scenes) {
+            if (s) refs.push_back(obs_source_get_ref(s));
+        }
+    }
+    if (refs.empty()) return;
+
+    const float cellW = float(cx) / float(cols);
+    const float cellH = float(cy) / float(rows);
+    const float srcAspect = float(ovi.base_width) / float(ovi.base_height);
+    const float pad = 4.0f;
+
+    gs_viewport_push();
+    gs_projection_push();
+    for (size_t i = 0; i < refs.size(); ++i) {
+        obs_source_t *sc = refs[i];
+        if (!sc) continue;
+        const int col = int(i) % cols;
+        const int row = int(i) / cols;
+        const float availW = std::max(2.0f, cellW - pad * 2.0f);
+        const float availH = std::max(2.0f, cellH - pad * 2.0f);
+        const float cellAspect = availW / availH;
+        float vw = availW, vh = availH;
+        if (srcAspect > cellAspect) {
+            vh = availW / srcAspect;
+        } else {
+            vw = availH * srcAspect;
+        }
+        const int vx = int(float(col) * cellW + (cellW - vw) * 0.5f);
+        const int vy = int(float(row) * cellH + (cellH - vh) * 0.5f);
+        gs_set_viewport(vx, vy, std::max(1, int(vw)), std::max(1, int(vh)));
+        gs_ortho(0.0f, float(ovi.base_width), 0.0f, float(ovi.base_height), -100.0f, 100.0f);
+        obs_source_video_render(sc);
+    }
+    gs_projection_pop();
+    gs_viewport_pop();
+
+    for (obs_source_t *s : refs) {
+        if (s) obs_source_release(s);
+    }
+}
+
+static void detach_flutter_multiview_locked()
+{
+    obs_display_t *disp = g_multiview_display;
+    g_multiview_display = nullptr;
+    ANativeWindow *win = g_multiview_window;
+    g_multiview_window = nullptr;
+    std::vector<obs_source_t *> oldScenes;
+    oldScenes.swap(g_multiview_scenes);
+
+    if (disp) {
+        obs_display_remove_draw_callback(disp, draw_flutter_multiview, nullptr);
+        obs_display_destroy(disp);
+    }
+    for (obs_source_t *s : oldScenes) {
+        if (s) {
+            obs_source_dec_showing(s);
+            obs_source_release(s);
+        }
+    }
+    if (win) {
+        ANativeWindow_release(win);
     }
 }
 
@@ -1429,6 +1518,10 @@ bool apply_direct_transition_locked(const std::string &id, int durationMs,
         obs_source_release(progSrc);
     }
     obs_set_output_source(0, next);
+    if (g_override_transition) {
+        obs_source_release(g_override_transition);
+        g_override_transition = nullptr;
+    }
     if (g_transition) {
         obs_source_release(g_transition);
     }
@@ -1451,6 +1544,75 @@ bool apply_direct_transition_locked(const std::string &id, int durationMs,
     obs_data_save_json_safe(trJson, (obs_config_root() + "/android-flutter-transitions.json").c_str(), "tmp", "bak");
     obs_data_release(trJson);
     return collectionSaved;
+}
+
+static void start_transition_to_scene_locked(obs_source_t *targetScene, bool forceCut = false)
+{
+    if (!targetScene) return;
+    obs_source_t *activeTr = g_override_transition ? g_override_transition : g_transition;
+    if (forceCut) {
+        if (g_override_transition && g_transition) {
+            obs_set_output_source(0, g_transition);
+            obs_source_release(g_override_transition);
+            g_override_transition = nullptr;
+        }
+        if (g_transition) obs_transition_set(g_transition, targetScene);
+        return;
+    }
+
+    std::string ovId;
+    int ovDur = g_transition_duration;
+    std::string ovStingerPath;
+    int ovStingerPoint = 0;
+    if (obs_data_t *priv = obs_source_get_private_settings(targetScene)) {
+        const char *idStr = obs_data_get_string(priv, "android_transition_id");
+        if (idStr && *idStr && std::strcmp(idStr, "default") != 0) {
+            ovId = idStr;
+            int d = int(obs_data_get_int(priv, "transition_duration"));
+            if (d >= 50 && d <= 20000) ovDur = d;
+            const char *sp = obs_data_get_string(priv, "android_stinger_path");
+            if (sp && *sp) ovStingerPath = sp;
+            ovStingerPoint = int(obs_data_get_int(priv, "android_stinger_point"));
+        }
+        obs_data_release(priv);
+    }
+
+    if (!ovId.empty()) {
+        obs_data_t *tSet = obs_data_create();
+        if (ovId == "obs_stinger_transition" && !ovStingerPath.empty()) {
+            obs_data_set_string(tSet, "path", ovStingerPath.c_str());
+            obs_data_set_int(tSet, "transition_point", std::clamp(ovStingerPoint, 0, 15000));
+            obs_data_set_int(tSet, "tp_type", 0);
+        }
+        obs_source_t *ovTr = obs_source_create_private(ovId.c_str(), "SceneOverride", tSet);
+        obs_data_release(tSet);
+        if (ovTr) {
+            obs_source_t *curSrc = activeTr ? obs_transition_get_active_source(activeTr) : nullptr;
+            if (curSrc) {
+                obs_transition_set(ovTr, curSrc);
+                obs_source_release(curSrc);
+            }
+            obs_set_output_source(0, ovTr);
+            if (g_override_transition) obs_source_release(g_override_transition);
+            g_override_transition = ovTr;
+            obs_transition_start(ovTr, OBS_TRANSITION_MODE_AUTO, uint32_t(ovDur), targetScene);
+            return;
+        }
+    }
+
+    if (g_override_transition && g_transition) {
+        obs_source_t *curSrc = obs_transition_get_active_source(g_override_transition);
+        if (curSrc) {
+            obs_transition_set(g_transition, curSrc);
+            obs_source_release(curSrc);
+        }
+        obs_set_output_source(0, g_transition);
+        obs_source_release(g_override_transition);
+        g_override_transition = nullptr;
+    }
+    if (g_transition) {
+        obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), targetScene);
+    }
 }
 
 std::string bug_config_path()
@@ -1787,6 +1949,8 @@ bool fe_stop_record_locked()
         }
     }
     g_rec_start_ms = 0;
+    g_rec_pause_started_ms = 0;
+    g_rec_paused_total_ms = 0;
     std::string finishedFile = g_rec_current_file;
     g_rec_current_file.clear();
     const bool success = finishedFile.empty() || g_rec_stop_code.load() == OBS_OUTPUT_SUCCESS;
@@ -2230,6 +2394,8 @@ bool fe_start_record_locked()
 
     g_rec_current_file = outPath;
     g_rec_start_ms = monotonic_ms();
+    g_rec_pause_started_ms = 0;
+    g_rec_paused_total_ms = 0;
     android_sync_broadcast_keepalive();
     return true;
 }
@@ -2321,8 +2487,14 @@ std::string build_direct_state_json_locked(bool include_scene_details = true, co
     }
     int64_t streamSec = (isStreaming && g_stream_start_ms > 0 && nowMs >= g_stream_start_ms)
         ? int64_t((nowMs - g_stream_start_ms) / 1000ULL) : 0;
-    int64_t recSec = (isRecording && g_rec_start_ms > 0 && nowMs >= g_rec_start_ms)
-        ? int64_t((nowMs - g_rec_start_ms) / 1000ULL) : 0;
+    const bool isRecPaused = isRecording && obs_output_paused(g_rec_out);
+    const bool canPauseRec = isRecording && obs_output_can_pause(g_rec_out);
+    uint64_t pausedMs = g_rec_paused_total_ms;
+    if (isRecPaused && g_rec_pause_started_ms > 0 && nowMs >= g_rec_pause_started_ms) {
+        pausedMs += (nowMs - g_rec_pause_started_ms);
+    }
+    int64_t recSec = (isRecording && g_rec_start_ms > 0 && nowMs >= g_rec_start_ms + pausedMs)
+        ? int64_t((nowMs - g_rec_start_ms - pausedMs) / 1000ULL) : 0;
     int droppedFrames = 0;
     int totalStreamFrames = 0;
     float streamCongestion = 0.0f;
@@ -2391,6 +2563,8 @@ std::string build_direct_state_json_locked(bool include_scene_details = true, co
     obs_data_set_bool(j, "streaming", isStreaming);
     obs_data_set_bool(j, "reconnecting", g_stream_out && obs_output_reconnecting(g_stream_out));
     obs_data_set_bool(j, "recording", isRecording);
+    obs_data_set_bool(j, "recordingPaused", isRecPaused);
+    obs_data_set_bool(j, "canPauseRecording", canPauseRec);
     obs_data_set_bool(j, "replayActive", fe_is_replay_active());
     obs_data_set_int(j, "extraActiveCount", obs_android_multistream_active_count());
     obs_data_set_bool(j, "hlsLanActive", g_hls_lan_active);
@@ -2475,6 +2649,19 @@ std::string build_direct_state_json_locked(bool include_scene_details = true, co
             if (nm && *nm) {
                 obs_data_t *item = obs_data_create();
                 obs_data_set_string(item, "name", nm);
+                if (obs_data_t *priv = obs_source_get_private_settings(src)) {
+                    const char *ovId = obs_data_get_string(priv, "android_transition_id");
+                    if (ovId && *ovId && std::strcmp(ovId, "default") != 0) {
+                        obs_data_set_string(item, "transitionId", ovId);
+                        int dur = int(obs_data_get_int(priv, "transition_duration"));
+                        if (dur >= 50 && dur <= 20000) obs_data_set_int(item, "transitionDuration", dur);
+                        const char *sp = obs_data_get_string(priv, "android_stinger_path");
+                        if (sp && *sp) obs_data_set_string(item, "stingerPath", sp);
+                        int spm = int(obs_data_get_int(priv, "android_stinger_point"));
+                        if (spm > 0) obs_data_set_int(item, "stingerPointMs", spm);
+                    }
+                    obs_data_release(priv);
+                }
                 obs_data_array_push_back(c->arr, item);
                 obs_data_release(item);
                 c->names.emplace_back(nm);
@@ -2516,17 +2703,37 @@ std::string build_direct_state_json_locked(bool include_scene_details = true, co
                     obs_data_set_int(e, "syncOffsetMs", obs_source_get_sync_offset(src) / 1000000LL);
                     obs_data_set_int(e, "monitoring", obs_source_get_monitoring_enabled(src) ? 2 : 0);
                     obs_data_set_int(e, "audioMixers", obs_source_get_audio_mixers(src) & 0x3F);
-                    bool vocalOn = false;
+                    struct AudioFilterProbe {
+                        bool vocalOn{false};
+                        bool duckingOn{false};
+                        std::string duckingSource;
+                    } probe{};
                     obs_source_enum_filters(
                         src,
                         [](obs_source_t *, obs_source_t *flt, void *p) {
+                            auto *pr = static_cast<AudioFilterProbe *>(p);
                             const char *fid = obs_source_get_id(flt);
-                            if (fid && std::strcmp(fid, "android_vocal_chain") == 0 && obs_source_enabled(flt)) {
-                                *static_cast<bool *>(p) = true;
+                            if (!fid || !obs_source_enabled(flt)) return;
+                            if (std::strcmp(fid, "android_vocal_chain") == 0) {
+                                pr->vocalOn = true;
+                            } else if (std::strcmp(fid, "compressor_filter") == 0) {
+                                obs_data_t *fs = obs_source_get_settings(flt);
+                                if (fs) {
+                                    const char *sc = obs_data_get_string(fs, "sidechain_source");
+                                    if (sc && *sc && std::strcmp(sc, "none") != 0) {
+                                        pr->duckingOn = true;
+                                        pr->duckingSource = sc;
+                                    }
+                                    obs_data_release(fs);
+                                }
                             }
                         },
-                        &vocalOn);
-                    obs_data_set_bool(e, "vocalPro", vocalOn);
+                        &probe);
+                    obs_data_set_bool(e, "vocalPro", probe.vocalOn);
+                    obs_data_set_bool(e, "ducking", probe.duckingOn);
+                    if (!probe.duckingSource.empty()) {
+                        obs_data_set_string(e, "duckingSource", probe.duckingSource.c_str());
+                    }
                     obs_data_array_push_back(arr, e);
                     obs_data_release(e);
                 }
@@ -2647,7 +2854,7 @@ std::string execute_direct_action_locked(const std::string &raw)
             else {
                 g_active_scene_name = nm;
                 if (!g_fe_studio_mode) g_preview_scene_name = nm;
-                if (g_transition) obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), source);
+                start_transition_to_scene_locked(source, obs_data_get_bool(req, "forceCut"));
             }
             sync_studio_preview_showing_locked(); g_fe_scenes_dirty = true; ok = true;
         }
@@ -2672,9 +2879,7 @@ std::string execute_direct_action_locked(const std::string &raw)
             } else {
                 g_active_scene_name = nm;
                 g_preview_scene_name = nm;
-                if (g_transition) {
-                    obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), s);
-                }
+                start_transition_to_scene_locked(s);
             }
             sync_studio_preview_showing_locked();
             g_fe_scenes_dirty = true;
@@ -2685,7 +2890,7 @@ std::string execute_direct_action_locked(const std::string &raw)
         obs_source_t *s = obs_get_source_by_name(g_preview_scene_name.c_str());
         if (s && g_transition) {
             g_active_scene_name = g_preview_scene_name;
-            obs_transition_start(g_transition, OBS_TRANSITION_MODE_AUTO, uint32_t(g_transition_duration), s);
+            start_transition_to_scene_locked(s);
             sync_studio_preview_showing_locked();
             g_fe_scenes_dirty = true;
             ok = true;
@@ -2695,12 +2900,42 @@ std::string execute_direct_action_locked(const std::string &raw)
         obs_source_t *s = obs_get_source_by_name(g_preview_scene_name.c_str());
         if (s && g_transition) {
             g_active_scene_name = g_preview_scene_name;
-            obs_transition_set(g_transition, s);
+            start_transition_to_scene_locked(s, true);
             sync_studio_preview_showing_locked();
             g_fe_scenes_dirty = true;
             ok = true;
         }
         if (s) obs_source_release(s);
+    } else if (act == "set_scene_transition") {
+        std::string sceneName = obs_data_get_string(req, "scene");
+        std::string tid = obs_data_get_string(req, "id");
+        int dur = obs_data_has_user_value(req, "duration") ? int(obs_data_get_int(req, "duration")) : g_transition_duration;
+        std::string sp = obs_data_has_user_value(req, "stingerPath") ? obs_data_get_string(req, "stingerPath") : "";
+        int spm = obs_data_has_user_value(req, "stingerPointMs") ? int(obs_data_get_int(req, "stingerPointMs")) : 0;
+        obs_source_t *sc = obs_get_source_by_name(sceneName.c_str());
+        if (sc && obs_scene_from_source(sc)) {
+            if (obs_data_t *priv = obs_source_get_private_settings(sc)) {
+                if (tid.empty() || tid == "default") {
+                    obs_data_unset_user_value(priv, "android_transition_id");
+                    obs_data_unset_user_value(priv, "transition_duration");
+                    obs_data_unset_user_value(priv, "android_stinger_path");
+                    obs_data_unset_user_value(priv, "android_stinger_point");
+                } else {
+                    obs_data_set_string(priv, "android_transition_id", tid.c_str());
+                    obs_data_set_int(priv, "transition_duration", std::clamp(dur, 50, 20000));
+                    if (tid == "obs_stinger_transition" && !sp.empty()) {
+                        obs_data_set_string(priv, "android_stinger_path", sp.c_str());
+                        obs_data_set_int(priv, "android_stinger_point", std::clamp(spm, 0, 15000));
+                    }
+                }
+                obs_data_release(priv);
+                g_fe_scenes_dirty = true;
+                save_scene_collection_merged_locked();
+                ok = true;
+            }
+        }
+        if (sc) obs_source_release(sc);
+        if (!ok) errMsg = "No se encontró la escena para asignar la transición.";
     } else if (act == "set_transition") {
         std::string tid = obs_data_get_string(req, "id");
         int dur = obs_data_has_user_value(req, "duration") ? int(obs_data_get_int(req, "duration")) : g_transition_duration;
@@ -2840,6 +3075,90 @@ std::string execute_direct_action_locked(const std::string &raw)
             }
             obs_source_release(s);
         }
+    } else if (act == "set_audio_ducking") {
+        std::string nm = obs_data_get_string(req, "source");
+        bool wantOn = obs_data_get_bool(req, "enabled");
+        std::string scSrc = obs_data_get_string(req, "sidechainSource");
+        double threshold = obs_data_has_user_value(req, "threshold") ? obs_data_get_double(req, "threshold") : -26.0;
+        double ratio = obs_data_has_user_value(req, "ratio") ? obs_data_get_double(req, "ratio") : 6.0;
+        int attackMs = obs_data_has_user_value(req, "attack") ? int(obs_data_get_int(req, "attack")) : 20;
+        int releaseMs = obs_data_has_user_value(req, "release") ? int(obs_data_get_int(req, "release")) : 350;
+        if (wantOn && scSrc.empty()) {
+            struct MicSearch { std::string exclude; std::string found; } ms{nm, ""};
+            obs_enum_sources(
+                [](void *p, obs_source_t *src) -> bool {
+                    auto *m = static_cast<MicSearch *>(p);
+                    if ((obs_source_get_output_flags(src) & OBS_SOURCE_AUDIO) == 0) return true;
+                    const char *sn = obs_source_get_name(src);
+                    const char *id = obs_source_get_id(src);
+                    if (!sn || !*sn || m->exclude == sn) return true;
+                    if (id && (std::strcmp(id, "android_audio_input") == 0 || std::strstr(id, "mic") != nullptr)) {
+                        m->found = sn;
+                        return false;
+                    }
+                    if (m->found.empty()) m->found = sn;
+                    return true;
+                },
+                &ms);
+            scSrc = ms.found;
+        }
+        obs_source_t *s = obs_get_source_by_name(nm.c_str());
+        if (s) {
+            obs_source_t *found = nullptr;
+            obs_source_enum_filters(
+                s,
+                [](obs_source_t *, obs_source_t *flt, void *p) {
+                    auto **out = static_cast<obs_source_t **>(p);
+                    if (*out) return;
+                    const char *fid = obs_source_get_id(flt);
+                    const char *fname = obs_source_get_name(flt);
+                    if (fid && std::strcmp(fid, "compressor_filter") == 0) {
+                        if (fname && std::strcmp(fname, "Audio Ducking") == 0) {
+                            *out = obs_source_get_ref(flt);
+                        } else {
+                            obs_data_t *fs = obs_source_get_settings(flt);
+                            const char *sc = fs ? obs_data_get_string(fs, "sidechain_source") : nullptr;
+                            if (sc && *sc && std::strcmp(sc, "none") != 0) *out = obs_source_get_ref(flt);
+                            if (fs) obs_data_release(fs);
+                        }
+                    }
+                },
+                &found);
+            if (wantOn && scSrc.empty()) {
+                errMsg = "Agrega una fuente de micrófono para usar Audio Ducking.";
+            } else {
+                if (!found && wantOn) {
+                    obs_data_t *cs = obs_data_create();
+                    obs_data_set_double(cs, "ratio", std::clamp(ratio, 2.0, 20.0));
+                    obs_data_set_double(cs, "threshold", std::clamp(threshold, -50.0, -5.0));
+                    obs_data_set_int(cs, "attack_time", std::clamp(attackMs, 1, 200));
+                    obs_data_set_int(cs, "release_time", std::clamp(releaseMs, 50, 1000));
+                    obs_data_set_double(cs, "output_gain", 0.0);
+                    obs_data_set_string(cs, "sidechain_source", scSrc.c_str());
+                    found = obs_source_create("compressor_filter", "Audio Ducking", cs, nullptr);
+                    obs_data_release(cs);
+                    if (found) obs_source_filter_add(s, found);
+                } else if (found && wantOn) {
+                    obs_data_t *cs = obs_source_get_settings(found);
+                    obs_data_set_double(cs, "ratio", std::clamp(ratio, 2.0, 20.0));
+                    obs_data_set_double(cs, "threshold", std::clamp(threshold, -50.0, -5.0));
+                    obs_data_set_int(cs, "attack_time", std::clamp(attackMs, 1, 200));
+                    obs_data_set_int(cs, "release_time", std::clamp(releaseMs, 50, 1000));
+                    obs_data_set_string(cs, "sidechain_source", scSrc.c_str());
+                    obs_source_update(found, cs);
+                    obs_data_release(cs);
+                }
+                if (found) {
+                    obs_source_set_enabled(found, wantOn);
+                    obs_source_release(found);
+                    g_fe_scenes_dirty = true;
+                    ok = true;
+                } else if (!wantOn) {
+                    ok = true;
+                }
+            }
+            obs_source_release(s);
+        }
     } else if (act == "reload_studio_state") {
         if (obs_video_active()) {
             errMsg = "Detené la transmisión o grabación antes de restaurar el backup.";
@@ -2974,6 +3293,34 @@ std::string execute_direct_action_locked(const std::string &raw)
         } else {
             ok = fe_start_record_locked();
             if (!ok) errMsg = g_rec_error;
+        }
+    } else if (act == "pause_record" || act == "unpause_record" || act == "toggle_pause_record") {
+        if (!g_rec_out || !obs_output_active(g_rec_out)) {
+            errMsg = "No hay una grabación activa para pausar.";
+        } else if (!obs_output_can_pause(g_rec_out)) {
+            errMsg = "El formato de grabación actual no admite pausa.";
+        } else {
+            const bool curPaused = obs_output_paused(g_rec_out);
+            const bool wantPause = (act == "pause_record") ? true : (act == "unpause_record" ? false : !curPaused);
+            if (wantPause == curPaused) {
+                ok = true;
+            } else if (obs_output_pause(g_rec_out, wantPause)) {
+                const uint64_t nowMs = monotonic_ms();
+                if (wantPause) {
+                    g_rec_pause_started_ms = nowMs;
+                    android_frontend_event(OBS_FRONTEND_EVENT_RECORDING_PAUSED);
+                } else {
+                    if (g_rec_pause_started_ms > 0 && nowMs >= g_rec_pause_started_ms) {
+                        g_rec_paused_total_ms += (nowMs - g_rec_pause_started_ms);
+                    }
+                    g_rec_pause_started_ms = 0;
+                    android_frontend_event(OBS_FRONTEND_EVENT_RECORDING_UNPAUSED);
+                }
+                bump_state_rev();
+                ok = true;
+            } else {
+                errMsg = wantPause ? "No se pudo pausar la grabación." : "No se pudo reanudar la grabación.";
+            }
         }
     } else if (act == "toggle_bug") {
         int idx = int(obs_data_get_int(req, "index"));
@@ -3222,6 +3569,14 @@ Java_org_obsandroid_port_NativeBridge_flutterStopEngine(JNIEnv *, jclass)
     {
         std::lock_guard<std::mutex> dl(g_studio_disp_mutex);
         detach_flutter_studio_preview_locked();
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_multiview_mutex);
+        detach_flutter_multiview_locked();
+    }
+    if (g_override_transition) {
+        obs_source_release(g_override_transition);
+        g_override_transition = nullptr;
     }
     std::atomic_store(&g_preview_render_source, std::shared_ptr<obs_source_t>{});
     if (g_preview_showing_src) {
@@ -3799,6 +4154,77 @@ Java_org_obsandroid_port_NativeBridge_detachFlutterStudioPreview(JNIEnv *, jclas
     detach_flutter_studio_preview_locked();
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_attachFlutterMultiview(JNIEnv *env, jclass, jobject surface,
+                                                           jint width, jint height, jobjectArray sceneNames)
+{
+    if (!obs_initialized() || !surface || width <= 0 || height <= 0)
+        return JNI_FALSE;
+    std::vector<obs_source_t *> nextScenes;
+    if (sceneNames) {
+        jsize count = env->GetArrayLength(sceneNames);
+        jsize cap = std::min<jsize>(count, 9);
+        for (jsize i = 0; i < cap; ++i) {
+            auto jname = static_cast<jstring>(env->GetObjectArrayElement(sceneNames, i));
+            if (!jname) continue;
+            const char *cstr = env->GetStringUTFChars(jname, nullptr);
+            if (cstr && *cstr) {
+                obs_source_t *s = obs_get_source_by_name(cstr);
+                if (s && obs_scene_from_source(s)) {
+                    obs_source_inc_showing(s);
+                    nextScenes.push_back(s);
+                } else if (s) {
+                    obs_source_release(s);
+                }
+            }
+            if (cstr) env->ReleaseStringUTFChars(jname, cstr);
+            env->DeleteLocalRef(jname);
+        }
+    }
+    if (nextScenes.empty()) return JNI_FALSE;
+
+    ANativeWindow *win = ANativeWindow_fromSurface(env, surface);
+    if (!win) {
+        for (obs_source_t *s : nextScenes) { obs_source_dec_showing(s); obs_source_release(s); }
+        return JNI_FALSE;
+    }
+
+    gs_init_data info{};
+    info.window.android_window = win;
+    info.cx = uint32_t(width);
+    info.cy = uint32_t(height);
+    info.format = GS_BGRA;
+    info.zsformat = GS_ZS_NONE;
+    obs_display_t *disp = obs_display_create(&info, 0x0B0B0D);
+    if (!disp) {
+        ANativeWindow_release(win);
+        for (obs_source_t *s : nextScenes) { obs_source_dec_showing(s); obs_source_release(s); }
+        return JNI_FALSE;
+    }
+
+    const int n = int(nextScenes.size());
+    const int cols = (n <= 4) ? 2 : 3;
+    const int rows = (n <= 2) ? 1 : (n <= 6 ? 2 : 3);
+    {
+        std::lock_guard<std::mutex> lock(g_multiview_mutex);
+        detach_flutter_multiview_locked();
+        g_multiview_scenes = std::move(nextScenes);
+        g_multiview_cols = cols;
+        g_multiview_rows = rows;
+        g_multiview_window = win;
+        g_multiview_display = disp;
+    }
+    obs_display_add_draw_callback(disp, draw_flutter_multiview, nullptr);
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_detachFlutterMultiview(JNIEnv *, jclass)
+{
+    std::lock_guard<std::mutex> lock(g_multiview_mutex);
+    detach_flutter_multiview_locked();
+}
+
 std::string obs_flutter_list_collections_json()
 {
     std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
@@ -3872,6 +4298,14 @@ static void reset_non_global_scenes_locked()
     if (g_transition) {
         obs_source_release(g_transition);
         g_transition = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_multiview_mutex);
+        detach_flutter_multiview_locked();
+    }
+    if (g_override_transition) {
+        obs_source_release(g_override_transition);
+        g_override_transition = nullptr;
     }
     std::atomic_store(&g_preview_render_source, std::shared_ptr<obs_source_t>{});
     // Global audio is global within a collection, not across collections.

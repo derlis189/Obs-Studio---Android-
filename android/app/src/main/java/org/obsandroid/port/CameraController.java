@@ -251,7 +251,15 @@ final class CameraController {
         };
     }
 
+    private static volatile String sCachedCamerasList = null;
+    private static volatile long sCachedCamerasAtMs = 0L;
+
     static String listCameras(Context context) {
+        long now = SystemClock.elapsedRealtime();
+        String cached = sCachedCamerasList;
+        if (cached != null && now - sCachedCamerasAtMs < 15_000L) {
+            return cached;
+        }
         StringBuilder sb = new StringBuilder();
         try {
             CameraManager manager = context.getSystemService(CameraManager.class);
@@ -281,7 +289,12 @@ final class CameraController {
         } catch (Exception e) {
             Log.w("ObsCamera", "listCameras failed", e);
         }
-        return sb.toString();
+        String out = sb.toString();
+        if (!out.isEmpty()) {
+            sCachedCamerasList = out;
+            sCachedCamerasAtMs = now;
+        }
+        return out;
     }
 
     private static String lensLabel(CameraCharacteristics info) {
@@ -296,8 +309,14 @@ final class CameraController {
     }
 
     void start() {
-        if (orientationListener.canDetectOrientation()) orientationListener.enable();
-        thread.start(); handler = new Handler(thread.getLooper());
+        thread.start();
+        handler = new Handler(thread.getLooper());
+        // Register SensorManager orientation listener off the UI thread so cold camera start never hitches UI frames.
+        handler.post(() -> {
+            if (!stopped && !hiddenStandby && orientationListener.canDetectOrientation()) {
+                orientationListener.enable();
+            }
+        });
         if (routedId != null) {
             handler.post(this::open);
             return;
@@ -810,7 +829,10 @@ final class CameraController {
             CaptureRequest.TONEMAP_MODE_HIGH_QUALITY);
     }
 
+    private volatile boolean configuringSession = false;
+
     private void configureSession(Range<Integer>[] ranges, int effectiveFps) {
+        configuringSession = true;
         try {
             request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
             request.addTarget(reader.getSurface());
@@ -862,6 +884,7 @@ final class CameraController {
             applyFaceDetectLocked(VtuberSourceManager.isFaceTrackingNeeded());
             CameraCaptureSession.StateCallback sessionCallback = new CameraCaptureSession.StateCallback() {
                 @Override public void onConfigured(CameraCaptureSession configured) {
+                    configuringSession = false;
                     if (stopped) { configured.close(); return; }
                     session = configured;
                     try {
@@ -872,7 +895,11 @@ final class CameraController {
                         if (cb != null) cb.run();
                     } catch (Exception error) { failed(error); }
                 }
-                @Override public void onConfigureFailed(CameraCaptureSession configured) { configured.close(); failed(new IllegalStateException("Camera session failed")); }
+                @Override public void onConfigureFailed(CameraCaptureSession configured) {
+                    configuringSession = false;
+                    configured.close();
+                    failed(new IllegalStateException("Camera session failed"));
+                }
             };
             OutputConfiguration output = new OutputConfiguration(reader.getSurface());
             if (physicalCameraId != null) output.setPhysicalCameraId(physicalCameraId);
@@ -902,7 +929,10 @@ final class CameraController {
             }
             camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
                 Arrays.asList(output), command -> handler.post(command), sessionCallback));
-        } catch (Exception error) { failed(error); }
+        } catch (Exception error) {
+            configuringSession = false;
+            failed(error);
+        }
     }
 
     private void matchOutputRate() {
@@ -1051,6 +1081,7 @@ final class CameraController {
     }
 
     private void updateRepeatingControls() {
+        if (configuringSession || session == null || request == null) return;
         try {
             applyControls();
             session.setRepeatingRequest(request.build(), faceDetectActive ? faceCallback : null, handler);
