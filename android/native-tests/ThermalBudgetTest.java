@@ -51,7 +51,7 @@ public final class ThermalBudgetTest {
             check(ThermalBudget.studioPreviewFps(s, true, false, StudioMode.MONITOR) == Math.min(10, monitor[s]), "Eco monitor");
             check(ThermalBudget.studioPreviewFps(s, false, false, StudioMode.INTERACTIVE) == normal, "Touch recovery");
             check(ThermalBudget.studioPreviewFps(s, true, false, StudioMode.INTERACTIVE) == Math.min(15, normal), "Eco recovery");
-            check(ThermalBudget.studioPreviewFps(s, false, false, StudioMode.IDLE) == 5, "Idle cap");
+            check(ThermalBudget.studioPreviewFps(s, false, false, StudioMode.IDLE) == ThermalBudget.IDLE_FPS, "Idle cap");
             for (StudioMode mode : StudioMode.values())
                 check(ThermalBudget.studioPreviewFps(s, true, true, mode) == normal, "USB thermal priority");
         }

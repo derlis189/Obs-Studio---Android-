@@ -39,6 +39,12 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools platforms;android-36 build-tools;36.0.0 ndk;29.0.14206865 cmake;3.22.1
+      - name: Install Rust aarch64-linux-android target
+        run: |
+          rustup target add aarch64-linux-android
+          if ($LASTEXITCODE) { throw 'Rust aarch64-linux-android target installation failed' }
+          rustc --version
+          rustc --print target-libdir --target=aarch64-linux-android
       - name: Install Qt Android and host tools
         run: |
           python -m pip install aqtinstall==3.3.0
@@ -55,33 +61,43 @@ jobs:
           if ($LASTEXITCODE) { throw 'Flutter checkout failed' }
           . ./scripts/common.ps1
           Resolve-FlutterSdk (Join-Path $PWD 'tools/flutter')
-      - name: Analyze Flutter
+      - name: Analyze and test Flutter
         working-directory: flutter_ui
         run: |
           & ../tools/flutter/bin/flutter.bat pub get
           if ($LASTEXITCODE) { throw 'Flutter pub get failed' }
           & ../tools/flutter/bin/flutter.bat analyze --no-pub
           if ($LASTEXITCODE) { throw 'Flutter analysis failed' }
+          & ../tools/flutter/bin/flutter.bat test --no-pub
+          if ($LASTEXITCODE) { throw 'Flutter tests failed' }
       - name: Build pinned native dependencies and libobs
         run: |
           $ErrorActionPreference = 'Stop'
           ./scripts/fetch-source.ps1
           ./scripts/bootstrap-tools.ps1
-          ./scripts/build-dependencies.ps1
           ./scripts/build-stream-dependencies.ps1
+          ./scripts/build-dependencies.ps1
           ./scripts/build-frontend-dependencies.ps1
+          ./scripts/build-webrtc-dependencies.ps1
           ./scripts/build-srt.ps1
+          ./scripts/build-rist.ps1
           ./scripts/build-vlc-dependencies.ps1
           ./scripts/prepare-source.ps1
           ./scripts/build-libobs.ps1 -Frontend
       - name: Check thermal, preview and bitrate policies
         run: ./scripts/test-thermal-policy.ps1
-      - name: Compile Java and JNI and package regression APK
-        run: ./scripts/build-apk.ps1 -FlutterPath tools/flutter -RegressionApp
-      - uses: actions/upload-artifact@v4
+      - name: Compile Java and JNI and package installable APK
+        run: ./scripts/build-apk.ps1 -FlutterPath tools/flutter
+      - name: Upload installable debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-studio-android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Upload native and Gradle build logs
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: android-build-logs
-          path: |
-            out/**/logs/*.log
-            android/app/build/outputs/apk/debug/*.apk
+          path: out/**/logs/*.log
+          if-no-files-found: ignore

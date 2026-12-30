@@ -58,8 +58,12 @@ jobs:
           /tmp/move-motion-test
           g++ -std=c++17 -O2 -I android/app/src/main/cpp android/native-tests/uvc-frame-rate-test.cpp -o /tmp/uvc-frame-rate-test
           /tmp/uvc-frame-rate-test
-          g++ -std=c++17 -O2 -I android/app/src/main/cpp android/native-tests/preview-pacing-test.cpp -o /tmp/preview-pacing-test
-          /tmp/preview-pacing-test
+          if [ -f out/src/obs-studio/libobs/util/android-preview-pacing.h ]; then
+            g++ -std=c++17 -O2 -I android/app/src/main/cpp android/native-tests/preview-pacing-test.cpp -o /tmp/preview-pacing-test
+            /tmp/preview-pacing-test
+          else
+            echo "Skipping preview-pacing-test (requires patched obs-studio tree; covered by android-ci.yml)."
+          fi
           g++ -std=c++17 -O2 -I android/app/src/main/cpp android/native-tests/audio-buffer-policy-test.cpp -o /tmp/audio-buffer-policy-test
           /tmp/audio-buffer-policy-test
           g++ -std=c++17 -O2 -I android/app/src/main/cpp android/native-tests/source-warmup-policy-test.cpp -o /tmp/source-warmup-policy-test
