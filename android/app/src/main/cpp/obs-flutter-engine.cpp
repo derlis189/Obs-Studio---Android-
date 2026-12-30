@@ -545,6 +545,72 @@ std::string j2s(JNIEnv *env, jstring s)
     return out;
 }
 
+std::mutex g_fe_log_file_mutex;
+FILE *g_fe_log_file = nullptr;
+size_t g_fe_log_file_bytes = 0;
+constexpr size_t kFeMaxLogFileBytes = 2 * 1024 * 1024;
+constexpr int kFeMaxKeptSessionLogs = 5;
+
+void prune_old_flutter_logs_locked(const std::string &logsDir)
+{
+    DIR *d = opendir(logsDir.c_str());
+    if (!d) return;
+    std::vector<std::string> names;
+    while (struct dirent *ent = readdir(d)) {
+        if (!ent->d_name[0]) continue;
+        std::string n(ent->d_name);
+        if (n.rfind("flutter-session-", 0) == 0 && n.size() > 4 &&
+            n.compare(n.size() - 4, 4, ".txt") == 0) {
+            names.push_back(n);
+        }
+    }
+    closedir(d);
+    if (names.size() <= static_cast<size_t>(kFeMaxKeptSessionLogs)) return;
+    std::sort(names.begin(), names.end());
+    size_t toDelete = names.size() - static_cast<size_t>(kFeMaxKeptSessionLogs);
+    for (size_t i = 0; i < toDelete; ++i) {
+        std::string full = logsDir + "/" + names[i];
+        std::remove(full.c_str());
+    }
+}
+
+void open_flutter_session_log(const std::string &cfgRoot)
+{
+    std::lock_guard<std::mutex> lg(g_fe_log_file_mutex);
+    if (g_fe_log_file) return;
+    std::string logsDir = cfgRoot + "/logs";
+    mkdir(cfgRoot.c_str(), 0700);
+    mkdir(logsDir.c_str(), 0700);
+    time_t now = time(nullptr);
+    struct tm tmUtc{};
+    gmtime_r(&now, &tmUtc);
+    char fname[96];
+    snprintf(fname, sizeof(fname), "flutter-session-%04d%02d%02d-%02d%02d%02d.txt",
+             tmUtc.tm_year + 1900, tmUtc.tm_mon + 1, tmUtc.tm_mday,
+             tmUtc.tm_hour, tmUtc.tm_min, tmUtc.tm_sec);
+    std::string fullPath = logsDir + "/" + fname;
+    g_fe_log_file = fopen(fullPath.c_str(), "a");
+    g_fe_log_file_bytes = 0;
+    if (g_fe_log_file) {
+        fprintf(g_fe_log_file, "=== OBS Android Direct Engine Session Start (UTC %04d-%02d-%02d %02d:%02d:%02d) ===\n",
+                tmUtc.tm_year + 1900, tmUtc.tm_mon + 1, tmUtc.tm_mday,
+                tmUtc.tm_hour, tmUtc.tm_min, tmUtc.tm_sec);
+        fflush(g_fe_log_file);
+        prune_old_flutter_logs_locked(logsDir);
+    }
+}
+
+void close_flutter_session_log()
+{
+    std::lock_guard<std::mutex> lg(g_fe_log_file_mutex);
+    if (g_fe_log_file) {
+        fflush(g_fe_log_file);
+        fclose(g_fe_log_file);
+        g_fe_log_file = nullptr;
+        g_fe_log_file_bytes = 0;
+    }
+}
+
 void fe_log_handler(int level, const char *format, va_list args, void *)
 {
     char buf[4096];
@@ -553,6 +619,22 @@ void fe_log_handler(int level, const char *format, va_list args, void *)
              : level <= LOG_WARNING ? ANDROID_LOG_WARN
              : level <= LOG_INFO ? ANDROID_LOG_INFO : ANDROID_LOG_DEBUG;
     __android_log_write(prio, "ObsDirectEngine", buf);
+    const char *tag = level <= LOG_ERROR ? "ERR"
+                    : level <= LOG_WARNING ? "WRN"
+                    : level <= LOG_INFO ? "INF" : "DBG";
+    std::lock_guard<std::mutex> lg(g_fe_log_file_mutex);
+    if (g_fe_log_file && g_fe_log_file_bytes < kFeMaxLogFileBytes) {
+        auto now = std::chrono::system_clock::now();
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()) % 1000;
+        time_t sec = std::chrono::system_clock::to_time_t(now);
+        struct tm tmUtc{};
+        gmtime_r(&sec, &tmUtc);
+        int written = fprintf(g_fe_log_file, "%02d:%02d:%02d.%03lld [%s] %s\n",
+                              tmUtc.tm_hour, tmUtc.tm_min, tmUtc.tm_sec,
+                              static_cast<long long>(ms.count()), tag, buf);
+        if (written > 0) g_fe_log_file_bytes += static_cast<size_t>(written);
+        if (level <= LOG_WARNING) fflush(g_fe_log_file);
+    }
 }
 
 std::string obs_config_root()
@@ -3497,6 +3579,7 @@ Java_org_obsandroid_port_NativeBridge_flutterStartEngine(JNIEnv *env, jclass,
     g_lib_dir = j2s(env, jLibs);
     if (g_files_dir.empty() || g_data_dir.empty() || g_lib_dir.empty()) return JNI_FALSE;
 
+    open_flutter_session_log(obs_config_root());
     base_set_log_handler(fe_log_handler, nullptr);
     load_profile_and_service_config();
 
@@ -3640,6 +3723,7 @@ Java_org_obsandroid_port_NativeBridge_flutterStopEngine(JNIEnv *, jclass)
     obs_android_register_ui_switch_handler(nullptr);
     obs_android_prepare_shutdown();
     android_encoders_drain_retired();
+    close_flutter_session_log();
     g_fe_active = false;
 }
 

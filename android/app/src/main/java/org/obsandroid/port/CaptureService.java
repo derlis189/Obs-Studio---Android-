@@ -1166,4 +1166,64 @@ public final class CaptureService extends Service {
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent) { return null; }
+
+    static org.json.JSONObject getDiagnosticSnapshot(android.content.Context ctx) {
+        org.json.JSONObject o = new org.json.JSONObject();
+        try {
+            o.put("serviceRunning", instance != null);
+            o.put("cameraActive", cameraActive);
+            o.put("cameraDesired", cameraDesired);
+            o.put("microphoneActive", microphoneActive);
+            o.put("screenActive", screenActive);
+            o.put("screenProducing", screenProducing);
+            o.put("uvcActive", uvcActive);
+            o.put("qtBroadcastActive", qtBroadcastActive);
+            o.put("sessionBgActive", sessionBgActive);
+            o.put("visibleStudio", visibleStudio);
+            o.put("backgroundPreview", backgroundPreview);
+            CaptureService svc = instance;
+            if (svc != null) {
+                o.put("sleeping", svc.sleeping);
+                o.put("routedCameraMode", svc.routedCameraMode);
+                o.put("foregroundStarted", svc.foregroundStarted);
+                o.put("activeForegroundTypes", svc.activeForegroundTypes);
+                o.put("specialUseTimedOut", svc.specialUseTimedOut);
+                o.put("cameraRetryAttempt", svc.cameraRetryAttempt);
+                o.put("currentCameraId", svc.currentCameraId);
+                o.put("currentZoom", svc.currentZoom);
+                o.put("currentExposure", svc.currentExposure);
+                o.put("currentUvcDevice", svc.currentUvcDevice);
+                CameraGroup cg = svc.cameraGroup;
+                if (cg != null) o.put("cameraGroup", cg.getDiagnosticSnapshot());
+                CameraController singleCam = svc.camera;
+                if (singleCam != null) o.put("singleCamera", singleCam.getDiagnosticSnapshot());
+                UsbUvcController uvcCtrl;
+                org.json.JSONArray micSpecs = new org.json.JSONArray();
+                synchronized (svc.producerLock) {
+                    uvcCtrl = svc.uvc;
+                    for (String k : svc.microphones.keySet()) micSpecs.put(k);
+                }
+                if (uvcCtrl != null) o.put("usbUvc", uvcCtrl.getDiagnosticSnapshot());
+                o.put("activeMicrophones", micSpecs);
+                org.json.JSONObject micFailObj = new org.json.JSONObject();
+                synchronized (svc.micFailures) {
+                    for (java.util.Map.Entry<String, Integer> e : svc.micFailures.entrySet()) {
+                        micFailObj.put(e.getKey(), e.getValue());
+                    }
+                }
+                o.put("micFailures", micFailObj);
+            }
+            if (ctx != null) {
+                o.put("micStatus", ObsHost.getMicrophoneStatus("default"));
+                o.put("screenStatus", ScreenCaptureController.status());
+                o.put("screenStatusDescription", ScreenCaptureController.statusDescription());
+                o.put("playbackStatusDescription", ScreenCaptureController.playbackStatusDescription(ctx));
+                o.put("playbackActive", AudioCaptureController.isPlaybackCaptureActive());
+                o.put("playbackSilenced", AudioCaptureController.isPlaybackCaptureSilenced());
+                o.put("playbackBlockedSource", AudioCaptureController.playbackBlockedSource());
+                o.put("playbackSummary", AudioCaptureController.playbackActiveSummary(ctx));
+            }
+        } catch (Throwable ignored) {}
+        return o;
+    }
 }

@@ -62,6 +62,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private static final int REQ_EXPORT_BACKUP = 415;
     private static final int REQ_PICK_REMUX_SOURCE = 417;
     private static final int REQ_IMPORT_BACKUP = 418; // Avoid collision with ObsHost.pickRecordingDirectory (416)
+    private static final int REQ_EXPORT_DIAG_LOG = 419;
 
     private static volatile boolean sForeground = false;
     private static volatile boolean sEngineAlive = false;
@@ -119,6 +120,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
     private MethodChannel.Result mPendingBackupExportResult;
     private MethodChannel.Result mPendingBackupImportResult;
     private MethodChannel.Result mPendingRemuxResult;
+    private MethodChannel.Result mPendingDiagExportResult;
     private volatile String mPendingNativeQuickAction = null;
     private volatile String mPendingUiQuickAction = null;
     private boolean mPendingBackupIncludeKeys = false;
@@ -1462,6 +1464,41 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 break;
             }
 
+            case "shareDiagnosticLog": {
+                mAuxExec.execute(() -> {
+                    final Map<String, Object> out = DiagnosticLogExporter.shareDiagnosticLog(FlutterStudioActivity.this);
+                    mMainHandler.post(() -> result.success(out));
+                });
+                break;
+            }
+
+            case "saveDiagnosticLog": {
+                if (mPendingDiagExportResult != null) {
+                    mPendingDiagExportResult.success(backupResult(false, ObsLanguage.t(
+                        FlutterStudioActivity.this,
+                        "Ya hay una exportación de log en curso.",
+                        "Já há uma exportação de log em andamento.",
+                        "A log export is already in progress.")));
+                    mPendingDiagExportResult = null;
+                }
+                mPendingDiagExportResult = result;
+                Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                create.addCategory(Intent.CATEGORY_OPENABLE);
+                create.setType("text/plain");
+                create.putExtra(Intent.EXTRA_TITLE, DiagnosticLogExporter.suggestedFilename());
+                try {
+                    startActivityForResult(create, REQ_EXPORT_DIAG_LOG);
+                } catch (Throwable t) {
+                    mPendingDiagExportResult = null;
+                    result.success(backupResult(false, ObsLanguage.t(
+                        FlutterStudioActivity.this,
+                        "No se pudo abrir el selector de destino: " + t.getMessage(),
+                        "Não foi possível abrir o seletor de destino: " + t.getMessage(),
+                        "Could not open destination picker: " + t.getMessage())));
+                }
+                break;
+            }
+
             case "pickCubismCore":
                 pickLive2dCubismCore();
                 result.success(true);
@@ -2037,6 +2074,25 @@ public final class FlutterStudioActivity extends FlutterActivity {
             final Uri uri = data.getData();
             mImportExec.execute(() -> {
                 Map<String, Object> out = copyBugMediaUri(uri);
+                mMainHandler.post(() -> pending.success(out));
+            });
+            return;
+        }
+        if (requestCode == REQ_EXPORT_DIAG_LOG) {
+            MethodChannel.Result pending = mPendingDiagExportResult;
+            mPendingDiagExportResult = null;
+            if (pending == null) return;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                pending.success(backupResult(false, ObsLanguage.t(
+                    FlutterStudioActivity.this,
+                    "Exportación de log cancelada.",
+                    "Exportação de log cancelada.",
+                    "Log export cancelled.")));
+                return;
+            }
+            final Uri uri = data.getData();
+            mAuxExec.execute(() -> {
+                final Map<String, Object> out = DiagnosticLogExporter.writeReportToUri(FlutterStudioActivity.this, uri);
                 mMainHandler.post(() -> pending.success(out));
             });
             return;

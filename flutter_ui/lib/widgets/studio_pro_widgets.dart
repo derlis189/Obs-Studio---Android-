@@ -1221,6 +1221,10 @@ Future<void> showStatsSheet({
   required ObsThemePalette palette,
 
   required ObsStudioState Function() stateProvider,
+
+  ObsBridge? bridge,
+
+  SnackCallback? onSnack,
 }) async {
   await showModalBottomSheet<void>(
     context: context,
@@ -1234,8 +1238,12 @@ Future<void> showStatsSheet({
       side: BorderSide(color: palette.borderStrong),
     ),
 
-    builder: (ctx) =>
-        _LiveStatsSheetBody(palette: palette, stateProvider: stateProvider),
+    builder: (ctx) => _LiveStatsSheetBody(
+      palette: palette,
+      stateProvider: stateProvider,
+      bridge: bridge,
+      onSnack: onSnack,
+    ),
   );
 }
 
@@ -1244,10 +1252,18 @@ class _LiveStatsSheetBody extends StatefulWidget {
 
   final ObsStudioState Function() stateProvider;
 
+  final ObsBridge? bridge;
+
+  final SnackCallback? onSnack;
+
   const _LiveStatsSheetBody({
     required this.palette,
 
     required this.stateProvider,
+
+    this.bridge,
+
+    this.onSnack,
   });
 
   @override
@@ -1257,6 +1273,7 @@ class _LiveStatsSheetBody extends StatefulWidget {
 class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
     with WidgetsBindingObserver {
   Timer? _t;
+  bool _sharingLog = false;
 
   @override
   void initState() {
@@ -1525,6 +1542,40 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
                       : '';
                   return statRow(tr('Dispositivo'), '$tempPart$batPart');
                 },
+              ),
+            ],
+            if (widget.bridge != null) ...[
+              const Divider(height: 16),
+              Text(
+                tr(
+                  'Incluye errores, cámaras, consumo, RAM, térmica y logcat sin claves privadas.',
+                ),
+                style: TextStyle(fontSize: 11.5, color: p.textMuted),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.tonalIcon(
+                  key: const ValueKey('stats-share-diag-log-btn'),
+                  onPressed: _sharingLog
+                      ? null
+                      : () async {
+                          setState(() => _sharingLog = true);
+                          final res = await widget.bridge!.shareDiagnosticLog();
+                          if (!mounted) return;
+                          setState(() => _sharingLog = false);
+                          widget.onSnack?.call(res.message, isError: !res.ok);
+                        },
+                  icon: Icon(
+                    _sharingLog ? Icons.hourglass_top_rounded : Icons.share_rounded,
+                    size: 18,
+                  ),
+                  label: Text(
+                    _sharingLog
+                        ? tr('Generando log...')
+                        : tr('Compartir log de diagnóstico'),
+                  ),
+                ),
               ),
             ],
           ],

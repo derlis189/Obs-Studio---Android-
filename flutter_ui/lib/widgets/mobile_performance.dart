@@ -43,6 +43,8 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
   Timer? deadline;
   bool busy = false;
   bool saving = false;
+  bool sharingLog = false;
+  String? diagStatus;
   int generation = 0;
   bool get measuring => deadline != null;
   ObsThemePalette get p => widget.palette;
@@ -364,6 +366,45 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
                   ),
                 ),
               ),
+            Divider(color: p.border),
+            Text(tr('Diagnóstico y registro de errores (Logs)'), style: title),
+            const SizedBox(height: 4),
+            Text(
+              tr(
+                'Incluye errores, cámaras, consumo, RAM, térmica y logcat sin claves privadas.',
+              ),
+              style: hints,
+            ),
+            const SizedBox(height: 10),
+            FilledButton.tonalIcon(
+              key: const ValueKey('perf-share-diag-log-btn'),
+              onPressed: sharingLog
+                  ? null
+                  : () async {
+                      setState(() {
+                        sharingLog = true;
+                        diagStatus = null;
+                      });
+                      final res = await widget.bridge.shareDiagnosticLog();
+                      if (!mounted) return;
+                      setState(() {
+                        sharingLog = false;
+                        diagStatus = res.message;
+                      });
+                    },
+              icon: Icon(
+                sharingLog ? Icons.hourglass_top_rounded : Icons.share_rounded,
+              ),
+              label: Text(
+                sharingLog
+                    ? tr('Generando log...')
+                    : tr('Compartir log de diagnóstico'),
+              ),
+            ),
+            if (diagStatus != null) ...[
+              const SizedBox(height: 6),
+              Text(diagStatus!, style: hints),
+            ],
           ],
         ),
       ),

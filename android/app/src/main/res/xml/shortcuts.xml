@@ -52,4 +52,17 @@
             <extra android:name="obs_quick_action" android:value="open_qt" />
         </intent>
     </shortcut>
+    <shortcut
+        android:shortcutId="obs_diag_log"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_diag_log_short"
+        android:shortcutLongLabel="@string/shortcut_diag_log_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="org.obsandroid.port"
+            android:targetClass="org.obsandroid.port.LauncherActivity">
+            <extra android:name="obs_quick_action" android:value="share_diagnostic_log" />
+        </intent>
+    </shortcut>
 </shortcuts>

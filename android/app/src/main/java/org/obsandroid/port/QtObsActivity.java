@@ -1292,6 +1292,13 @@ public final class QtObsActivity extends QtActivity {
         });
     }
 
+    public static boolean shareDiagnosticLog() {
+        QtObsActivity act = sInstance;
+        if (act == null || act.isFinishing()) return false;
+        new Thread(() -> DiagnosticLogExporter.shareDiagnosticLog(act), "OBS-QtDiagExport").start();
+        return true;
+    }
+
     public static String listExternalDisplaysJson() {
         QtObsActivity act = sInstance;
         return ExternalDisplayManager.listExternalDisplaysJson(act);

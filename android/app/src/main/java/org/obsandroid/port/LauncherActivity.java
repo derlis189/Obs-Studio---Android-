@@ -34,6 +34,13 @@ public final class LauncherActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         String quickAction = getIntent() != null ? getIntent().getStringExtra(ObsQuickTiles.EXTRA_QUICK_ACTION) : null;
+        if (ObsQuickTiles.ACTION_SHARE_DIAGNOSTIC_LOG.equals(quickAction)) {
+            new Thread(() -> {
+                DiagnosticLogExporter.shareDiagnosticLog(LauncherActivity.this);
+                runOnUiThread(LauncherActivity.this::finish);
+            }, "OBS-DiagShortcut").start();
+            return;
+        }
         if (quickAction != null && !quickAction.isEmpty() && !isTrustedQuickActionSender()) {
             // Never let untrusted third-party apps silently start streaming/recording.
             if (!ObsQuickTiles.ACTION_OPEN_VERTICAL.equals(quickAction)

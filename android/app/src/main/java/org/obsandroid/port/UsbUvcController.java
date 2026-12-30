@@ -537,4 +537,53 @@ final class UsbUvcController {
             receiver = null;
         }
     }
+
+    JSONObject getDiagnosticSnapshot() {
+        JSONObject o = new JSONObject();
+        try {
+            JSONArray active = new JSONArray();
+            JSONArray pending = new JSONArray();
+            JSONArray desired = new JSONArray();
+            synchronized (stateLock) {
+                for (ActiveSession s : activeByPath.values()) {
+                    JSONObject item = new JSONObject();
+                    item.put("sessionKey", s.sessionKey);
+                    item.put("vidPid", vidPidKey(s.device));
+                    item.put("product", s.device.getProductName() != null ? s.device.getProductName() : "");
+                    item.put("height", s.height);
+                    item.put("fps", s.fps);
+                    item.put("fmt", s.fmt);
+                    active.put(item);
+                }
+                for (String p : pendingPermPaths) pending.put(p);
+                for (UvcRequest r : desiredRequests) {
+                    JSONObject item = new JSONObject();
+                    item.put("selector", r.selector);
+                    item.put("height", r.height);
+                    item.put("fps", r.fps);
+                    item.put("fmt", r.fmt);
+                    desired.put(item);
+                }
+            }
+            o.put("disposed", disposed);
+            o.put("activeSessions", active);
+            o.put("pendingPermissions", pending);
+            o.put("desiredRequests", desired);
+            JSONArray connected = new JSONArray();
+            UsbManager mgr = (UsbManager) context.getSystemService(Context.USB_SERVICE);
+            if (mgr != null) {
+                for (UsbDevice dev : mgr.getDeviceList().values()) {
+                    if (!isUvcDevice(dev)) continue;
+                    JSONObject item = new JSONObject();
+                    item.put("vidPid", vidPidKey(dev));
+                    item.put("product", dev.getProductName() != null ? dev.getProductName() : "");
+                    item.put("hasPermission", mgr.hasPermission(dev));
+                    item.put("interfaceCount", dev.getInterfaceCount());
+                    connected.put(item);
+                }
+            }
+            o.put("connectedUvcDevices", connected);
+        } catch (Throwable ignored) {}
+        return o;
+    }
 }

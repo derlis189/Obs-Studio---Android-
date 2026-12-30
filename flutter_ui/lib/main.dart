@@ -4705,6 +4705,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 context: context,
                 palette: _p,
                 stateProvider: () => _state,
+                bridge: _bridge,
+                onSnack: _showSnack,
               );
             }),
             child: Padding(
@@ -5085,6 +5087,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                                 context: context,
                                                 palette: _p,
                                                 stateProvider: () => _state,
+                                                bridge: _bridge,
+                                                onSnack: _showSnack,
                                               );
                                             }),
                                       );
@@ -5698,6 +5702,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       context: context,
                       palette: _p,
                       stateProvider: () => _state,
+                      bridge: _bridge,
+                      onSnack: _showSnack,
                     );
                   }),
                   onSnack: _showSnack,

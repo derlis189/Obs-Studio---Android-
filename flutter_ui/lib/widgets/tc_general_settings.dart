@@ -88,6 +88,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
   bool _ndiBusy = false;
   bool _backupBusy = false;
   bool _remuxBusy = false;
+  bool _diagLogBusy = false;
   bool _backupIncludeKeys = false;
   Map<String, dynamic> _encoderCaps = const {};
   String _hlsBaseUrl = '';
@@ -288,6 +289,30 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     if (!mounted) return;
     setState(() => _backupBusy = false);
     widget.onSnack(tr(res.message), isError: !res.ok);
+  }
+
+  Future<void> _shareDiagnosticLog() async {
+    if (_diagLogBusy) return;
+    setState(() => _diagLogBusy = true);
+    try {
+      final res = await widget.bridge.shareDiagnosticLog();
+      if (!mounted) return;
+      widget.onSnack(tr(res.message), isError: !res.ok);
+    } finally {
+      if (mounted) setState(() => _diagLogBusy = false);
+    }
+  }
+
+  Future<void> _saveDiagnosticLog() async {
+    if (_diagLogBusy) return;
+    setState(() => _diagLogBusy = true);
+    try {
+      final res = await widget.bridge.saveDiagnosticLog();
+      if (!mounted) return;
+      widget.onSnack(tr(res.message), isError: !res.ok);
+    } finally {
+      if (mounted) setState(() => _diagLogBusy = false);
+    }
   }
 
   Future<void> _importBackup() async {
@@ -1869,6 +1894,50 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               label: tr('Importar Live2D Cubism Core'),
                               icon: Icons.face_retouching_natural_rounded,
                               onPressed: widget.bridge.pickCubismCore,
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+
+                    // 11B. DIAGNÓSTICO Y REGISTRO DE ERRORES (LOGS)
+                    TcSettingsSection(
+                      key: const ValueKey('settings-diagnostics-logs-section'),
+                      title: tr('Diagnóstico y registro de errores (Logs)'),
+                      children: [
+                        Text(
+                          tr(
+                            'Comparte o guarda un reporte técnico completo con errores, uso de cámaras, consumo (batería, RAM, térmica), codecs, crashes y logcat para diagnosticar fallos en este dispositivo. Tus claves de stream se ocultan automáticamente.',
+                          ),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            TcDarkButton(
+                              key: const ValueKey('diag-share-log-btn'),
+                              label: _diagLogBusy
+                                  ? tr('Generando log...')
+                                  : tr('Compartir log de diagnóstico'),
+                              icon: Icons.share_rounded,
+                              active: true,
+                              activeColor: palette.accent,
+                              onPressed: _diagLogBusy
+                                  ? null
+                                  : _shareDiagnosticLog,
+                            ),
+                            TcDarkButton(
+                              key: const ValueKey('diag-save-log-btn'),
+                              label: tr('Guardar log (.txt)'),
+                              icon: Icons.save_alt_rounded,
+                              onPressed: _diagLogBusy
+                                  ? null
+                                  : _saveDiagnosticLog,
                             ),
                           ],
                         ),

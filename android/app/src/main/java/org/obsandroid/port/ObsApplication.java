@@ -58,6 +58,7 @@ public final class ObsApplication extends org.qtproject.qt.android.bindings.QtAp
         }
         super.onCreate();
         if (isMainProcess) {
+            installCrashRecorder(this);
             // Fast-path cached TLS check + async background preload of FFmpeg .so & orphan plugin cleanup
             // so Application.onCreate() never blocks first-frame Flutter/Qt UI bring-up.
             ObsTrustStore.prepareAsync(this);
@@ -99,5 +100,48 @@ public final class ObsApplication extends org.qtproject.qt.android.bindings.QtAp
                 }
             });
         }
+    }
+
+    private static void installCrashRecorder(Context context) {
+        final Context appCtx = context.getApplicationContext();
+        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, throwable) -> {
+            try {
+                File crashDir = new File(appCtx.getFilesDir(), "obs-studio/crashes");
+                if (!crashDir.isDirectory()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    crashDir.mkdirs();
+                }
+                String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
+                    .format(new java.util.Date());
+                File out = new File(crashDir, "java-crash-" + stamp + ".txt");
+                StringBuilder sb = new StringBuilder(4096);
+                sb.append("TimestampUTC=").append(stamp).append('\n');
+                sb.append("Version=").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(")\n");
+                sb.append("Device=").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
+                    .append(" (SDK ").append(android.os.Build.VERSION.SDK_INT).append(")\n");
+                sb.append("Thread=").append(thread != null ? thread.getName() : "unknown").append('\n');
+                java.io.StringWriter sw = new java.io.StringWriter();
+                java.io.PrintWriter pw = new java.io.PrintWriter(sw);
+                throwable.printStackTrace(pw);
+                pw.flush();
+                sb.append(sw.toString());
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                    fos.write(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+                File[] files = crashDir.listFiles((d, n) -> n.startsWith("java-crash-") && n.endsWith(".txt"));
+                if (files != null && files.length > 5) {
+                    java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+                    for (int i = 0; i < files.length - 5; i++) {
+                        //noinspection ResultOfMethodCallIgnored
+                        files[i].delete();
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (previous != null) {
+                previous.uncaughtException(thread, throwable);
+            }
+        });
     }
 }

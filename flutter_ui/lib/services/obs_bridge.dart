@@ -2127,6 +2127,49 @@ class ObsBridge {
     return const {};
   }
 
+  Future<({bool ok, String message})> shareDiagnosticLog() async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('shareDiagnosticLog');
+      if (raw is Map) {
+        return (
+          ok: raw['ok'] == true,
+          message:
+              (raw['message'] as String?) ??
+              tr('Log de diagnóstico listo para compartir.'),
+        );
+      }
+    } on PlatformException catch (e) {
+      return (
+        ok: false,
+        message: e.message ?? tr('No se pudo compartir el log de diagnóstico.'),
+      );
+    } catch (e) {
+      return (ok: false, message: e.toString());
+    }
+    return (ok: false, message: tr('No se pudo compartir el log de diagnóstico.'));
+  }
+
+  Future<({bool ok, String message})> saveDiagnosticLog() async {
+    try {
+      final raw = await _channel.invokeMethod<dynamic>('saveDiagnosticLog');
+      if (raw is Map) {
+        return (
+          ok: raw['ok'] == true,
+          message:
+              (raw['message'] as String?) ?? tr('Log de diagnóstico guardado.'),
+        );
+      }
+    } on PlatformException catch (e) {
+      return (
+        ok: false,
+        message: e.message ?? tr('No se pudo guardar el log de diagnóstico.'),
+      );
+    } catch (e) {
+      return (ok: false, message: e.toString());
+    }
+    return (ok: false, message: tr('No se pudo guardar el log de diagnóstico.'));
+  }
+
   Future<void> pickCubismCore() async {
     try {
       await _channel.invokeMethod<bool>('pickCubismCore');

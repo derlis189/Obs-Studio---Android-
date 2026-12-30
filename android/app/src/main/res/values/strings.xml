@@ -9,6 +9,8 @@
     <string name="shortcut_vertical_long">Abrir Estudio Vertical 9:16</string>
     <string name="shortcut_qt_short">OBS Qt clásico</string>
     <string name="shortcut_qt_long">Abrir interfaz Qt clásica</string>
+    <string name="shortcut_diag_log_short">Compartir log</string>
+    <string name="shortcut_diag_log_long">Compartir log de diagnóstico</string>
     <string name="qs_tile_stream">OBS Transmitir</string>
     <string name="qs_tile_record">OBS Grabar</string>
     <string name="qs_tile_replay">OBS Replay</string>

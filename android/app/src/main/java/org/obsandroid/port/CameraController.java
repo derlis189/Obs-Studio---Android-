@@ -1221,4 +1221,40 @@ final class CameraController {
         }
         if (routedId == null) EngineRuntime.EXECUTOR.execute(() -> NativeBridge.enableCapture(0, false));
     }
+
+    org.json.JSONObject getDiagnosticSnapshot() {
+        org.json.JSONObject o = new org.json.JSONObject();
+        try {
+            o.put("routedId", routedId != null ? routedId : "");
+            o.put("requestedDeviceId", requestedDeviceId != null ? requestedDeviceId : "");
+            o.put("physicalCameraId", physicalCameraId != null ? physicalCameraId : "");
+            o.put("front", front);
+            o.put("concurrent", concurrent);
+            o.put("requestedHeight", requestedHeight);
+            o.put("requestedFps", requestedFps);
+            o.put("activeFps", activeFps);
+            o.put("activeImageFormat", activeImageFormat);
+            ImageReader r = reader;
+            if (r != null) {
+                o.put("readerWidth", r.getWidth());
+                o.put("readerHeight", r.getHeight());
+            }
+            o.put("cameraOpen", camera != null);
+            o.put("sessionActive", session != null);
+            o.put("hasDeliveredFrame", hasDeliveredFrame);
+            o.put("hiddenStandby", hiddenStandby);
+            o.put("slowed", slowed);
+            o.put("stopped", stopped);
+            o.put("inFlightImages", inFlightImages.get());
+            o.put("zoom", targetZoom);
+            o.put("exposure", targetExposure);
+            o.put("stabilization", targetStabilization);
+            o.put("aeLock", targetAeLock);
+            o.put("torch", targetTorch);
+            o.put("manualExposure", manualExposureActive);
+            o.put("manualFocus", manualFocusActive);
+            o.put("cpuReadEnabled", cpuReadEnabled);
+        } catch (Throwable ignored) {}
+        return o;
+    }
 }

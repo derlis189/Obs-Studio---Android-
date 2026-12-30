@@ -19,6 +19,7 @@ final class ObsQuickTiles {
     static final String ACTION_SAVE_REPLAY = "save_replay";
     static final String ACTION_OPEN_VERTICAL = "open_vertical";
     static final String ACTION_OPEN_QT = "open_qt";
+    static final String ACTION_SHARE_DIAGNOSTIC_LOG = "share_diagnostic_log";
 
     static volatile boolean sStreamingActive = false;
     static volatile boolean sRecordingActive = false;

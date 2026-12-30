@@ -348,4 +348,25 @@ final class CameraGroup {
             main.postDelayed(reconcileTask, delayMs);
         }
     }
+
+    JSONObject getDiagnosticSnapshot() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("running", running);
+            o.put("healthy", healthy);
+            o.put("waitingRetry", waitingRetry);
+            o.put("retryCount", retryCount);
+            o.put("forceSingle", forceSingle);
+            o.put("desired", desired);
+            o.put("lastUnavailable", lastUnavailable != null ? lastUnavailable : "");
+            o.put("opened", new JSONArray(new ArrayList<>(opened)));
+            o.put("configured", new JSONArray(new ArrayList<>(configured)));
+            JSONArray ctrls = new JSONArray();
+            for (CameraController c : new ArrayList<>(controllers.values())) {
+                if (c != null) ctrls.put(c.getDiagnosticSnapshot());
+            }
+            o.put("controllers", ctrls);
+        } catch (Throwable ignored) {}
+        return o;
+    }
 }
