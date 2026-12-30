@@ -41,7 +41,9 @@ public final class PictureInPictureActivity extends Activity implements TextureV
         Intent toggleIntent = new Intent(ACTION_TOGGLE_MODE).setPackage(getPackageName());
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_IMMUTABLE : 0);
         PendingIntent pi = PendingIntent.getBroadcast(this, 701, toggleIntent, flags);
-        String title = pipMode == 1 ? "Ver Programa" : "Ver Cámara";
+        String title = pipMode == 1
+            ? ObsLanguage.t(this, "Ver Programa", "Ver Programa", "View Program")
+            : ObsLanguage.t(this, "Ver Cámara", "Ver Câmera", "View Camera");
         Icon icon = Icon.createWithResource(this, android.R.drawable.ic_menu_camera);
         RemoteAction action = new RemoteAction(icon, title, title, pi);
         return new PictureInPictureParams.Builder()
@@ -77,7 +79,14 @@ public final class PictureInPictureActivity extends Activity implements TextureV
             if (attached) nativeLease = lease;
             runOnUiThread(() -> {
                 if (isFinishing() || lease.retired) return;
-                if (!attached) { Toast.makeText(this, "Abre el estudio antes de usar la vista flotante", Toast.LENGTH_SHORT).show(); finish(); return; }
+                if (!attached) {
+                    Toast.makeText(this, ObsLanguage.t(this,
+                        "Abre el estudio antes de usar la vista flotante",
+                        "Abra o estúdio antes de usar a visualização flutuante",
+                        "Open the studio before using Picture-in-Picture"), Toast.LENGTH_SHORT).show();
+                    finish();
+                    return;
+                }
                 previewEnter();
             });
         });
@@ -89,7 +98,13 @@ public final class PictureInPictureActivity extends Activity implements TextureV
             entered = enterPictureInPictureMode(buildPipParams());
         } catch (RuntimeException unavailable) { entered = false; }
         android.util.Log.i("ObsPiP", "entered=" + entered + " mode=" + pipMode);
-        if (!entered) { Toast.makeText(this, "Android no permitió la ventana flotante", Toast.LENGTH_SHORT).show(); finish(); }
+        if (!entered) {
+            Toast.makeText(this, ObsLanguage.t(this,
+                "Android no permitió la ventana flotante",
+                "O Android não permitiu a janela flutuante",
+                "Android did not allow Picture-in-Picture"), Toast.LENGTH_SHORT).show();
+            finish();
+        }
     }
     @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
         Lease lease = visibleLease;

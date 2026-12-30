@@ -58,6 +58,31 @@ index 0000000..1d7d12f
 +FontItalic="Cursiva"
 +FontUnderline="Subrayado"
 +FontStrikeout="Tachado"
+diff --git a/data/locale/pt-BR.ini b/data/locale/pt-BR.ini
+new file mode 100644
+index 0000000..0000001
+--- /dev/null
++++ b/data/locale/pt-BR.ini
+@@ -0,0 +1,19 @@
++HtmlSource="Fonte HTML"
++Html="Código HTML"
++Text="Texto HTML"
++File="Arquivo"
++Web="URL web"
++HtmlFile="Arquivo HTML"
++HtmlUrl="Endereço do documento HTML"
++AutomaticRefresh="Atualizar automaticamente"
++RefreshInterval="Intervalo de atualização"
++DefaultFont="Fonte padrão"
++FixedSize="Tamanho fixo"
++Width="Largura"
++Height="Altura"
++FontFamily="Família da fonte (vazio = padrão)"
++FontSize="Tamanho da fonte (pt)"
++FontBold="Negrito"
++FontItalic="Itálico"
++FontUnderline="Sublinhado"
++FontStrikeout="Tachado"
 diff --git a/html-source-android.c b/html-source-android.c
 new file mode 100644
 index 0000000..87241ef

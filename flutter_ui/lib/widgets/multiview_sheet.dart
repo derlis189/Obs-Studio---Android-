@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/tc_theme.dart';
 import 'studio_pro_widgets.dart';
@@ -160,7 +161,10 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
                       children: [
                         Flexible(
                           child: Text(
-                            'Multiview en vivo (${grid.cols}×${grid.rows})',
+                            tr('Multiview en vivo ({cols}×{rows})', {
+                              'cols': grid.cols,
+                              'rows': grid.rows,
+                            }),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -186,8 +190,12 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
                             ),
                             child: Text(
                               widget.state.streamSec > 0
-                                  ? 'EN VIVO · ${formatDurationHms(widget.state.streamSec)}'
-                                  : 'EN VIVO',
+                                  ? tr('EN VIVO · {time}', {
+                                      'time': formatDurationHms(
+                                        widget.state.streamSec,
+                                      ),
+                                    })
+                                  : tr('EN VIVO'),
                               style: TextStyle(
                                 fontSize: 9.5,
                                 fontWeight: FontWeight.w900,
@@ -213,8 +221,16 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
                             ),
                             child: Text(
                               widget.state.recordingPaused
-                                  ? 'PAUSA ${formatDurationHms(widget.state.recSec)}'
-                                  : 'REC ${formatDurationHms(widget.state.recSec)}',
+                                  ? tr('PAUSA {time}', {
+                                      'time': formatDurationHms(
+                                        widget.state.recSec,
+                                      ),
+                                    })
+                                  : tr('REC {time}', {
+                                      'time': formatDurationHms(
+                                        widget.state.recSec,
+                                      ),
+                                    }),
                               style: TextStyle(
                                 fontSize: 9.5,
                                 fontWeight: FontWeight.w900,
@@ -241,9 +257,9 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
                       ),
                       onPressed: widget.onTake,
                       icon: const Icon(Icons.swap_horiz_rounded, size: 15),
-                      label: const Text(
-                        'TAKE',
-                        style: TextStyle(
+                      label: Text(
+                        tr('TAKE'),
+                        style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w900,
                         ),
@@ -267,7 +283,9 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
                     ),
                     onPressed: widget.onToggleStudioMode,
                     child: Text(
-                      widget.state.studioMode ? 'Estudio ON' : 'Estudio',
+                      widget.state.studioMode
+                          ? tr('Estudio ON')
+                          : tr('Estudio'),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -280,7 +298,7 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
                   const SizedBox(width: 6),
                   IconButton(
                     key: const ValueKey('multiview-close-btn'),
-                    tooltip: 'Cerrar Multiview',
+                    tooltip: tr('Cerrar Multiview'),
                     visualDensity: VisualDensity.compact,
                     onPressed: widget.onClose,
                     icon: const Icon(Icons.close_rounded),
@@ -294,7 +312,7 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
               child: scenes.isEmpty
                   ? Center(
                       child: Text(
-                        'No hay escenas disponibles para Multiview',
+                        tr('No hay escenas disponibles para Multiview'),
                         style: TextStyle(color: palette.textSecondary),
                       ),
                     )
@@ -356,8 +374,8 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
               child: Text(
                 widget.state.studioMode
-                    ? '1 toque: cargar en PREVIO · Doble toque: cortar directo a AL AIRE'
-                    : '1 toque en cualquier escena para pasar AL AIRE al instante',
+                    ? tr('1 toque: cargar en PREVIO · Doble toque: cortar directo a AL AIRE')
+                    : tr('1 toque en cualquier escena para pasar AL AIRE al instante'),
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 11, color: palette.textSecondary),
               ),
@@ -441,9 +459,9 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
                             color: palette.liveRed,
                             borderRadius: BorderRadius.circular(4),
                           ),
-                          child: const Text(
-                            'AL AIRE',
-                            style: TextStyle(
+                          child: Text(
+                            tr('AL AIRE'),
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 9,
                               fontWeight: FontWeight.w900,
@@ -463,7 +481,7 @@ class _MultiviewLiveOverlayState extends State<MultiviewLiveOverlay> {
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
-                            'PREVIO',
+                            tr('PREVIO'),
                             style: TextStyle(
                               color: foregroundOn(palette.statusReady),
                               fontSize: 9,

@@ -337,15 +337,19 @@ public final class FloatingSceneOverlay {
         firstActions.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(sPanelWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT);
         rowLp.topMargin = Math.round(6 * d);
-        sStreamButton = makeActionChip(ctx, "Iniciar transmisión", Color.parseColor("#3559B8"), () -> {
+        sStreamButton = makeActionChip(ctx, ObsLanguage.t(ctx, "Iniciar transmisión", "Iniciar transmissão", "Start streaming"), Color.parseColor("#3559B8"), () -> {
             if (sLastStreaming) {
-                runRemoteAction(ctx, "{\"action\":\"stop_all_streams\"}", "Transmisiones detenidas", "No se pudieron detener");
+                runRemoteAction(ctx, "{\"action\":\"stop_all_streams\"}",
+                    ObsLanguage.t(ctx, "Transmisiones detenidas", "Transmissões paradas", "Streams stopped"),
+                    ObsLanguage.t(ctx, "No se pudieron detener", "Não foi possível parar", "Could not stop streams"));
             } else {
                 requestStreamPicker(ctx);
             }
         });
-        sRecordButton = makeActionChip(ctx, "Iniciar grabación", Color.parseColor("#34363D"),
-            () -> runRemoteAction(ctx, "{\"action\":\"toggle_record\"}", "Grabación actualizada", "No se pudo cambiar la grabación"));
+        sRecordButton = makeActionChip(ctx, ObsLanguage.t(ctx, "Iniciar grabación", "Iniciar gravação", "Start recording"), Color.parseColor("#34363D"),
+            () -> runRemoteAction(ctx, "{\"action\":\"toggle_record\"}",
+                ObsLanguage.t(ctx, "Grabación actualizada", "Gravação atualizada", "Recording updated"),
+                ObsLanguage.t(ctx, "No se pudo cambiar la grabación", "Não foi possível alterar a gravação", "Could not toggle recording")));
         LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         half.rightMargin = Math.round(4 * d);
         firstActions.addView(sStreamButton, half);
@@ -358,7 +362,7 @@ public final class FloatingSceneOverlay {
         row2Lp.topMargin = Math.round(4 * d);
         TextView lowerThird = makeActionChip(ctx, "Lower Third", Color.parseColor("#34363D"),
             () -> LiveGraphicsManager.executeActionJson(ctx, "{\"action\":\"lt_toggle\"}"));
-        TextView openObs = makeActionChip(ctx, "Abrir OBS", Color.parseColor("#34363D"), () -> {
+        TextView openObs = makeActionChip(ctx, ObsLanguage.t(ctx, "Abrir OBS", "Abrir OBS", "Open OBS"), Color.parseColor("#34363D"), () -> {
             try {
                 Intent i = new Intent(ctx, LauncherActivity.class);
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
@@ -377,7 +381,7 @@ public final class FloatingSceneOverlay {
         thirdActions.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams row3Lp = new LinearLayout.LayoutParams(sPanelWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT);
         row3Lp.topMargin = Math.round(4 * d);
-        sChatButton = makeActionChip(ctx, "Chat Flotante (Gaming)", Color.parseColor("#2563EB"), () -> {
+        sChatButton = makeActionChip(ctx, ObsLanguage.t(ctx, "Chat Flotante (Gaming)", "Chat Flutuante (Gaming)", "Floating Chat (Gaming)"), Color.parseColor("#2563EB"), () -> {
             FloatingChatOverlay.toggleQuick(ctx);
             refreshExpandedPanel();
         });
@@ -432,25 +436,33 @@ public final class FloatingSceneOverlay {
             sStatusDot.setTextColor(streaming ? Color.parseColor("#F04452") : Color.parseColor("#747780"));
         }
         if (sStatusText != null) {
-            String stateText = streaming ? "TRANSMITIENDO" : "TRANSMISIÓN DETENIDA";
-            if (recording) stateText += "  ·  GRABANDO";
+            String stateText = streaming
+                ? ObsLanguage.t(ctx, "TRANSMITIENDO", "TRANSMITINDO", "STREAMING")
+                : ObsLanguage.t(ctx, "TRANSMISIÓN DETENIDA", "TRANSMISSÃO PARADA", "STREAM STOPPED");
+            if (recording) stateText += ObsLanguage.t(ctx, "  ·  GRABANDO", "  ·  GRAVANDO", "  ·  RECORDING");
             sStatusText.setText(stateText);
         }
         if (sStreamButton != null) {
-            sStreamButton.setText(streaming ? "Detener transmisión" : "Iniciar transmisión");
+            sStreamButton.setText(streaming
+                ? ObsLanguage.t(ctx, "Detener transmisión", "Parar transmissão", "Stop streaming")
+                : ObsLanguage.t(ctx, "Iniciar transmisión", "Iniciar transmissão", "Start streaming"));
             sStreamButton.setBackground(roundedBg(
                 streaming ? Color.parseColor("#C83E48") : Color.parseColor("#3559B8"),
                 5 * d, Color.parseColor("#464950"), Math.round(d)));
         }
         if (sRecordButton != null) {
-            sRecordButton.setText(recording ? "Detener grabación" : "Iniciar grabación");
+            sRecordButton.setText(recording
+                ? ObsLanguage.t(ctx, "Detener grabación", "Parar gravação", "Stop recording")
+                : ObsLanguage.t(ctx, "Iniciar grabación", "Iniciar gravação", "Start recording"));
             sRecordButton.setBackground(roundedBg(
                 recording ? Color.parseColor("#C83E48") : Color.parseColor("#34363D"),
                 5 * d, Color.parseColor("#464950"), Math.round(d)));
         }
         if (sChatButton != null) {
             boolean chatOn = FloatingChatOverlay.isShowing();
-            sChatButton.setText(chatOn ? "Ocultar Chat Flotante" : "Chat Flotante (Gaming)");
+            sChatButton.setText(chatOn
+                ? ObsLanguage.t(ctx, "Ocultar Chat Flotante", "Ocultar Chat Flutuante", "Hide Floating Chat")
+                : ObsLanguage.t(ctx, "Chat Flotante (Gaming)", "Chat Flutuante (Gaming)", "Floating Chat (Gaming)"));
             sChatButton.setBackground(roundedBg(
                 chatOn ? Color.parseColor("#C83E48") : Color.parseColor("#2563EB"),
                 5 * d, Color.parseColor("#464950"), Math.round(d)));

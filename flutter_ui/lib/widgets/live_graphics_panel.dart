@@ -5,6 +5,7 @@ import 'dart:io' show File;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/obs_theme.dart';
 
@@ -122,10 +123,10 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     final lt = _group('lowerthird');
     final tm = _group('timer');
     final bb = _group('bible');
-    _homeName.text = (sb['homeName'] as String?) ?? 'LOCAL';
-    _awayName.text = (sb['awayName'] as String?) ?? 'VISITA';
+    _homeName.text = (sb['homeName'] as String?) ?? tr('LOCAL');
+    _awayName.text = (sb['awayName'] as String?) ?? tr('VISITA');
     _league.text = (sb['league'] as String?) ?? '';
-    _period.text = (sb['period'] as String?) ?? '1T';
+    _period.text = (sb['period'] as String?) ?? tr('1T');
     _badge.text = (lt['badge'] as String?) ?? '';
     _lowerTitle.text = (lt['title'] as String?) ?? '';
     _lowerSubtitle.text = (lt['subtitle'] as String?) ?? '';
@@ -138,7 +139,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     _bibleVerse.text = ((bb['verse'] as num?)?.toInt() ?? 1).toString();
     _bibleVerseEnd.text = ((bb['verseEnd'] as num?)?.toInt() ?? 1).toString();
     final at = _group('advancedTitle');
-    _atBadge.text = (at['badge'] as String?) ?? 'EN VIVO';
+    _atBadge.text = (at['badge'] as String?) ?? tr('EN VIVO');
     _atTitle.text = (at['title'] as String?) ?? '';
     _atSubtitle.text = (at['subtitle'] as String?) ?? '';
   }
@@ -158,7 +159,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     } else if (mounted) {
       setState(() {
         _loading = false;
-        _error = 'No se pudo leer el estado de los gráficos.';
+        _error = tr('No se pudo leer el estado de los gráficos.');
       });
     }
     _busy = false;
@@ -172,7 +173,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     if (!mounted) return;
     final state = result['graphics'];
     if (result['ok'] != true || state is! Map) {
-      setState(() => _error = 'No se pudo aplicar el control.');
+      setState(() => _error = tr('No se pudo aplicar el control.'));
       return;
     }
     setState(() {
@@ -305,7 +306,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
       Column(
         children: [
           _section(
-            'Marcador en vivo',
+            tr('Marcador en vivo'),
             trailing: TextButton.icon(
               onPressed: () =>
                   _act({'action': 'sb_update', 'visible': !visible}),
@@ -313,12 +314,12 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 visible ? Icons.visibility_off : Icons.visibility,
                 size: 16,
               ),
-              label: Text(visible ? 'Ocultar' : 'Mostrar'),
+              label: Text(visible ? tr('Ocultar') : tr('Mostrar')),
             ),
             child: Column(
               children: [
                 Text(
-                  '${sb['clockText'] ?? '00:00'}  ·  ${sb['period'] ?? '1T'}',
+                  '${sb['clockText'] ?? '00:00'}  ·  ${sb['period'] ?? tr('1T')}',
                   style: TextStyle(
                     color: _p.primaryLight,
                     fontSize: 17,
@@ -327,20 +328,28 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 ),
                 const SizedBox(height: 8),
                 _actions([
-                  _field('Equipo local', _homeName, width: 150),
-                  _field('Equipo visita', _awayName, width: 150),
-                  _field('Torneo', _league, width: 140),
-                  _field('Periodo', _period, width: 92),
+                  _field(tr('Equipo local'), _homeName, width: 150),
+                  _field(tr('Equipo visita'), _awayName, width: 150),
+                  _field(tr('Torneo'), _league, width: 140),
+                  _field(tr('Periodo'), _period, width: 92),
                 ]),
                 const SizedBox(height: 8),
                 _actions([
-                  _teamLogoControl('Local', 'home', sb['homeLogo'] as String?),
-                  _teamLogoControl('Visita', 'away', sb['awayLogo'] as String?),
+                  _teamLogoControl(
+                    tr('Local'),
+                    'home',
+                    sb['homeLogo'] as String?,
+                  ),
+                  _teamLogoControl(
+                    tr('Visita'),
+                    'away',
+                    sb['awayLogo'] as String?,
+                  ),
                 ]),
                 const SizedBox(height: 9),
                 _actions([
                   _scoreControl(
-                    'Local',
+                    tr('Local'),
                     home,
                     (delta) => _act({
                       'action': 'sb_score',
@@ -349,7 +358,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                     }),
                   ),
                   _scoreControl(
-                    'Visita',
+                    tr('Visita'),
                     away,
                     (delta) => _act({
                       'action': 'sb_score',
@@ -361,7 +370,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 const SizedBox(height: 9),
                 _actions([
                   _button(
-                    'Aplicar nombres',
+                    tr('Aplicar nombres'),
                     Icons.save_rounded,
                     () => _act({
                       'action': 'sb_update',
@@ -373,17 +382,17 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                     primary: true,
                   ),
                   _button(
-                    running ? 'Pausar reloj' : 'Iniciar reloj',
+                    running ? tr('Pausar reloj') : tr('Iniciar reloj'),
                     running ? Icons.pause_rounded : Icons.play_arrow_rounded,
                     () => _act({'action': 'sb_clock', 'op': 'toggle'}),
                   ),
                   _button(
-                    'Reiniciar reloj',
+                    tr('Reiniciar reloj'),
                     Icons.restart_alt_rounded,
                     () => _act({'action': 'sb_clock', 'op': 'reset'}),
                   ),
                   _button(
-                    'Reset 0–0',
+                    tr('Reset 0–0'),
                     Icons.refresh_rounded,
                     () => _act({'action': 'sb_reset'}),
                   ),
@@ -442,7 +451,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                   style: TextStyle(color: _p.text, fontWeight: FontWeight.w700),
                 ),
                 Text(
-                  path.isEmpty ? 'Sin logo' : 'Logo cargado',
+                  path.isEmpty ? tr('Sin logo') : tr('Logo cargado'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: _p.textMuted, fontSize: 10),
@@ -451,7 +460,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
             ),
           ),
           IconButton(
-            tooltip: 'Elegir logo $team',
+            tooltip: tr('Elegir logo {team}', {'team': team}),
             visualDensity: VisualDensity.compact,
             onPressed: () => _pickTeamLogo(side),
             icon: Icon(
@@ -461,7 +470,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
             ),
           ),
           IconButton(
-            tooltip: 'Quitar logo $team',
+            tooltip: tr('Quitar logo {team}', {'team': team}),
             visualDensity: VisualDensity.compact,
             onPressed: path.isEmpty
                 ? null
@@ -489,7 +498,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
               style: TextStyle(color: _p.textMuted, fontSize: 12),
             ),
             IconButton(
-              tooltip: 'Restar punto',
+              tooltip: tr('Restar punto'),
               visualDensity: VisualDensity.compact,
               onPressed: () => change(-1),
               icon: const Icon(Icons.remove_circle_outline_rounded, size: 19),
@@ -503,7 +512,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
               ),
             ),
             IconButton(
-              tooltip: 'Sumar punto',
+              tooltip: tr('Sumar punto'),
               visualDensity: VisualDensity.compact,
               onPressed: () => change(1),
               icon: const Icon(Icons.add_circle_outline_rounded, size: 19),
@@ -520,7 +529,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
       Column(
         children: [
           _section(
-            'Lower Third',
+            tr('Lower Third'),
             trailing: TextButton.icon(
               onPressed: () =>
                   _act({'action': 'lt_update', 'visible': !visible}),
@@ -528,19 +537,19 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 visible ? Icons.visibility_off : Icons.visibility,
                 size: 16,
               ),
-              label: Text(visible ? 'Ocultar' : 'Mostrar'),
+              label: Text(visible ? tr('Ocultar') : tr('Mostrar')),
             ),
             child: Column(
               children: [
                 _actions([
-                  _field('Etiqueta', _badge, width: 125),
-                  _field('Título / nombre', _lowerTitle, width: 190),
+                  _field(tr('Etiqueta'), _badge, width: 125),
+                  _field(tr('Título / nombre'), _lowerTitle, width: 190),
                 ]),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
                   child: _field(
-                    'Subtítulo',
+                    tr('Subtítulo'),
                     _lowerSubtitle,
                     width: double.infinity,
                   ),
@@ -548,7 +557,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 const SizedBox(height: 9),
                 _actions([
                   _button(
-                    'Aplicar y mostrar',
+                    tr('Aplicar y mostrar'),
                     Icons.campaign_rounded,
                     () => _act({
                       'action': 'lt_update',
@@ -560,7 +569,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                     primary: true,
                   ),
                   _button(
-                    'Guardar preset',
+                    tr('Guardar preset'),
                     Icons.bookmark_add_outlined,
                     () => _act({'action': 'lt_save_preset'}),
                   ),
@@ -579,7 +588,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                               (presets[i] is Map
                                       ? (presets[i]['title'] as String?)
                                       : null) ??
-                                  'Preset ${i + 1}',
+                                  tr('Preset {n}', {'n': i + 1}),
                             ),
                             onPressed: () => _act({
                               'action': 'lt_apply_preset',
@@ -607,7 +616,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
       Column(
         children: [
           _section(
-            'Contador / cronómetro',
+            tr('Contador / cronómetro'),
             trailing: TextButton.icon(
               onPressed: () =>
                   _act({'action': 'tm_update', 'visible': !visible}),
@@ -615,7 +624,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 visible ? Icons.visibility_off : Icons.visibility,
                 size: 16,
               ),
-              label: Text(visible ? 'Ocultar' : 'Mostrar'),
+              label: Text(visible ? tr('Ocultar') : tr('Mostrar')),
             ),
             child: Column(
               children: [
@@ -629,7 +638,9 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                   ),
                 ),
                 Text(
-                  mode == 'stopwatch' ? 'Cronómetro' : 'Cuenta regresiva',
+                  mode == 'stopwatch'
+                      ? tr('Cronómetro')
+                      : tr('Cuenta regresiva'),
                   style: TextStyle(color: _p.textMuted, fontSize: 12),
                 ),
                 const SizedBox(height: 10),
@@ -640,15 +651,15 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                       key: ValueKey(mode),
                       initialValue: mode,
                       isDense: true,
-                      decoration: const InputDecoration(labelText: 'Modo'),
-                      items: const [
+                      decoration: InputDecoration(labelText: tr('Modo')),
+                      items: [
                         DropdownMenuItem(
                           value: 'countdown',
-                          child: Text('Cuenta regresiva'),
+                          child: Text(tr('Cuenta regresiva')),
                         ),
                         DropdownMenuItem(
                           value: 'stopwatch',
-                          child: Text('Cronómetro'),
+                          child: Text(tr('Cronómetro')),
                         ),
                       ],
                       onChanged: (value) {
@@ -660,18 +671,18 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                   ),
                   if (mode == 'countdown')
                     _field(
-                      'Duración (min)',
+                      tr('Duración (min)'),
                       _timerMinutes,
                       width: 108,
                       keyboardType: TextInputType.number,
                       inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                     ),
-                  _field('Texto / etiqueta', _timerLabel, width: 180),
+                  _field(tr('Texto / etiqueta'), _timerLabel, width: 180),
                 ]),
                 const SizedBox(height: 9),
                 _actions([
                   _button(
-                    'Aplicar ajustes',
+                    tr('Aplicar ajustes'),
                     Icons.save_rounded,
                     () => _act({
                       'action': 'tm_update',
@@ -685,18 +696,18 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                     primary: true,
                   ),
                   _button(
-                    running ? 'Pausar' : 'Iniciar',
+                    running ? tr('Pausar') : tr('Iniciar'),
                     running ? Icons.pause_rounded : Icons.play_arrow_rounded,
                     () => _act({'action': 'tm_control', 'op': 'toggle'}),
                   ),
                   _button(
-                    'Reiniciar',
+                    tr('Reiniciar'),
                     Icons.restart_alt_rounded,
                     () => _act({'action': 'tm_control', 'op': 'reset'}),
                   ),
                   if (mode == 'countdown')
                     _button(
-                      '+1 min',
+                      tr('+1 min'),
                       Icons.add_rounded,
                       () => _act({
                         'action': 'tm_control',
@@ -724,16 +735,16 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: _p.bgBase,
-        title: const Text(
-          'Importar versión de Biblia',
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+        title: Text(
+          tr('Importar versión de Biblia'),
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
         ),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Archivo: ${picked.name}',
+              tr('Archivo: {name}', {'name': picked.name}),
               style: TextStyle(color: _p.textMuted, fontSize: 11.5),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
@@ -741,18 +752,18 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
             const SizedBox(height: 10),
             TextField(
               controller: nameCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Nombre de la versión (opcional)',
-                hintText: 'Ej. Reina-Valera 1960',
+              decoration: InputDecoration(
+                labelText: tr('Nombre de la versión (opcional)'),
+                hintText: tr('Ej. Reina-Valera 1960'),
                 isDense: true,
               ),
             ),
             const SizedBox(height: 8),
             TextField(
               controller: abbrCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Sigla en pantalla (opcional)',
-                hintText: 'Ej. RVR60, NVI, NTV, KJV',
+              decoration: InputDecoration(
+                labelText: tr('Sigla en pantalla (opcional)'),
+                hintText: tr('Ej. RVR60, NVI, NTV, KJV'),
                 isDense: true,
               ),
             ),
@@ -761,12 +772,12 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
+            child: Text(tr('Cancelar')),
           ),
           FilledButton.icon(
             onPressed: () => Navigator.pop(ctx, true),
             icon: const Icon(Icons.file_upload_rounded, size: 16),
-            label: const Text('Importar'),
+            label: Text(tr('Importar')),
           ),
         ],
       ),
@@ -779,7 +790,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
 
     setState(() {
       _importingBible = true;
-      _bibleNotice = 'Importando archivo de Biblia...';
+      _bibleNotice = tr('Importando archivo de Biblia...');
       _error = '';
     });
     final res = await _bridge.executeGraphicsAction({
@@ -791,8 +802,12 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     if (!mounted) return;
     final ok = res['ok'] == true;
     final state = res['graphics'];
-    final msg = (res['message'] as String?) ??
-        (ok ? 'Versión de Biblia importada.' : 'No se pudo importar la Biblia.');
+    final rawMsg = res['message'] as String?;
+    final msg = rawMsg != null
+        ? trDynamic(rawMsg)
+        : (ok
+              ? tr('Versión de Biblia importada.')
+              : tr('No se pudo importar la Biblia.'));
     setState(() {
       _importingBible = false;
       if (state is Map) _graphics = Map<String, dynamic>.from(state);
@@ -812,17 +827,19 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: _p.bgBase,
-        title: const Text('Eliminar versión importada'),
-        content: Text('¿Deseás eliminar "$label" del dispositivo?'),
+        title: Text(tr('Eliminar versión importada')),
+        content: Text(
+          tr('¿Deseás eliminar "{label}" del dispositivo?', {'label': label}),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancelar'),
+            child: Text(tr('Cancelar')),
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: _p.liveRed),
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Eliminar'),
+            child: Text(tr('Eliminar')),
           ),
         ],
       ),
@@ -830,7 +847,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     if (!mounted || go != true) return;
     await _act({'action': 'bb_delete_version', 'version': versionId});
     if (mounted) {
-      setState(() => _bibleNotice = 'Versión eliminada.');
+      setState(() => _bibleNotice = tr('Versión eliminada.'));
     }
   }
 
@@ -869,14 +886,14 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
       Column(
         children: [
           _section(
-            'Biblia',
+            tr('Biblia'),
             trailing: TextButton.icon(
               onPressed: () => _act({'action': 'bb_toggle'}),
               icon: Icon(
                 visible ? Icons.visibility_off : Icons.visibility,
                 size: 16,
               ),
-              label: Text(visible ? 'Ocultar' : 'Mostrar'),
+              label: Text(visible ? tr('Ocultar') : tr('Mostrar')),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -889,8 +906,8 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                         initialValue: selectedVersion,
                         isExpanded: true,
                         isDense: true,
-                        decoration: const InputDecoration(
-                          labelText: 'Versión de Biblia',
+                        decoration: InputDecoration(
+                          labelText: tr('Versión de Biblia'),
                         ),
                         items: [
                           for (final v in versions)
@@ -922,12 +939,12 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : const Icon(Icons.file_upload_rounded, size: 16),
-                      label: const Text('Importar'),
+                      label: Text(tr('Importar')),
                     ),
                     if (!isBuiltin) ...[
                       const SizedBox(width: 4),
                       IconButton(
-                        tooltip: 'Eliminar versión importada',
+                        tooltip: tr('Eliminar versión importada'),
                         onPressed: () => _deleteBibleVersion(
                           selectedVersion,
                           '${selectedMeta['abbr'] ?? ''} — ${selectedMeta['name'] ?? ''}',
@@ -946,14 +963,16 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                   children: [
                     Expanded(
                       child: Text(
-                        'Sin cifrar: OpenSong (.xmm), Zefania/OSIS/USFX XML, FreeShow (.fsb), VideoPsalm (.vpc), TheWord (.ont/.nt), USFM, MyBible/e-Sword/OpenLP SQLite, JSON, TSV/CSV/TXT o ZIP',
+                        tr(
+                          'Sin cifrar: OpenSong (.xmm), Zefania/OSIS/USFX XML, FreeShow (.fsb), VideoPsalm (.vpc), TheWord (.ont/.nt), USFM, MyBible/e-Sword/OpenLP SQLite, JSON, TSV/CSV/TXT o ZIP',
+                        ),
                         style: TextStyle(color: _p.textMuted, fontSize: 10.5),
                       ),
                     ),
                     FilterChip(
-                      label: const Text(
-                        'Sigla',
-                        style: TextStyle(fontSize: 11),
+                      label: Text(
+                        tr('Sigla'),
+                        style: const TextStyle(fontSize: 11),
                       ),
                       selected: showVersion,
                       visualDensity: VisualDensity.compact,
@@ -988,7 +1007,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                     key: ValueKey(book),
                     initialValue: book,
                     isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Libro'),
+                    decoration: InputDecoration(labelText: tr('Libro')),
                     items: [
                       for (var i = 0; i < _books.length; i++)
                         DropdownMenuItem(value: i, child: Text(_books[i])),
@@ -1002,21 +1021,21 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 const SizedBox(height: 8),
                 _actions([
                   _field(
-                    'Capítulo',
+                    tr('Capítulo'),
                     _bibleChapter,
                     width: 105,
                     keyboardType: TextInputType.number,
                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   ),
                   _field(
-                    'Versículo',
+                    tr('Versículo'),
                     _bibleVerse,
                     width: 105,
                     keyboardType: TextInputType.number,
                     inputFormatters: [FilteringTextInputFormatter.digitsOnly],
                   ),
                   _field(
-                    'Hasta',
+                    tr('Hasta'),
                     _bibleVerseEnd,
                     width: 105,
                     keyboardType: TextInputType.number,
@@ -1026,17 +1045,17 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 const SizedBox(height: 8),
                 _actions([
                   _button(
-                    'Anterior',
+                    tr('Anterior'),
                     Icons.chevron_left_rounded,
                     () => _act({'action': 'bb_step', 'delta': -1}),
                   ),
                   _button(
-                    'Siguiente',
+                    tr('Siguiente'),
                     Icons.chevron_right_rounded,
                     () => _act({'action': 'bb_step', 'delta': 1}),
                   ),
                   _button(
-                    'Mostrar pasaje',
+                    tr('Mostrar pasaje'),
                     Icons.menu_book_rounded,
                     () => _act({
                       'action': 'bb_set',
@@ -1057,14 +1076,14 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                   children: [
                     Expanded(
                       child: _field(
-                        'Buscar texto o referencia',
+                        tr('Buscar texto o referencia'),
                         _bibleSearch,
                         width: double.infinity,
                       ),
                     ),
                     const SizedBox(width: 6),
                     IconButton.filledTonal(
-                      tooltip: 'Buscar en la Biblia',
+                      tooltip: tr('Buscar en la Biblia'),
                       onPressed: _searchBible,
                       icon: const Icon(Icons.search_rounded),
                     ),
@@ -1135,28 +1154,28 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
     final at = _group('advancedTitle');
     final onAir = at['onAir'] == true;
     final tpl = ((at['template'] as num?)?.toInt() ?? 0).clamp(0, 7);
-    const tplNames = [
-      'Noticiero Cristal',
-      'Deportes Neon',
-      'Iglesia Dorado',
-      'Minimalista Limpio',
-      'Marquesina Ticker',
-      'Cine Elegante',
-      'Podcast Moderno',
-      'Tarjeta Flotante',
+    final tplNames = [
+      tr('Noticiero Cristal'),
+      tr('Deportes Neon'),
+      tr('Iglesia Dorado'),
+      tr('Minimalista Limpio'),
+      tr('Marquesina Ticker'),
+      tr('Cine Elegante'),
+      tr('Podcast Moderno'),
+      tr('Tarjeta Flotante'),
     ];
     return _scroll(
       Column(
         children: [
           _section(
-            'Títulos Animados (GPU 30 FPS)',
+            tr('Títulos Animados (GPU 30 FPS)'),
             trailing: TextButton.icon(
               onPressed: () => _act({'action': 'at_trigger', 'onAir': !onAir}),
               icon: Icon(
                 onAir ? Icons.visibility_off : Icons.play_arrow_rounded,
                 size: 16,
               ),
-              label: Text(onAir ? 'Sacar del aire' : 'Al aire'),
+              label: Text(onAir ? tr('Sacar del aire') : tr('Al aire')),
             ),
             child: Column(
               children: [
@@ -1165,7 +1184,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                   initialValue: tpl,
                   isExpanded: true,
                   isDense: true,
-                  decoration: const InputDecoration(labelText: 'Plantilla'),
+                  decoration: InputDecoration(labelText: tr('Plantilla')),
                   items: [
                     for (var i = 0; i < tplNames.length; i++)
                       DropdownMenuItem<int>(
@@ -1179,18 +1198,22 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 ),
                 const SizedBox(height: 8),
                 _actions([
-                  _field('Etiqueta', _atBadge, width: 120),
-                  _field('Título principal', _atTitle, width: 200),
+                  _field(tr('Etiqueta'), _atBadge, width: 120),
+                  _field(tr('Título principal'), _atTitle, width: 200),
                 ]),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
-                  child: _field('Subtítulo', _atSubtitle, width: double.infinity),
+                  child: _field(
+                    tr('Subtítulo'),
+                    _atSubtitle,
+                    width: double.infinity,
+                  ),
                 ),
                 const SizedBox(height: 9),
                 _actions([
                   _button(
-                    'Aplicar y lanzar al aire',
+                    tr('Aplicar y lanzar al aire'),
                     Icons.auto_awesome_rounded,
                     () => _act({
                       'action': 'at_update',
@@ -1202,7 +1225,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                     primary: true,
                   ),
                   _button(
-                    onAir ? 'Ocultar' : 'Mostrar',
+                    onAir ? tr('Ocultar') : tr('Mostrar'),
                     onAir ? Icons.stop_rounded : Icons.play_arrow_rounded,
                     () => _act({'action': 'at_trigger', 'onAir': !onAir}),
                   ),
@@ -1259,7 +1282,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  'GRÁFICOS EN VIVO',
+                  tr('GRÁFICOS EN VIVO'),
                   style: TextStyle(
                     color: _p.text,
                     fontSize: 11,
@@ -1269,7 +1292,7 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
                 ),
               ),
               IconButton(
-                tooltip: 'Actualizar estado',
+                tooltip: tr('Actualizar estado'),
                 visualDensity: VisualDensity.compact,
                 onPressed: () => _refresh(syncFields: true),
                 icon: Icon(Icons.sync_rounded, size: 18, color: _p.textMuted),
@@ -1288,31 +1311,31 @@ class _LiveGraphicsPanelState extends State<LiveGraphicsPanel>
             fontSize: 11,
             fontWeight: FontWeight.w700,
           ),
-          tabs: const [
+          tabs: [
             Tab(
               height: 39,
-              icon: Icon(Icons.scoreboard_rounded, size: 15),
-              text: 'Marcador',
+              icon: const Icon(Icons.scoreboard_rounded, size: 15),
+              text: tr('Marcador'),
             ),
             Tab(
               height: 39,
-              icon: Icon(Icons.subtitles_rounded, size: 15),
-              text: 'Lower Third',
+              icon: const Icon(Icons.subtitles_rounded, size: 15),
+              text: tr('Lower Third'),
             ),
             Tab(
               height: 39,
-              icon: Icon(Icons.timer_rounded, size: 15),
-              text: 'Cronómetro',
+              icon: const Icon(Icons.timer_rounded, size: 15),
+              text: tr('Cronómetro'),
             ),
             Tab(
               height: 39,
-              icon: Icon(Icons.menu_book_rounded, size: 15),
-              text: 'Biblia',
+              icon: const Icon(Icons.menu_book_rounded, size: 15),
+              text: tr('Biblia'),
             ),
             Tab(
               height: 39,
-              icon: Icon(Icons.auto_awesome_rounded, size: 15),
-              text: 'Títulos',
+              icon: const Icon(Icons.auto_awesome_rounded, size: 15),
+              text: tr('Títulos'),
             ),
           ],
         ),

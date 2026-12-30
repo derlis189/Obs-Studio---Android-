@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-ffmpeg-output.h"
+#include "android-native-i18n.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
 #endif
@@ -331,7 +332,7 @@ void android_ffmpeg_outputs_register() {
     info.id = "ffmpeg_muxer";
     info.flags = OBS_OUTPUT_AV | OBS_OUTPUT_ENCODED | OBS_OUTPUT_MULTI_TRACK_AUDIO | OBS_OUTPUT_CAN_PAUSE;
     info.encoded_video_codecs = "h264;hevc;av1"; info.encoded_audio_codecs = "aac";
-    info.get_name = [](void *) { return "FFmpeg Android (sin subprocesos)"; };
+    info.get_name = [](void *) { return NTR("FFmpeg Android (sin subprocesos)", "FFmpeg Android (sem subprocessos)", "FFmpeg Android (in-process)"); };
     info.create = [](obs_data_t *, obs_output_t *output) -> void * {
         auto *self = new Output; self->output = output; self->replay = strcmp(obs_output_get_id(output), "replay_buffer") == 0;
         if (self->replay) {

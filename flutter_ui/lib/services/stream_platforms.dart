@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'package:flutter/material.dart';
 
+import '../l10n/app_l10n.dart';
+
 class StreamPlatformPreset {
   final String id;
   final String label;
@@ -17,6 +19,10 @@ class StreamPlatformPreset {
     required this.accent,
     required this.icon,
   });
+
+  String get localizedLabel => tr(label);
+
+  String get localizedServerHint => tr(serverHint);
 
   /// True when the platform has a fixed/official ingest URL that the user can
   /// load with one tap (e.g. YouTube, Facebook, Twitch, Kick).
@@ -179,7 +185,9 @@ String? validateStreamEndpoint({
   final srv = server.trim();
   final ky = key.trim();
   if (srv.isEmpty) {
-    return 'Falta configurar el servidor de transmisión. Ingresa la URL y la clave antes de transmitir.';
+    return tr(
+      'Falta configurar el servidor de transmisión. Ingresa la URL y la clave antes de transmitir.',
+    );
   }
   final lower = srv.toLowerCase();
   final isRtmp = lower.startsWith('rtmp://') || lower.startsWith('rtmps://');
@@ -196,8 +204,12 @@ String? validateStreamEndpoint({
       isRtmp || isRist || (allowSrtAndWhip && (isSrt || isWhip));
   if (!schemeOk) {
     return allowSrtAndWhip
-        ? 'La URL del servidor no es válida. Debe empezar con rtmp://, rtmps://, srt://, rist:// o https://.'
-        : 'La URL del servidor no es válida. Debe empezar con rtmp://, rtmps:// o rist://.';
+        ? tr(
+            'La URL del servidor no es válida. Debe empezar con rtmp://, rtmps://, srt://, rist:// o https://.',
+          )
+        : tr(
+            'La URL del servidor no es válida. Debe empezar con rtmp://, rtmps:// o rist://.',
+          );
   }
 
   final schemeIdx = srv.indexOf('://');
@@ -205,7 +217,9 @@ String? validateStreamEndpoint({
   final slashIdx = rest.indexOf('/');
   final host = slashIdx >= 0 ? rest.substring(0, slashIdx) : rest;
   if (host.isEmpty || RegExp(r'\s').hasMatch(host)) {
-    return 'La URL del servidor está incompleta. Escribe la dirección completa (ej. rtmps://servidor/app).';
+    return tr(
+      'La URL del servidor está incompleta. Escribe la dirección completa (ej. rtmps://servidor/app).',
+    );
   }
 
   if (isRtmp && ky.isEmpty) {
@@ -226,7 +240,9 @@ String? validateStreamEndpoint({
     if (knownKeyPlatforms.contains(platformId) ||
         srv.endsWith('/') ||
         segments < 2) {
-      return 'Falta la clave de transmisión (Stream Key). Ingresa tu clave antes de transmitir.';
+      return tr(
+        'Falta la clave de transmisión (Stream Key). Ingresa tu clave antes de transmitir.',
+      );
     }
   }
   return null;
@@ -240,45 +256,64 @@ String? validateStreamEndpoint({
   final msg = rawError.trim();
   final lower = msg.toLowerCase();
 
-  if (lower.contains('falta la clave') || lower.contains('stream key')) {
+  if (lower.contains('falta la clave') ||
+      lower.contains('stream key') ||
+      lower.contains('chave de transmissão') ||
+      lower.contains('chave de stream')) {
     return (
-      title: 'Falta la clave de transmisión',
-      message: msg,
-      hint: 'Abre Emisión, pega la clave (Stream Key) de tu plataforma y vuelve a intentar.',
+      title: tr('Falta la clave de transmisión'),
+      message: trDynamic(msg),
+      hint: tr(
+        'Abre Emisión, pega la clave (Stream Key) de tu plataforma y vuelve a intentar.',
+      ),
     );
   }
   if (lower.contains('falta configurar') ||
       lower.contains('sin servidor') ||
       lower.contains('url del servidor') ||
+      lower.contains('server url') ||
+      lower.contains('streaming server') ||
+      lower.contains('url do servidor') ||
+      lower.contains('servidor de transmissão') ||
       lower.contains('bad path') ||
       lower.contains('invalid path')) {
     return (
-      title: 'Servidor de transmisión inválido',
+      title: tr('Servidor de transmisión inválido'),
       message: msg.isNotEmpty
-          ? msg
-          : 'La dirección del servidor de transmisión es inválida o está incompleta.',
-      hint: 'Revisa que la URL comience con rtmps:// o rtmp:// y no tenga espacios extra.',
+          ? trDynamic(msg)
+          : tr(
+              'La dirección del servidor de transmisión es inválida o está incompleta.',
+            ),
+      hint: tr(
+        'Revisa que la URL comience con rtmps:// o rtmp:// y no tenga espacios extra.',
+      ),
     );
   }
   if (lower.contains('invalid stream') ||
       lower.contains('rechazó la transmisión') ||
+      lower.contains('rejected') ||
+      lower.contains('rejeit') ||
       lower.contains('unauthorized') ||
       lower.contains('403') ||
       lower.contains('401') ||
       lower.contains('publish') && lower.contains('reject')) {
     return (
-      title: 'Clave o canal rechazado por el servidor',
-      message: msg,
-      hint: 'Verifica que la clave de emisión sea correcta, no haya expirado y que tu cuenta tenga habilitadas las transmisiones en vivo.',
+      title: tr('Clave o canal rechazado por el servidor'),
+      message: trDynamic(msg),
+      hint: tr(
+        'Verifica que la clave de emisión sea correcta, no haya expirado y que tu cuenta tenga habilitadas las transmisiones en vivo.',
+      ),
     );
   }
   if (lower.contains('codificador') ||
       lower.contains('encoder') ||
       lower.contains('mediacodec')) {
     return (
-      title: 'Error del codificador de video/audio',
-      message: msg,
-      hint: 'Prueba usar H.264 (MediaCodec GPU), bajar el bitrate o usar 1080p/720p a 30 FPS.',
+      title: tr('Error del codificador de video/audio'),
+      message: trDynamic(msg),
+      hint: tr(
+        'Prueba usar H.264 (MediaCodec GPU), bajar el bitrate o usar 1080p/720p a 30 FPS.',
+      ),
     );
   }
   if (lower.contains('connect') ||
@@ -291,18 +326,24 @@ String? validateStreamEndpoint({
       lower.contains('tls') ||
       lower.contains('ssl') ||
       lower.contains('disconnected') ||
-      lower.contains('perdió la conexión')) {
+      lower.contains('perdió la conexión') ||
+      lower.contains('connection lost') ||
+      lower.contains('perdeu a conexão')) {
     return (
-      title: 'No se pudo conectar al servidor',
-      message: msg,
-      hint: 'Comprueba tu conexión a internet (Wi-Fi / datos), la URL del servidor y que tu clave de stream esté vigente.',
+      title: tr('No se pudo conectar al servidor'),
+      message: trDynamic(msg),
+      hint: tr(
+        'Comprueba tu conexión a internet (Wi-Fi / datos), la URL del servidor y que tu clave de stream esté vigente.',
+      ),
     );
   }
   return (
-    title: 'Problema al transmitir',
+    title: tr('Problema al transmitir'),
     message: msg.isNotEmpty
-        ? msg
-        : 'La transmisión se detuvo de forma inesperada.',
-    hint: 'Verifica el servidor, la clave de transmisión y tu conexión a internet.',
+        ? trDynamic(msg)
+        : tr('La transmisión se detuvo de forma inesperada.'),
+    hint: tr(
+      'Verifica el servidor, la clave de transmisión y tu conexión a internet.',
+    ),
   );
 }

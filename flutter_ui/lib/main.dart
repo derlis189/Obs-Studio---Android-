@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'l10n/app_l10n.dart';
 import 'services/obs_bridge.dart';
 import 'services/stream_platforms.dart';
 import 'theme/obs_theme.dart';
@@ -73,6 +74,8 @@ class ObsTransitionPreset {
   final String label;
   final IconData icon;
   const ObsTransitionPreset(this.id, this.label, this.icon);
+
+  String get localizedLabel => tr(label);
 }
 
 const List<ObsTransitionPreset> kObsTransitions = [
@@ -169,13 +172,23 @@ class ObsMobileStudioApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<TcThemeId>(
-      valueListenable: TcThemeController.instance,
-      builder: (context, themeId, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        TcThemeController.instance,
+        AppLanguageController.instance,
+      ]),
+      builder: (context, _) {
+        final themeId = TcThemeController.instance.value;
+        final lang = AppLanguageController.instance.value;
         return MaterialApp(
           title: 'OBS Studio',
           debugShowCheckedModeBanner: false,
+          locale: lang.locale,
           theme: buildTcTheme(themeId),
+          builder: (context, child) => AppL10nScope(
+            controller: AppLanguageController.instance,
+            child: child ?? const SizedBox.shrink(),
+          ),
           home: const StudioHomeScreen(),
         );
       },
@@ -300,13 +313,21 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   TcPalette get _tc => TcThemeController.instance.palette;
   ObsThemePalette get _p => TcThemeController.instance.obsPalette;
 
+  void _onLanguageChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+    AppLanguageController.instance.addListener(_onLanguageChanged);
     TcThemeController.instance.onThemeChanged = (theme) {
       unawaited(_bridge.uiPrefs(tcTheme: theme.id));
+    };
+    AppLanguageController.instance.onLanguageChanged = (lang) {
+      unawaited(_bridge.setLanguage(lang.code));
     };
     _initSession();
   }
@@ -325,6 +346,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       // Widget test without Android host.
     }
     TcThemeController.instance.applyFromNative(prefs.tcTheme);
+    AppLanguageController.instance.applyFromNative(prefs.language);
     if (mounted) {
       setState(() {
         _defaultUiMode = mode;
@@ -1070,7 +1092,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     WidgetsBinding.instance.removeObserver(this);
+    AppLanguageController.instance.removeListener(_onLanguageChanged);
     TcThemeController.instance.onThemeChanged = null;
+    AppLanguageController.instance.onLanguageChanged = null;
     _pollTimer?.cancel();
     _pcShotGen++;
     _pcShotLoopActive = false;
@@ -1134,7 +1158,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    formatted.title,
+                    trDynamic(formatted.title),
                     style: const TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w800,
@@ -1148,7 +1172,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  formatted.message,
+                  trDynamic(formatted.message),
                   style: TextStyle(
                     fontSize: 13,
                     color: _tc.textPrimary,
@@ -1165,7 +1189,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     border: Border.all(color: _tc.borderGray),
                   ),
                   child: Text(
-                    formatted.hint,
+                    trDynamic(formatted.hint),
                     style: TextStyle(
                       fontSize: 11.5,
                       color: _tc.textSecondary,
@@ -1181,7 +1205,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   Navigator.pop(ctx);
                   unawaited(_dismissStreamError());
                 },
-                child: const Text('Cerrar'),
+                child: Text(tr('Cerrar')),
               ),
               FilledButton.icon(
                 style: FilledButton.styleFrom(
@@ -1194,7 +1218,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   unawaited(_handleLiveButtonTap());
                 },
                 icon: const Icon(Icons.settings_input_antenna_rounded, size: 16),
-                label: const Text('Configurar emisión'),
+                label: Text(tr('Configurar emisión')),
               ),
             ],
           ),
@@ -1238,7 +1262,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        formatted.title,
+                        trDynamic(formatted.title),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1248,7 +1272,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         ),
                       ),
                       Text(
-                        formatted.message,
+                        trDynamic(formatted.message),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -1270,9 +1294,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   unawaited(_dismissStreamError());
                   unawaited(_handleLiveButtonTap());
                 },
-                child: const Text(
-                  'Configurar',
-                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                child: Text(
+                  tr('Configurar'),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
               IconButton(
@@ -1303,10 +1330,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             borderRadius: BorderRadius.circular(8),
             border: Border.all(color: const Color(0xFFF59E0B), width: 1.2),
           ),
-          child: const Row(
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SizedBox(
+              const SizedBox(
                 width: 13,
                 height: 13,
                 child: CircularProgressIndicator(
@@ -1314,13 +1341,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   color: Color(0xFFFBBF24),
                 ),
               ),
-              SizedBox(width: 8),
+              const SizedBox(width: 8),
               Flexible(
                 child: Text(
-                  'Conexión inestable · Reconectando transmisión...',
+                  tr('Conexión inestable · Reconectando transmisión...'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
+                  style: const TextStyle(
                     fontSize: 11.5,
                     fontWeight: FontWeight.w700,
                     color: Color(0xFFFEF3C7),
@@ -1450,7 +1477,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   }
 
   Future<void> _confirmAndSwitchToDesktop() async {
-    const label = 'Escritorio (Qt)';
+    final label = tr('Escritorio (Qt)');
     final outputs = await _bridge.getMultistream();
     if (!mounted) return;
     if (_state.streaming ||
@@ -1461,21 +1488,24 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         context: context,
         builder: (ctx) => AlertDialog(
           scrollable: true,
-          title: const Text('Transmisión o grabación activa'),
-          content: const Text(
-            'La interfaz $label corre en un proceso independiente sin Flutter. '
-            'Si cambias ahora, se detendrá la transmisión o grabación actual.\n\n'
-            '¿Deseas detenerla y abrir $label?',
+          title: Text(tr('Transmisión o grabación activa')),
+          content: Text(
+            tr(
+              'La interfaz {label} corre en un proceso independiente sin Flutter. '
+              'Si cambias ahora, se detendrá la transmisión o grabación actual.\n\n'
+              '¿Deseas detenerla y abrir {label}?',
+              {'label': label},
+            ),
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar'),
+              child: Text(tr('Cancelar')),
             ),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: _tc.liveRed),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Detener e ir a $label'),
+              child: Text(tr('Detener e ir a {label}', {'label': label})),
             ),
           ],
         ),
@@ -1497,7 +1527,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       }
       await _bridge.switchToDesktop();
     } catch (error) {
-      _showSnack('No se pudo abrir $label: $error', isError: true);
+      _showSnack(
+        tr('No se pudo abrir {label}: {error}', {
+          'label': label,
+          'error': error,
+        }),
+        isError: true,
+      );
       await _ensurePreviewAttached();
     }
   }
@@ -1543,7 +1579,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Future<void> _toggleCanvasOrientation() async {
     if (_state.streaming || _state.recording) {
       _showSnack(
-        'Detén la emisión y grabación antes de cambiar 16:9 ↔ 9:16',
+        tr('Detén la emisión y grabación antes de cambiar 16:9 ↔ 9:16'),
         isError: true,
       );
       return;
@@ -1568,9 +1604,15 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     _showSnack(
       ok
           ? (currentlyVertical
-                ? 'Lienzo cambiado a Horizontal ${cfg.baseW}×${cfg.baseH}'
-                : 'Lienzo cambiado a Vertical ${cfg.baseW}×${cfg.baseH}')
-          : 'No se pudo cambiar la orientación del lienzo',
+                ? tr('Lienzo cambiado a Horizontal {width}×{height}', {
+                    'width': cfg.baseW,
+                    'height': cfg.baseH,
+                  })
+                : tr('Lienzo cambiado a Vertical {width}×{height}', {
+                    'width': cfg.baseW,
+                    'height': cfg.baseH,
+                  }))
+          : tr('No se pudo cambiar la orientación del lienzo'),
       isError: !ok,
     );
   }
@@ -1593,7 +1635,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final res = await _bridge.executeAction({'action': 'toggle_stream'});
       await _refreshState();
       if (!res.ok && res.error.isNotEmpty) {
-        _showSnack(res.error, isError: true);
+        _showSnack(trDynamic(res.error), isError: true);
       }
       return;
     }
@@ -1614,7 +1656,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final res = await _bridge.executeAction({'action': 'toggle_record'});
     await _refreshState();
     if (!res.ok && res.error.isNotEmpty) {
-      _showSnack(res.error, isError: true);
+      _showSnack(trDynamic(res.error), isError: true);
     }
   }
 
@@ -1623,12 +1665,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final res = await _bridge.executeAction({'action': 'toggle_pause_record'});
     await _refreshState();
     if (!res.ok && res.error.isNotEmpty) {
-      _showSnack(res.error, isError: true);
+      _showSnack(trDynamic(res.error), isError: true);
     } else {
       _showSnack(
         _state.recordingPaused
-            ? 'Grabación en pausa (sin cortar el archivo)'
-            : 'Grabación reanudada',
+            ? tr('Grabación en pausa (sin cortar el archivo)')
+            : tr('Grabación reanudada'),
       );
     }
   }
@@ -1672,14 +1714,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setDlg) => AlertDialog(
-            title: Text('Transición · $sceneName'),
+            title: Text(tr('Transición · {scene}', {'scene': sceneName})),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    'Se aplica automáticamente cada vez que pasas a "$sceneName".',
+                    tr(
+                      'Se aplica automáticamente cada vez que pasas a "{scene}".',
+                      {'scene': sceneName},
+                    ),
                     style: TextStyle(fontSize: 12, color: _tc.textSecondary),
                   ),
                   const SizedBox(height: 10),
@@ -1689,17 +1734,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     children: [
                       ChoiceChip(
                         key: const ValueKey('scene-tr-default'),
-                        label: const Text('Usar global'),
+                        label: Text(tr('Usar global')),
                         selected: selectedId == 'default',
                         onSelected: (_) => setDlg(() => selectedId = 'default'),
                       ),
-                      for (final tr in kObsTransitions)
+                      for (final t in kObsTransitions)
                         ChoiceChip(
-                          key: ValueKey('scene-tr-${tr.id}'),
-                          avatar: Icon(tr.icon, size: 15),
-                          label: Text(tr.label),
-                          selected: selectedId == tr.id,
-                          onSelected: (_) => setDlg(() => selectedId = tr.id),
+                          key: ValueKey('scene-tr-${t.id}'),
+                          avatar: Icon(t.icon, size: 15),
+                          label: Text(t.localizedLabel),
+                          selected: selectedId == t.id,
+                          onSelected: (_) => setDlg(() => selectedId = t.id),
                         ),
                     ],
                   ),
@@ -1707,8 +1752,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     const SizedBox(height: 10),
                     TcDarkButton(
                       label: stingerPath.isNotEmpty
-                          ? 'Stinger: ${stingerPath.split('/').last}'
-                          : 'Elegir video Stinger (MP4 / WebM)',
+                          ? tr('Stinger: {file}', {
+                              'file': stingerPath.split('/').last,
+                            })
+                          : tr('Elegir video Stinger (MP4 / WebM)'),
                       icon: Icons.movie_filter_outlined,
                       onPressed: () async {
                         final picked = await _bridge.pickBugMedia();
@@ -1718,7 +1765,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       },
                     ),
                     const SizedBox(height: 6),
-                    Text('Punto de corte: ${stingerPoint.round()} ms'),
+                    Text(
+                      tr('Punto de corte: {ms} ms', {
+                        'ms': stingerPoint.round(),
+                      }),
+                    ),
                     Slider(
                       value: stingerPoint,
                       min: 0,
@@ -1731,7 +1782,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     const SizedBox(height: 10),
                     Row(
                       children: [
-                        const Expanded(child: Text('Duración')),
+                        Expanded(child: Text(tr('Duración'))),
                         Text(
                           '${duration.round()} ms',
                           style: TextStyle(
@@ -1755,12 +1806,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancelar'),
+                child: Text(tr('Cancelar')),
               ),
               FilledButton(
                 key: const ValueKey('scene-tr-save'),
                 onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Guardar'),
+                child: Text(tr('Guardar')),
               ),
             ],
           ),
@@ -1782,15 +1833,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (!res.ok) {
         _showSnack(
           res.error.isNotEmpty
-              ? res.error
-              : 'No se pudo guardar la transición de escena.',
+              ? trDynamic(res.error)
+              : tr('No se pudo guardar la transición de escena.'),
           isError: true,
         );
       } else {
         _showSnack(
           selectedId == 'default'
-              ? '"$sceneName" volverá a usar la transición global.'
-              : 'Transición propia guardada para "$sceneName".',
+              ? tr('"{scene}" volverá a usar la transición global.', {
+                  'scene': sceneName,
+                })
+              : tr('Transición propia guardada para "{scene}".', {
+                  'scene': sceneName,
+                }),
         );
       }
     });
@@ -1808,15 +1863,20 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     if (!res.ok) {
       _showSnack(
         res.error.isNotEmpty
-            ? res.error
-            : 'No se pudo configurar Audio Ducking en ${ch.name}.',
+            ? trDynamic(res.error)
+            : tr('No se pudo configurar Audio Ducking en {name}.', {
+                'name': ch.name,
+              }),
         isError: true,
       );
     } else {
       _showSnack(
         enabled
-            ? 'Ducking activado en "${ch.name}" (baja automáticamente al hablar)'
-            : 'Ducking desactivado en "${ch.name}"',
+            ? tr(
+                'Ducking activado en "{name}" (baja automáticamente al hablar)',
+                {'name': ch.name},
+              )
+            : tr('Ducking desactivado en "{name}"', {'name': ch.name}),
       );
     }
   }
@@ -1828,7 +1888,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         .toList();
     if (candidates.isEmpty) {
       _showSnack(
-        'Se necesitan al menos 2 pistas de audio (ej. Micrófono y Música) para elegir el disparador de Ducking.',
+        tr(
+          'Se necesitan al menos 2 pistas de audio (ej. Micrófono y Música) para elegir el disparador de Ducking.',
+        ),
         isError: true,
       );
       return;
@@ -1842,27 +1904,33 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setDlg) => AlertDialog(
-            title: Text('Audio Ducking · ${ch.name}'),
+            title: Text(tr('Audio Ducking · {name}', {'name': ch.name})),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Atenúa automáticamente "${ch.name}" cuando entra señal en la fuente seleccionada (Sidechain).',
+                    tr(
+                      'Atenúa automáticamente "{name}" cuando entra señal en la fuente seleccionada (Sidechain).',
+                      {'name': ch.name},
+                    ),
                     style: TextStyle(fontSize: 12, color: _tc.textSecondary),
                   ),
                   const SizedBox(height: 8),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('Ducking activo'),
+                    title: Text(tr('Ducking activo')),
                     value: enabled,
                     onChanged: (v) => setDlg(() => enabled = v),
                   ),
                   const SizedBox(height: 6),
-                  const Text(
-                    'Fuente disparadora (voz / micrófono):',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  Text(
+                    tr('Fuente disparadora (voz / micrófono):'),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   Wrap(
@@ -1883,11 +1951,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancelar'),
+                child: Text(tr('Cancelar')),
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Aplicar'),
+                child: Text(tr('Aplicar')),
               ),
             ],
           ),
@@ -1903,14 +1971,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       await _refreshState();
       if (!res.ok) {
         _showSnack(
-          res.error.isNotEmpty ? res.error : 'Error al aplicar Ducking.',
+          res.error.isNotEmpty
+              ? trDynamic(res.error)
+              : tr('Error al aplicar Ducking.'),
           isError: true,
         );
       } else {
         _showSnack(
           enabled
-              ? 'Ducking en "${ch.name}" activado con "$selectedSrc"'
-              : 'Ducking desactivado en "${ch.name}"',
+              ? tr('Ducking en "{name}" activado con "{source}"', {
+                  'name': ch.name,
+                  'source': selectedSrc,
+                })
+              : tr('Ducking desactivado en "{name}"', {'name': ch.name}),
         );
       }
     });
@@ -2074,7 +2147,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       });
       await _refreshState();
       _showSnack(
-        !mic.muted ? '${mic.name} silenciado' : '${mic.name} activado',
+        !mic.muted
+            ? tr('{name} silenciado', {'name': mic.name})
+            : tr('{name} activado', {'name': mic.name}),
       );
     } else {
       await _toggleAllAudioMute();
@@ -2085,12 +2160,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final res = await _bridge.executeAction({'action': 'toggle_replay'});
     await _refreshState();
     if (!res.ok && res.error.isNotEmpty) {
-      _showSnack(res.error, isError: true);
+      _showSnack(trDynamic(res.error), isError: true);
     } else {
       _showSnack(
         _state.replayActive
-            ? 'Búfer de repetición (30s) activo'
-            : 'Búfer de repetición detenido',
+            ? tr('Búfer de repetición (30s) activo')
+            : tr('Búfer de repetición detenido'),
       );
     }
   }
@@ -2098,10 +2173,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Future<void> _saveReplay() async {
     final res = await _bridge.executeAction({'action': 'save_replay'});
     if (res.ok) {
-      _showSnack('Clip de repetición guardado en MP4');
+      _showSnack(tr('Clip de repetición guardado en MP4'));
     } else {
       _showSnack(
-        res.error.isNotEmpty ? res.error : 'No se pudo guardar el clip',
+        res.error.isNotEmpty
+            ? trDynamic(res.error)
+            : tr('No se pudo guardar el clip'),
         isError: true,
       );
     }
@@ -2128,7 +2205,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     }
     _syncPreviewAttachments();
     _syncVuMeterTimer();
-    _showSnack('Pantalla desbloqueada');
+    _showSnack(tr('Pantalla desbloqueada'));
   }
 
   Future<void> _updateSafeLockOptions({
@@ -2224,7 +2301,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (res == true) {
         await _refreshState();
         _syncPcShotLoop();
-        _showSnack('Conectado a OBS Studio de PC');
+        _showSnack(tr('Conectado a OBS Studio de PC'));
       } else if (res == false) {
         _pcShotGen++;
         _pcShotLoopActive = false;
@@ -2232,7 +2309,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         _setPcShot(_pcPreviewShot, null);
         await _refreshState();
         unawaited(_ensurePreviewAttached());
-        _showSnack('Desconectado de OBS PC · Volviste al celular');
+        _showSnack(tr('Desconectado de OBS PC · Volviste al celular'));
       }
     });
   }
@@ -2255,7 +2332,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   if (ctx.mounted) Navigator.pop(ctx);
                   unawaited(_showStreamErrorDialog(res.error));
                 } else {
-                  _showSnack(res.error, isError: true);
+                  _showSnack(trDynamic(res.error), isError: true);
                 }
               }
             }
@@ -2300,8 +2377,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const TcPanelTitle(
-                  title: 'Control remoto y ventanas flotantes',
+                TcPanelTitle(
+                  title: tr('Control remoto y ventanas flotantes'),
                   icon: Icons.cell_tower_rounded,
                 ),
                 const SizedBox(height: 8),
@@ -2312,11 +2389,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   ),
                   title: Text(
                     _state.pcRemoteMode
-                        ? 'OBS Studio de PC (${_state.pcRemoteHost})'
-                        : 'Conectar a OBS Studio de PC (Wi-Fi)',
+                        ? tr('OBS Studio de PC ({host})', {
+                            'host': _state.pcRemoteHost,
+                          })
+                        : tr('Conectar a OBS Studio de PC (Wi-Fi)'),
                   ),
-                  subtitle: const Text(
-                    'Controla escenas, audio, filtros y vista previa HD',
+                  subtitle: Text(
+                    tr('Controla escenas, audio, filtros y vista previa HD'),
                   ),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -2325,9 +2404,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 ),
                 ListTile(
                   leading: Icon(Icons.qr_code_2_rounded, color: _tc.accent),
-                  title: const Text('Control Remoto Web / WS v5 (QR :4455)'),
-                  subtitle: const Text(
-                    'Abre el panel web desde otro dispositivo en tu red',
+                  title: Text(tr('Control Remoto Web / WS v5 (QR :4455)')),
+                  subtitle: Text(
+                    tr('Abre el panel web desde otro dispositivo en tu red'),
                   ),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -2336,9 +2415,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 ),
                 ListTile(
                   leading: Icon(Icons.grid_view_rounded, color: _tc.accent),
-                  title: const Text('Director Deck en Vivo'),
-                  subtitle: const Text(
-                    'Switcher táctil rápido de escenas y audio',
+                  title: Text(tr('Director Deck en Vivo')),
+                  subtitle: Text(
+                    tr('Switcher táctil rápido de escenas y audio'),
                   ),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -2347,9 +2426,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 ),
                 ListTile(
                   leading: Icon(Icons.speed_rounded, color: _tc.accent),
-                  title: const Text('Rendimiento del celular y perfilador'),
-                  subtitle: const Text(
-                    'Eco / Equilibrado / Pro, estado térmico y tiempos por fuente',
+                  title: Text(tr('Rendimiento del celular y perfilador')),
+                  subtitle: Text(
+                    tr(
+                      'Eco / Equilibrado / Pro, estado térmico y tiempos por fuente',
+                    ),
                   ),
                   onTap: () {
                     Navigator.pop(ctx);
@@ -2361,7 +2442,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     Icons.picture_in_picture_rounded,
                     color: _tc.accent,
                   ),
-                  title: const Text('Vista flotante PiP'),
+                  title: Text(tr('Vista flotante PiP')),
                   onTap: () {
                     Navigator.pop(ctx);
                     unawaited(_bridge.openPictureInPicture(mode: 0));
@@ -2372,7 +2453,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     Icons.chat_bubble_outline_rounded,
                     color: _tc.accent,
                   ),
-                  title: const Text('Chat flotante (Modo Gaming)'),
+                  title: Text(tr('Chat flotante (Modo Gaming)')),
                   onTap: () {
                     Navigator.pop(ctx);
                     unawaited(_bridge.openFloatingChat());
@@ -2380,7 +2461,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                 ),
                 ListTile(
                   leading: Icon(Icons.layers_outlined, color: _tc.accent),
-                  title: const Text('Mostrar / ocultar Overlay flotante'),
+                  title: Text(tr('Mostrar / ocultar Overlay flotante')),
                   onTap: () {
                     Navigator.pop(ctx);
                     unawaited(_bridge.toggleFloatingOverlay());
@@ -2417,40 +2498,42 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         final profile = await showDialog<String>(
           context: context,
           builder: (ctx) => SimpleDialog(
-            title: const Text('Preparar escena'),
+            title: Text(tr('Preparar escena')),
             children: [
-              const Padding(
-                padding: EdgeInsets.all(16),
+              Padding(
+                padding: const EdgeInsets.all(16),
                 child: Text(
-                  '1. Prepara las fuentes. 2. Configura el destino en Emisión. 3. Comprueba el video y el audio antes de iniciar. La cámara usa 720p30; se conserva el lienzo actual.',
+                  tr(
+                    '1. Prepara las fuentes. 2. Configura el destino en Emisión. 3. Comprueba el video y el audio antes de iniciar. La cámara usa 720p30; se conserva el lienzo actual.',
+                  ),
                 ),
               ),
               SimpleDialogOption(
                 onPressed: () => Navigator.pop(ctx, 'camera'),
-                child: const SizedBox(
+                child: SizedBox(
                   height: 44,
-                  child: Center(child: Text('Crear Cámara + Micrófono')),
+                  child: Center(child: Text(tr('Crear Cámara + Micrófono'))),
                 ),
               ),
               SimpleDialogOption(
                 onPressed: () => Navigator.pop(ctx, 'screen_camera'),
-                child: const SizedBox(
+                child: SizedBox(
                   height: 44,
                   child: Center(
-                    child: Text('Crear Pantalla + Cámara + Micrófono'),
+                    child: Text(tr('Crear Pantalla + Cámara + Micrófono')),
                   ),
                 ),
               ),
               SimpleDialogOption(
                 onPressed: () => Navigator.pop(ctx, 'empty'),
-                child: const SizedBox(
+                child: SizedBox(
                   height: 44,
-                  child: Center(child: Text('Crear escena vacía')),
+                  child: Center(child: Text(tr('Crear escena vacía'))),
                 ),
               ),
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancelar'),
+                child: Text(tr('Cancelar')),
               ),
             ],
           ),
@@ -2464,18 +2547,22 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           await _refreshState();
           _showSnack(
             result['ok'] == true
-                ? 'Escena preparada. Revisa los permisos y configura el destino en Emisión.'
-                : (result['error'] as String? ?? 'No se pudo preparar la escena'),
+                ? tr(
+                    'Escena preparada. Revisa los permisos y configura el destino en Emisión.',
+                  )
+                : (result['error'] is String
+                      ? trDynamic(result['error'] as String)
+                      : tr('No se pudo preparar la escena')),
             isError: result['ok'] != true,
           );
           return;
         }
       }
       final name = await _showTextPromptDialog(
-        title: 'Nueva escena',
-        labelText: 'Nombre de la escena',
-        initialValue: 'Escena ${_state.scenes.length + 1}',
-        confirmLabel: 'Crear',
+        title: tr('Nueva escena'),
+        labelText: tr('Nombre de la escena'),
+        initialValue: tr('Escena {index}', {'index': _state.scenes.length + 1}),
+        confirmLabel: tr('Crear'),
       );
       if (name != null && name.isNotEmpty) {
         final res = await _bridge.sceneSourceAction({
@@ -2484,9 +2571,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         });
         await _refreshState();
         if (res['ok'] == true) {
-          _showSnack('Escena "${res['name'] ?? name}" creada');
+          _showSnack(
+            tr('Escena "{name}" creada', {'name': res['name'] ?? name}),
+          );
         } else if (res['error'] is String) {
-          _showSnack(res['error'] as String, isError: true);
+          _showSnack(trDynamic(res['error'] as String), isError: true);
         }
       }
     });
@@ -2496,10 +2585,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     if (currentName.isEmpty) return;
     await _withDockSuspended(() async {
       final next = await _showTextPromptDialog(
-        title: 'Renombrar escena',
-        labelText: 'Nuevo nombre',
+        title: tr('Renombrar escena'),
+        labelText: tr('Nuevo nombre'),
         initialValue: currentName,
-        confirmLabel: 'Renombrar',
+        confirmLabel: tr('Renombrar'),
       );
       if (next != null && next.isNotEmpty && next != currentName) {
         final res = await _bridge.sceneSourceAction({
@@ -2509,9 +2598,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         });
         await _refreshState();
         if (res['ok'] == true) {
-          _showSnack('Escena renombrada a "$next"');
+          _showSnack(tr('Escena renombrada a "{name}"', {'name': next}));
         } else if (res['error'] is String) {
-          _showSnack(res['error'] as String, isError: true);
+          _showSnack(trDynamic(res['error'] as String), isError: true);
         }
       }
     });
@@ -2523,17 +2612,21 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Eliminar escena'),
-          content: Text('¿Seguro que quieres eliminar la escena "$sceneName"?'),
+          title: Text(tr('Eliminar escena')),
+          content: Text(
+            tr('¿Seguro que quieres eliminar la escena "{scene}"?', {
+              'scene': sceneName,
+            }),
+          ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancelar'),
+              child: Text(tr('Cancelar')),
             ),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: _tc.liveRed),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Eliminar'),
+              child: Text(tr('Eliminar')),
             ),
           ],
         ),
@@ -2545,9 +2638,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         });
         await _refreshState();
         if (res['ok'] == true) {
-          _showSnack('Escena "$sceneName" eliminada');
+          _showSnack(tr('Escena "{scene}" eliminada', {'scene': sceneName}));
         } else if (res['error'] is String) {
-          _showSnack(res['error'] as String, isError: true);
+          _showSnack(trDynamic(res['error'] as String), isError: true);
         }
       }
     });
@@ -2562,7 +2655,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       );
       await _refreshState();
       if (created != null && created.isNotEmpty && mounted) {
-        _showSnack('Fuente "$created" agregada');
+        _showSnack(tr('Fuente "{name}" agregada', {'name': created}));
         await showDynamicPropertiesSheet(
           context: context,
           bridge: _bridge,
@@ -2582,8 +2675,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final result = await showDialog<({String name, List<int> itemIds})>(
         context: context,
         builder: (_) => _CreateGroupDialog(
-          initialName:
-              initialSource != null ? 'Grupo ${initialSource.name}' : 'Grupo',
+          initialName: initialSource != null
+              ? tr('Grupo {name}', {'name': initialSource.name})
+              : tr('Grupo'),
           initialSelectedIds: {
             if (initialSource != null && !initialSource.isGroup)
               initialSource.id,
@@ -2593,7 +2687,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         ),
       );
       if (result == null || !mounted) return;
-      final grpName = result.name.trim().isEmpty ? 'Grupo' : result.name.trim();
+      final grpName = result.name.trim().isEmpty
+          ? tr('Grupo')
+          : result.name.trim();
       final res = await _bridge.sceneSourceAction({
         'action': 'create_group',
         'name': grpName,
@@ -2601,10 +2697,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       });
       if (res['ok'] == true) {
         await _refreshState();
-        _showSnack('Grupo "${res['name'] ?? grpName}" creado');
+        _showSnack(
+          tr('Grupo "{name}" creado', {'name': res['name'] ?? grpName}),
+        );
       } else {
         _showSnack(
-          (res['error'] as String?) ?? 'No se pudo crear el grupo',
+          res['error'] is String
+              ? trDynamic(res['error'] as String)
+              : tr('No se pudo crear el grupo'),
           isError: true,
         );
       }
@@ -2617,7 +2717,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         .toList();
     if (candidates.isEmpty) {
       _showSnack(
-        'No hay fuentes sueltas en esta escena para meter en "${group.name}"',
+        tr(
+          'No hay fuentes sueltas en esta escena para meter en "{name}"',
+          {'name': group.name},
+        ),
         isError: true,
       );
       return;
@@ -2628,7 +2731,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, setDlg) => AlertDialog(
-            title: Text('Meter en "${group.name}"'),
+            title: Text(tr('Meter en "{name}"', {'name': group.name})),
             content: SizedBox(
               width: 340,
               child: SingleChildScrollView(
@@ -2660,13 +2763,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Cancelar'),
+                child: Text(tr('Cancelar')),
               ),
               FilledButton(
                 onPressed: picked.isEmpty
                     ? null
                     : () => Navigator.of(ctx).pop(true),
-                child: Text('Agregar (${picked.length})'),
+                child: Text(tr('Agregar ({count})', {'count': picked.length})),
               ),
             ],
           ),
@@ -2681,7 +2784,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         });
       }
       await _refreshState();
-      _showSnack('Fuentes agregadas a "${group.name}"');
+      _showSnack(tr('Fuentes agregadas a "{name}"', {'name': group.name}));
     });
   }
 
@@ -2697,7 +2800,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       final targetGroup = await showDialog<ObsSourceItem>(
         context: context,
         builder: (ctx) => SimpleDialog(
-          title: Text('Mover "${source.name}" a grupo'),
+          title: Text(tr('Mover "{name}" a grupo', {'name': source.name})),
           children: [
             for (final grp in groups.reversed)
               SimpleDialogOption(
@@ -2728,10 +2831,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       });
       if (res['ok'] == true) {
         await _refreshState();
-        _showSnack('"${source.name}" movida a "${targetGroup.name}"');
+        _showSnack(
+          tr('"{source}" movida a "{group}"', {
+            'source': source.name,
+            'group': targetGroup.name,
+          }),
+        );
       } else {
         _showSnack(
-          (res['error'] as String?) ?? 'No se pudo mover la fuente al grupo',
+          res['error'] is String
+              ? trDynamic(res['error'] as String)
+              : tr('No se pudo mover la fuente al grupo'),
           isError: true,
         );
       }
@@ -2741,10 +2851,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Future<void> _openRenameSourceDialog(ObsSourceItem source) async {
     await _withDockSuspended(() async {
       final raw = await _showTextPromptDialog(
-        title: source.isGroup ? 'Renombrar grupo' : 'Renombrar fuente',
-        labelText: 'Nuevo nombre',
+        title: source.isGroup ? tr('Renombrar grupo') : tr('Renombrar fuente'),
+        labelText: tr('Nuevo nombre'),
         initialValue: source.name,
-        confirmLabel: 'Guardar',
+        confirmLabel: tr('Guardar'),
       );
       final nextName = (raw ?? '').trim();
       if (nextName.isEmpty || nextName == source.name || !mounted) {
@@ -2759,7 +2869,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (res['ok'] == true) {
         await _refreshState();
       } else {
-        _showSnack('No se pudo renombrar "${source.name}"', isError: true);
+        _showSnack(
+          tr('No se pudo renombrar "{name}"', {'name': source.name}),
+          isError: true,
+        );
       }
     });
   }
@@ -2781,7 +2894,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     ? _pcPreviewShot
                     : _pcProgramShot,
                 builder: (_, img, _) => img == null
-                    ? const Center(child: Text('Vista previa OBS PC...'))
+                    ? Center(child: Text(tr('Vista previa OBS PC...')))
                     : Center(
                         child: AspectRatio(
                           aspectRatio: _state.baseH > 0
@@ -2798,7 +2911,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             : ValueListenableBuilder<int?>(
                 valueListenable: _cropPreviewTexture,
                 builder: (_, id, _) => id == null
-                    ? const Center(child: Text('Vista previa no disponible'))
+                    ? Center(child: Text(tr('Vista previa no disponible')))
                     : Center(
                         child: AspectRatio(
                           aspectRatio: _state.baseH > 0
@@ -2832,7 +2945,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             builder: (ctx, setSheet) {
               final stingerName = stingerPath.isNotEmpty
                   ? stingerPath.split('/').last
-                  : 'Sin video Stinger seleccionado';
+                  : tr('Sin video Stinger seleccionado');
               return keyboardSafeSheetFrame(
                 ctx,
                 maxFraction: 0.86,
@@ -2850,10 +2963,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             size: 20,
                           ),
                           const SizedBox(width: 8),
-                          const Expanded(
+                          Expanded(
                             child: Text(
-                              'Transiciones de escena',
-                              style: TextStyle(
+                              tr('Transiciones de escena'),
+                              style: const TextStyle(
                                 fontSize: 15.5,
                                 fontWeight: FontWeight.w800,
                               ),
@@ -2871,13 +2984,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         spacing: 6,
                         runSpacing: 6,
                         children: [
-                          for (final tr in kObsTransitions)
+                          for (final t in kObsTransitions)
                             ChoiceChip(
-                              avatar: Icon(tr.icon, size: 15),
-                              label: Text(tr.label),
-                              selected: selectedId == tr.id,
+                              avatar: Icon(t.icon, size: 15),
+                              label: Text(t.localizedLabel),
+                              selected: selectedId == t.id,
                               onSelected: (_) =>
-                                  setSheet(() => selectedId = tr.id),
+                                  setSheet(() => selectedId = t.id),
                             ),
                         ],
                       ),
@@ -2893,13 +3006,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           icon: const Icon(Icons.movie_rounded, size: 17),
                           label: Text(
                             stingerPath.isNotEmpty
-                                ? 'Video: $stingerName (Cambiar...)'
-                                : 'Seleccionar video Stinger...',
+                                ? tr('Video: {name} (Cambiar...)', {
+                                    'name': stingerName,
+                                  })
+                                : tr('Seleccionar video Stinger...'),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         const SizedBox(height: 8),
-                        Text('Punto de transición: ${stingerPoint.round()} ms'),
+                        Text(
+                          tr('Punto de transición: {ms} ms', {
+                            'ms': stingerPoint.round(),
+                          }),
+                        ),
                         Slider(
                           value: stingerPoint,
                           min: 0,
@@ -2911,7 +3030,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         const SizedBox(height: 12),
                         Row(
                           children: [
-                            Text('Duración: ${duration.round()} ms'),
+                            Text(
+                              tr('Duración: {ms} ms', {
+                                'ms': duration.round(),
+                              }),
+                            ),
                             const Spacer(),
                             for (final preset in const [150, 300, 500, 800, 1200])
                               Padding(
@@ -2954,14 +3077,16 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             await _refreshState();
                             if (res.ok) {
                               _showSnack(
-                                'Transición activa: ${_state.transitionName}',
+                                tr('Transición activa: {name}', {
+                                  'name': trDynamic(_state.transitionName),
+                                }),
                               );
                             } else if (res.error.isNotEmpty) {
-                              _showSnack(res.error, isError: true);
+                              _showSnack(trDynamic(res.error), isError: true);
                             }
                           },
                           icon: const Icon(Icons.check_rounded, size: 18),
-                          label: const Text('Aplicar transición'),
+                          label: Text(tr('Aplicar transición')),
                         ),
                       ),
                     ],
@@ -2997,7 +3122,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             builder: (ctx, setSheet) {
               final fileLabel = selectedFilePath.isNotEmpty
                   ? selectedFilePath.split('/').last
-                  : 'Ningún archivo seleccionado';
+                  : tr('Ningún archivo seleccionado');
               return keyboardSafeSheetFrame(
                 ctx,
                 maxFraction: 0.9,
@@ -3013,7 +3138,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Mosca global ${slot.index + 1}',
+                              tr('Mosca global {index}', {
+                                'index': slot.index + 1,
+                              }),
                               style: const TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w800,
@@ -3030,7 +3157,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 });
                                 if (ctx.mounted) Navigator.pop(ctx);
                                 await _refreshState();
-                                _showSnack('Mosca ${slot.index + 1} limpiada');
+                                _showSnack(
+                                  tr('Mosca {index} limpiada', {
+                                    'index': slot.index + 1,
+                                  }),
+                                );
                               },
                               icon: Icon(
                                 Icons.delete_outline_rounded,
@@ -3038,7 +3169,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 color: _tc.liveRed,
                               ),
                               label: Text(
-                                'Quitar',
+                                tr('Quitar'),
                                 style: TextStyle(color: _tc.liveRed),
                               ),
                             ),
@@ -3051,7 +3182,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       const SizedBox(height: 8),
                       if (sources.isNotEmpty) ...[
                         Text(
-                          'Fuente OBS existente',
+                          tr('Fuente OBS existente'),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
@@ -3098,22 +3229,48 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         icon: const Icon(Icons.image_rounded, size: 18),
                         label: Text(
                           selectedFilePath.isNotEmpty
-                              ? 'Archivo: $fileLabel (Cambiar...)'
-                              : 'Cargar imagen o video (PNG / MP4)...',
+                              ? tr('Archivo: {file} (Cambiar...)', {
+                                  'file': fileLabel,
+                                })
+                              : tr('Cargar imagen o video (PNG / MP4)...'),
                         ),
                       ),
                       const SizedBox(height: 8),
                       SwitchListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('Visible en Programa'),
+                        title: Text(tr('Visible en Programa')),
                         value: visible,
                         onChanged: (v) => setSheet(() => visible = v),
                       ),
-                      _bugSlider('Centro X', x, 0, 100, (v) => setSheet(() => x = v)),
-                      _bugSlider('Centro Y', y, 0, 100, (v) => setSheet(() => y = v)),
-                      _bugSlider('Ancho', w, 1, 100, (v) => setSheet(() => w = v)),
-                      _bugSlider('Alto', h, 1, 100, (v) => setSheet(() => h = v)),
+                      _bugSlider(
+                        tr('Centro X'),
+                        x,
+                        0,
+                        100,
+                        (v) => setSheet(() => x = v),
+                      ),
+                      _bugSlider(
+                        tr('Centro Y'),
+                        y,
+                        0,
+                        100,
+                        (v) => setSheet(() => y = v),
+                      ),
+                      _bugSlider(
+                        tr('Ancho'),
+                        w,
+                        1,
+                        100,
+                        (v) => setSheet(() => w = v),
+                      ),
+                      _bugSlider(
+                        tr('Alto'),
+                        h,
+                        1,
+                        100,
+                        (v) => setSheet(() => h = v),
+                      ),
                       const SizedBox(height: 12),
                       SizedBox(
                         width: double.infinity,
@@ -3141,14 +3298,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             await _refreshState();
                             if (res.ok) {
                               _showSnack(
-                                'Mosca ${slot.index + 1} guardada (sincronizada con Qt)',
+                                tr(
+                                  'Mosca {index} guardada (sincronizada con Qt)',
+                                  {'index': slot.index + 1},
+                                ),
                               );
                             } else if (res.error.isNotEmpty) {
-                              _showSnack(res.error, isError: true);
+                              _showSnack(trDynamic(res.error), isError: true);
                             }
                           },
                           icon: const Icon(Icons.check_rounded),
-                          label: const Text('Guardar Mosca'),
+                          label: Text(tr('Guardar Mosca')),
                         ),
                       ),
                     ],
@@ -3264,8 +3424,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           Expanded(
                             child: Text(
                               _panelsRaised
-                                  ? 'Bajar · Mostrar pestañas'
-                                  : 'Subir panel · Más espacio',
+                                  ? tr('Bajar · Mostrar pestañas')
+                                  : tr('Subir panel · Más espacio'),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
@@ -3327,9 +3487,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                               size: 13,
                               color: _tc.accent,
                             ),
-                            label: const Text(
-                              'Volver',
-                              style: TextStyle(fontSize: 11),
+                            label: Text(
+                              tr('Volver'),
+                              style: const TextStyle(fontSize: 11),
                             ),
                           ),
                           const SizedBox(width: 4),
@@ -3348,7 +3508,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 horizontal: 4,
                               ),
                               label: Text(
-                                _browserDocks[i].title,
+                                trDynamic(_browserDocks[i].title),
                                 style: const TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.w700,
@@ -3374,9 +3534,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             size: 14,
                             color: _tc.accent,
                           ),
-                          label: const Text(
-                            'Nuevo',
-                            style: TextStyle(
+                          label: Text(
+                            tr('Nuevo'),
+                            style: const TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
                             ),
@@ -3386,7 +3546,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                         const SizedBox(width: 4),
                         PopupMenuButton<LiveDashboardPreset>(
                           key: const ValueKey('panels-live-dashboards-menu'),
-                          tooltip: 'Abrir panel en vivo (YouTube, Facebook, Twitch, Kick, TikTok)',
+                          tooltip: tr(
+                            'Abrir panel en vivo (YouTube, Facebook, Twitch, Kick, TikTok)',
+                          ),
                           onSelected: (preset) =>
                               unawaited(_openLiveDashboardPreset(preset)),
                           itemBuilder: (_) => [
@@ -3401,7 +3563,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                       color: preset.color,
                                     ),
                                     const SizedBox(width: 8),
-                                    Text(preset.title),
+                                    Text(tr(preset.title)),
                                   ],
                                 ),
                               ),
@@ -3426,7 +3588,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
-                                  'Dashboards',
+                                  tr('Dashboards'),
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.w700,
@@ -3452,9 +3614,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                             size: 13,
                             color: _tc.statusReady,
                           ),
-                          label: const Text(
-                            'Pegar clave',
-                            style: TextStyle(
+                          label: Text(
+                            tr('Pegar clave'),
+                            style: const TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w700,
                             ),
@@ -3466,13 +3628,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           const SizedBox(width: 4),
                           tinyBtn(
                             icon: Icons.arrow_back_rounded,
-                            tooltip: 'Atrás',
+                            tooltip: tr('Atrás'),
                             onPressed: () =>
                                 _bridge.browserDockNavigate(active.nativeId, 1),
                           ),
                           tinyBtn(
                             icon: Icons.refresh_rounded,
-                            tooltip: 'Recargar',
+                            tooltip: tr('Recargar'),
                             onPressed: () =>
                                 _bridge.browserDockNavigate(active.nativeId, 0),
                           ),
@@ -3492,7 +3654,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   () => active.desktop = !active.desktop,
                                 );
                                 _showSnack(
-                                  'No se pudo guardar el modo del panel.',
+                                  tr('No se pudo guardar el modo del panel.'),
                                   isError: true,
                                 );
                               }
@@ -3503,7 +3665,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 vertical: 4,
                               ),
                               child: Text(
-                                active.desktop ? 'PC' : 'Móvil',
+                                active.desktop ? tr('PC') : tr('Móvil'),
                                 style: TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w800,
@@ -3514,19 +3676,19 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           ),
                           tinyBtn(
                             icon: Icons.zoom_out_rounded,
-                            tooltip: 'Alejar texto',
+                            tooltip: tr('Alejar texto'),
                             onPressed: () =>
                                 _bridge.browserDockNavigate(active.nativeId, 5),
                           ),
                           tinyBtn(
                             icon: Icons.zoom_in_rounded,
-                            tooltip: 'Acercar texto',
+                            tooltip: tr('Acercar texto'),
                             onPressed: () =>
                                 _bridge.browserDockNavigate(active.nativeId, 4),
                           ),
                           tinyBtn(
                             icon: Icons.edit_rounded,
-                            tooltip: 'Editar panel',
+                            tooltip: tr('Editar panel'),
                             onPressed: () =>
                                 _openBrowserDockEditor(_selectedDockIndex),
                           ),
@@ -3535,8 +3697,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 ? Icons.close_fullscreen_rounded
                                 : Icons.open_in_full_rounded,
                             tooltip: _dockExpanded
-                                ? 'Reducir'
-                                : 'Pantalla completa',
+                                ? tr('Reducir')
+                                : tr('Pantalla completa'),
                             color: _tc.accent,
                             onPressed: () => _setDockExpanded(!_dockExpanded),
                           ),
@@ -3555,9 +3717,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               key: _browserSlotKey,
               color: const Color(0xFF181A20),
               alignment: Alignment.center,
-              child: const Text(
-                'Panel de navegador',
-                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+              child: Text(
+                tr('Panel de navegador'),
+                style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
               ),
             ),
           )
@@ -3576,7 +3738,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      'Sin paneles personalizados',
+                      tr('Sin paneles personalizados'),
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
@@ -3585,7 +3747,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Agrega YouTube Studio, Facebook, Twitch o Multichat (sincronizados con Qt y con motor Firefox GeckoView).',
+                      tr(
+                        'Agrega YouTube Studio, Facebook, Twitch o Multichat (sincronizados con Qt y con motor Firefox GeckoView).',
+                      ),
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 12, color: _tc.textSecondary),
                     ),
@@ -3604,7 +3768,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                               color: preset.color,
                             ),
                             label: Text(
-                              preset.title,
+                              tr(preset.title),
                               style: const TextStyle(fontSize: 11.5),
                             ),
                             onPressed: () =>
@@ -3616,7 +3780,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     FilledButton.icon(
                       onPressed: () => _openBrowserDockEditor(null),
                       icon: const Icon(Icons.add_rounded),
-                      label: const Text('Agregar panel personalizado'),
+                      label: Text(tr('Agregar panel personalizado')),
                     ),
                   ],
                 ),
@@ -3648,7 +3812,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final ok = await _bridge.saveBrowserDocks(next);
     if (!mounted) return;
     if (!ok) {
-      _showSnack('No se pudo abrir ${preset.title}.', isError: true);
+      _showSnack(
+        tr('No se pudo abrir {title}.', {'title': tr(preset.title)}),
+        isError: true,
+      );
       return;
     }
     setState(() {
@@ -3656,7 +3823,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       _selectedDockIndex = next.length - 1;
     });
     _scheduleBrowserDockSync();
-    _showSnack('${preset.title} listo en Firefox');
+    _showSnack(tr('{title} listo en Firefox', {'title': tr(preset.title)}));
   }
 
   Future<void> _pasteStreamKeyFromClipboard() async {
@@ -3665,7 +3832,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     if (!mounted) return;
     if (text.isEmpty) {
       _showSnack(
-        'El portapapeles está vacío. Copia tu clave o servidor desde el panel web y toca Pegar clave.',
+        tr(
+          'El portapapeles está vacío. Copia tu clave o servidor desde el panel web y toca Pegar clave.',
+        ),
         isError: true,
       );
       return;
@@ -3709,8 +3878,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             return AlertDialog(
               title: Text(
                 isServerUrl
-                    ? 'Guardar servidor desde portapapeles'
-                    : 'Guardar clave desde portapapeles',
+                    ? tr('Guardar servidor desde portapapeles')
+                    : tr('Guardar clave desde portapapeles'),
               ),
               content: SingleChildScrollView(
                 child: Column(
@@ -3718,7 +3887,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      isServerUrl ? 'Servidor detectado:' : 'Clave detectada:',
+                      isServerUrl
+                          ? tr('Servidor detectado:')
+                          : tr('Clave detectada:'),
                       style: TextStyle(fontSize: 11.5, color: _tc.textSecondary),
                     ),
                     const SizedBox(height: 4),
@@ -3739,9 +3910,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       ),
                     ),
                     const SizedBox(height: 10),
-                    const Text(
-                      'Guardar en plataforma:',
-                      style: TextStyle(
+                    Text(
+                      tr('Guardar en plataforma:'),
+                      style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
                       ),
@@ -3753,7 +3924,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       children: [
                         for (final p in kStreamPlatforms)
                           ChoiceChip(
-                            label: Text(p.label),
+                            label: Text(tr(p.label)),
                             selected: targetPlatform == p.id,
                             onSelected: (_) =>
                                 setDlg(() => targetPlatform = p.id),
@@ -3763,7 +3934,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                     if (!isServerUrl && preset.hasOfficialServer) ...[
                       const SizedBox(height: 8),
                       Text(
-                        'Si el servidor de ${preset.label} estaba vacío, se completará con el servidor oficial.',
+                        tr(
+                          'Si el servidor de {platform} estaba vacío, se completará con el servidor oficial.',
+                          {'platform': tr(preset.label)},
+                        ),
                         style: TextStyle(
                           fontSize: 11,
                           color: _tc.textSecondary,
@@ -3776,12 +3950,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
               actions: [
                 TextButton(
                   onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('Cancelar'),
+                  child: Text(tr('Cancelar')),
                 ),
                 FilledButton.icon(
                   onPressed: () => Navigator.pop(ctx, true),
                   icon: const Icon(Icons.save_rounded, size: 16),
-                  label: const Text('Guardar'),
+                  label: Text(tr('Guardar')),
                 ),
               ],
             );
@@ -3814,8 +3988,16 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       await _refreshState();
       _showSnack(
         ok
-            ? '${isServerUrl ? "Servidor" : "Clave"} guardada para ${preset.label}. ¡Listo para transmitir!'
-            : 'No se pudo guardar la configuración de transmisión.',
+            ? (isServerUrl
+                  ? tr(
+                      'Servidor guardada para {platform}. ¡Listo para transmitir!',
+                      {'platform': tr(preset.label)},
+                    )
+                  : tr(
+                      'Clave guardada para {platform}. ¡Listo para transmitir!',
+                      {'platform': tr(preset.label)},
+                    ))
+            : tr('No se pudo guardar la configuración de transmisión.'),
         isError: !ok,
       );
     });
@@ -3858,8 +4040,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                           Expanded(
                             child: Text(
                               existing == null
-                                  ? 'Nuevo panel personalizado'
-                                  : 'Editar panel personalizado',
+                                  ? tr('Nuevo panel personalizado')
+                                  : tr('Editar panel personalizado'),
                               style: const TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w800,
@@ -3883,8 +4065,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         if (ctx.mounted) {
                                           setSheet(() {
                                             saving = false;
-                                            saveError =
-                                                'No se pudo eliminar el panel.';
+                                            saveError = tr(
+                                              'No se pudo eliminar el panel.',
+                                            );
                                           });
                                         }
                                         return;
@@ -3903,7 +4086,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                       });
                                       await _bridge.browserDockDestroy(delId);
                                       if (ctx.mounted) Navigator.pop(ctx);
-                                      _showSnack('Panel eliminado');
+                                      _showSnack(tr('Panel eliminado'));
                                     },
                               icon: Icon(
                                 Icons.delete_outline_rounded,
@@ -3911,7 +4094,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                 color: _tc.liveRed,
                               ),
                               label: Text(
-                                'Eliminar',
+                                tr('Eliminar'),
                                 style: TextStyle(color: _tc.liveRed),
                               ),
                             ),
@@ -3924,26 +4107,27 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                       const SizedBox(height: 10),
                       TextField(
                         controller: titleCtrl,
-                        decoration: const InputDecoration(
-                          labelText:
-                              'Nombre del panel (ej. YouTube, Chat, Facebook)',
+                        decoration: InputDecoration(
+                          labelText: tr(
+                            'Nombre del panel (ej. YouTube, Chat, Facebook)',
+                          ),
                         ),
                       ),
                       const SizedBox(height: 10),
                       TextField(
                         controller: urlCtrl,
                         keyboardType: TextInputType.url,
-                        decoration: const InputDecoration(
-                          labelText: 'URL (ej. https://studio.youtube.com)',
+                        decoration: InputDecoration(
+                          labelText: tr('URL (ej. https://studio.youtube.com)'),
                         ),
                       ),
                       const SizedBox(height: 8),
                       SwitchListTile(
                         dense: true,
                         contentPadding: EdgeInsets.zero,
-                        title: const Text('Modo Escritorio (PC)'),
-                        subtitle: const Text(
-                          'Recomendado para YouTube Studio y paneles web',
+                        title: Text(tr('Modo Escritorio (PC)')),
+                        subtitle: Text(
+                          tr('Recomendado para YouTube Studio y paneles web'),
                         ),
                         value: desktop,
                         onChanged: (v) => setSheet(() => desktop = v),
@@ -3961,7 +4145,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   final u = urlCtrl.text.trim();
                                   if (t.isEmpty || u.isEmpty) {
                                     _showSnack(
-                                      'Completa nombre y URL',
+                                      tr('Completa nombre y URL'),
                                       isError: true,
                                     );
                                     return;
@@ -3990,8 +4174,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                     if (ctx.mounted) {
                                       setSheet(() {
                                         saving = false;
-                                        saveError =
-                                            'No se pudo guardar el panel.';
+                                        saveError = tr(
+                                          'No se pudo guardar el panel.',
+                                        );
                                       });
                                     }
                                     return;
@@ -4009,11 +4194,11 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   }
                                   if (ctx.mounted) Navigator.pop(ctx);
                                   _showSnack(
-                                    'Panel guardado para Flutter y Qt',
+                                    tr('Panel guardado para Flutter y Qt'),
                                   );
                                 },
                           icon: const Icon(Icons.check_rounded),
-                          label: const Text('Guardar panel'),
+                          label: Text(tr('Guardar panel')),
                         ),
                       ),
                     ],
@@ -4053,8 +4238,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
           valueListenable: remoteNotifier,
           builder: (_, img, _) {
             if (img == null) {
-              return const TcProgramLoadingSkeleton(
-                message: 'Recibiendo vista previa HD de OBS PC...',
+              return TcProgramLoadingSkeleton(
+                message: tr('Recibiendo vista previa HD de OBS PC...'),
               );
             }
             return RawImage(
@@ -4073,8 +4258,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     }
     return TcProgramLoadingSkeleton(
       message: _state.connected
-          ? 'Conectando vista previa GPU...'
-          : 'Cargando motor libobs directo...',
+          ? tr('Conectando vista previa GPU...')
+          : tr('Cargando motor libobs directo...'),
     );
   }
 
@@ -4159,9 +4344,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
     final buttons = <Widget>[
       TcToolButton(
         key: const ValueKey('rail-studio-mode'),
-        tooltip: 'Modo Estudio (Previa / Programa)',
+        tooltip: tr('Modo Estudio (Previa / Programa)'),
         icon: Icons.view_week_outlined,
-        label: 'STUDIO',
+        label: tr('STUDIO'),
         selected: _state.studioMode,
         tone: _tc.accent,
         onPressed: _state.connected
@@ -4173,9 +4358,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       ),
       TcToolButton(
         key: const ValueKey('rail-audio-mixer'),
-        tooltip: 'Mezclador de audio',
+        tooltip: tr('Mezclador de audio'),
         icon: Icons.tune_rounded,
-        label: 'AUDIO',
+        label: tr('AUDIO'),
         selected:
             _leftPanelOpen && _productionTab == TcProductionPanel.tabAudio,
         tone: _tc.accent,
@@ -4183,7 +4368,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       ),
       TcToolButton(
         key: const ValueKey('rail-record'),
-        tooltip: _state.recording ? 'Detener grabación' : 'Iniciar grabación',
+        tooltip: _state.recording
+            ? tr('Detener grabación')
+            : tr('Iniciar grabación'),
         icon: _state.recording
             ? Icons.stop_circle_rounded
             : Icons.fiber_manual_record,
@@ -4195,12 +4382,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         TcToolButton(
           key: const ValueKey('rail-pause-record'),
           tooltip: _state.recordingPaused
-              ? 'Reanudar grabación'
-              : 'Pausar grabación',
+              ? tr('Reanudar grabación')
+              : tr('Pausar grabación'),
           icon: _state.recordingPaused
               ? Icons.play_arrow_rounded
               : Icons.pause_rounded,
-          label: _state.recordingPaused ? 'SEG' : 'PAUSA',
+          label: _state.recordingPaused ? tr('SEG') : tr('PAUSA'),
           selected: _state.recordingPaused,
           tone: _tc.statusWarn,
           onPressed: _togglePauseRecord,
@@ -4208,9 +4395,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (!_state.pcRemoteMode)
         TcToolButton(
           key: const ValueKey('rail-multiview'),
-          tooltip: 'Multiview en vivo (mosaico GPU de escenas)',
+          tooltip: tr('Multiview en vivo (mosaico GPU de escenas)'),
           icon: Icons.grid_view_rounded,
-          label: 'MULTI',
+          label: tr('MULTI'),
           selected: _multiviewOpen,
           tone: _tc.accent,
           onPressed: _state.connected ? _openMultiview : null,
@@ -4218,8 +4405,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       TcToolButton(
         key: const ValueKey('rail-replay'),
         tooltip: _state.replayActive
-            ? 'Detener Búfer Repetición (30s)'
-            : 'Iniciar Búfer Repetición (30s)',
+            ? tr('Detener Búfer Repetición (30s)')
+            : tr('Iniciar Búfer Repetición (30s)'),
         icon: Icons.replay_30_rounded,
         selected: _state.replayActive,
         tone: _tc.statusReady,
@@ -4228,7 +4415,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       if (_state.replayActive)
         TcToolButton(
           key: const ValueKey('rail-save-replay'),
-          tooltip: 'Guardar clip instantáneo (MP4)',
+          tooltip: tr('Guardar clip instantáneo (MP4)'),
           icon: Icons.save_alt_rounded,
           selected: true,
           tone: _tc.accent,
@@ -4237,8 +4424,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       TcToolButton(
         key: const ValueKey('rail-go-live'),
         tooltip: anyLive
-            ? 'Gestionar transmisión en vivo / Multistream'
-            : 'Iniciar emisión / Multistream',
+            ? tr('Gestionar transmisión en vivo / Multistream')
+            : tr('Iniciar emisión / Multistream'),
         icon: anyLive ? Icons.stop_rounded : Icons.live_tv_rounded,
         selected: anyLive || _state.reconnecting,
         tone: anyLive ? _tc.liveRed : _tc.statusReady,
@@ -4247,17 +4434,17 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       ),
       TcToolButton(
         key: const ValueKey('rail-outputs'),
-        tooltip: 'Salidas de estudio (SRT, NDI, HDMI, ISO, PTZ)',
+        tooltip: tr('Salidas de estudio (SRT, NDI, HDMI, ISO, PTZ)'),
         icon: Icons.hub_rounded,
-        label: 'OUT',
+        label: tr('OUT'),
         tone: _tc.statusWarn,
         onPressed: () => _openProductionTools(initialTab: 2),
       ),
       TcToolButton(
         key: const ValueKey('rail-orientation'),
         tooltip: isVerticalCanvas
-            ? 'Cambiar lienzo a Horizontal 16:9'
-            : 'Cambiar lienzo a Vertical 9:16',
+            ? tr('Cambiar lienzo a Horizontal 16:9')
+            : tr('Cambiar lienzo a Vertical 9:16'),
         icon: Icons.screen_rotation_rounded,
         selected: isVerticalCanvas,
         tone: _tc.accent,
@@ -4267,7 +4454,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       ),
       TcToolButton(
         key: const ValueKey('rail-remote'),
-        tooltip: 'Control Remoto, OBS PC, Director y PiP',
+        tooltip: tr('Control Remoto, OBS PC, Director y PiP'),
         icon: Icons.cell_tower_rounded,
         selected: _state.pcRemoteMode,
         tone: _state.pcRemoteMode
@@ -4277,14 +4464,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       ),
       TcToolButton(
         key: const ValueKey('rail-safe-lock'),
-        tooltip: 'Modo Directo Seguro (Bloquear pantalla OLED)',
+        tooltip: tr('Modo Directo Seguro (Bloquear pantalla OLED)'),
         icon: Icons.lock_outline_rounded,
         tone: _tc.statusWarn,
         onPressed: _enterSafeLock,
       ),
       TcToolButton(
         key: const ValueKey('open-general-settings'),
-        tooltip: 'Ajustes generales (incluye cambio a Qt)',
+        tooltip: tr('Ajustes generales (incluye cambio a Qt)'),
         icon: Icons.settings_outlined,
         selected: _settingsScreenOpen,
         onPressed: _openGeneralSettings,
@@ -4374,7 +4561,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                   ),
                   const SizedBox(width: 5),
                   Text(
-                    requesting ? 'Pantalla…' : 'Pantalla · Activar',
+                    requesting ? tr('Pantalla…') : tr('Pantalla · Activar'),
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
@@ -4411,8 +4598,8 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
   Widget _buildPlaybackSilencedChip() {
     final src = _state.playbackBlockedSource.trim();
     final shortText = src.isNotEmpty
-        ? 'Audio interno bloqueado ($src)'
-        : 'Audio interno bloqueado por la app abierta';
+        ? tr('Audio interno bloqueado ({source})', {'source': src})
+        : tr('Audio interno bloqueado por la app abierta');
     return Material(
       key: const ValueKey('playback-silenced-chip'),
       color: _tc.panelBlack.withValues(alpha: 0.9),
@@ -4428,7 +4615,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
             ),
             onTap: () {
               _showSnack(
-                'Android bloquea el audio interno de ${src.isNotEmpty ? src : "la app abierta"} por política DRM/privacidad. Usa el micrófono o una app que permita captura interna.',
+                src.isNotEmpty
+                    ? tr(
+                        'Android bloquea el audio interno de {source} por política DRM/privacidad. Usa el micrófono o una app que permita captura interna.',
+                        {'source': src},
+                      )
+                    : tr(
+                        'Android bloquea el audio interno de la app abierta por política DRM/privacidad. Usa el micrófono o una app que permita captura interna.',
+                      ),
                 isError: true,
               );
             },
@@ -4487,9 +4681,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
         _state.streamHealth >= 2 || _state.streamCongestion >= 0.70;
     final tone = critical ? _tc.liveRed : _tc.statusWarn;
     final kbps = _state.streamBitrateKbps.round();
-    final label = _state.droppedFrames > 0
-        ? 'Red ${critical ? "crítica" : "inestable"} · ${_state.droppedFrames} drop'
-        : 'Red ${critical ? "crítica" : "inestable"} · ${kbps > 0 ? "$kbps kbps" : "${(_state.streamCongestion * 100).round()}%"}';
+    final metric = _state.droppedFrames > 0
+        ? tr('{count} drop', {'count': _state.droppedFrames})
+        : (kbps > 0
+              ? '$kbps kbps'
+              : '${(_state.streamCongestion * 100).round()}%');
+    final label = critical
+        ? tr('Red crítica · {metric}', {'metric': metric})
+        : tr('Red inestable · {metric}', {'metric': metric});
     return Material(
       key: const ValueKey('network-health-warning-chip'),
       color: _tc.panelBlack.withValues(alpha: 0.92),
@@ -4965,8 +5164,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                       'production-menu-button',
                                     ),
                                     tooltip: _leftPanelOpen
-                                        ? 'Cerrar Producción'
-                                        : 'Abrir Producción (Escenas, Fuentes, Paneles)',
+                                        ? tr('Cerrar Producción')
+                                        : tr(
+                                            'Abrir Producción (Escenas, Fuentes, Paneles)',
+                                          ),
                                     icon: _leftPanelOpen
                                         ? Icons.close_rounded
                                         : Icons.menu_rounded,
@@ -5202,7 +5403,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         if (res['ok'] == true) {
                                           await _refreshState();
                                           _showSnack(
-                                            'Grupo "${grp.name}" desagrupado',
+                                            tr('Grupo "{name}" desagrupado', {
+                                              'name': grp.name,
+                                            }),
                                           );
                                         }
                                       },
@@ -5224,7 +5427,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         if (res['ok'] == true) {
                                           await _refreshState();
                                           _showSnack(
-                                            '"${src.name}" sacada del grupo',
+                                            tr('"{name}" sacada del grupo', {
+                                              'name': src.name,
+                                            }),
                                           );
                                         }
                                       },
@@ -5331,8 +5536,14 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         await _refreshState();
                                         _showSnack(
                                           enabled
-                                              ? 'Voz Pro activada en $name (HPF + puerta + compresor)'
-                                              : 'Voz Pro desactivada en $name',
+                                              ? tr(
+                                                  'Voz Pro activada en {name} (HPF + puerta + compresor)',
+                                                  {'name': name},
+                                                )
+                                              : tr(
+                                                  'Voz Pro desactivada en {name}',
+                                                  {'name': name},
+                                                ),
                                         );
                                       },
                                       onToggleDucking: _toggleAudioDucking,
@@ -5368,7 +5579,10 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                         );
                                         await _refreshState();
                                         if (!res.ok && res.error.isNotEmpty) {
-                                          _showSnack(res.error, isError: true);
+                                          _showSnack(
+                                            trDynamic(res.error),
+                                            isError: true,
+                                          );
                                         }
                                       },
                                       onConfigureBug: _openBugConfigSheet,
@@ -5400,7 +5614,9 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                       },
                                       onSetVtuberFraming: (framing) async {
                                         await _bridge.setVtuberFraming(framing);
-                                        _showSnack('Encuadre VTuber aplicado');
+                                        _showSnack(
+                                          tr('Encuadre VTuber aplicado'),
+                                        );
                                       },
                                       onPickCubismCore: _bridge.pickCubismCore,
                                       onOpenPerformance: _openMobilePerformance,
@@ -5654,7 +5870,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
   Widget build(BuildContext context) {
     if (_blackout) {
       return Semantics(
-        label: 'Toca para mostrar los controles de bloqueo',
+        label: tr('Toca para mostrar los controles de bloqueo'),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () {
@@ -5680,19 +5896,23 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
     final Color badgeColor;
     if (anyLive && rec) {
       badgeText = totalLive > 1
-          ? '● EN VIVO ×$totalLive  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA'
-          : '● EN VIVO  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA';
+          ? tr('● EN VIVO ×{count}  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA', {
+              'count': totalLive,
+            })
+          : tr('● EN VIVO  ·  ● GRABANDO  ·  PANTALLA BLOQUEADA');
       badgeColor = const Color(0xFFF87171);
     } else if (anyLive) {
       badgeText = totalLive > 1
-          ? '● EN VIVO ×$totalLive  ·  PANTALLA BLOQUEADA'
-          : '● EN VIVO  ·  PANTALLA BLOQUEADA';
+          ? tr('● EN VIVO ×{count}  ·  PANTALLA BLOQUEADA', {
+              'count': totalLive,
+            })
+          : tr('● EN VIVO  ·  PANTALLA BLOQUEADA');
       badgeColor = const Color(0xFFF87171);
     } else if (rec) {
-      badgeText = '● GRABANDO  ·  PANTALLA BLOQUEADA';
+      badgeText = tr('● GRABANDO  ·  PANTALLA BLOQUEADA');
       badgeColor = const Color(0xFFFBBF24);
     } else {
-      badgeText = 'MODO DIRECTO SEGURO  ·  TOQUES BLOQUEADOS';
+      badgeText = tr('MODO DIRECTO SEGURO  ·  TOQUES BLOQUEADOS');
       badgeColor = const Color(0xFF60A5FA);
     }
 
@@ -5702,10 +5922,17 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
 
     final healthParts = <String>[if (st.appVersion.isNotEmpty) st.appVersion];
     if (st.battery >= 0) {
-      healthParts.add('Batería: ${st.battery}%${st.charging ? "+" : ""}');
+      healthParts.add(
+        tr('Batería: {level}%{charging}', {
+          'level': st.battery,
+          'charging': st.charging ? '+' : '',
+        }),
+      );
     }
     if (st.tempC > 0) {
-      healthParts.add('Temp: ${st.tempC.toStringAsFixed(1)} °C');
+      healthParts.add(
+        tr('Temp: {temp} °C', {'temp': st.tempC.toStringAsFixed(1)}),
+      );
     }
     if (st.fps > 0) {
       healthParts.add('${st.fps.round()} FPS');
@@ -5774,13 +6001,17 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                           children: [
                             if (st.streaming)
                               _lockTimerChip(
-                                'EN VIVO ${formatDurationHms(st.streamSec)}',
+                                tr('EN VIVO {duration}', {
+                                  'duration': formatDurationHms(st.streamSec),
+                                }),
                                 const Color(0xFFF87171),
                                 textAlpha,
                               ),
                             if (st.recording)
                               _lockTimerChip(
-                                'REC ${formatDurationHms(st.recSec)}',
+                                tr('REC {duration}', {
+                                  'duration': formatDurationHms(st.recSec),
+                                }),
                                 const Color(0xFFFBBF24),
                                 textAlpha,
                               ),
@@ -5790,7 +6021,9 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                       if (st.activeScene.isNotEmpty) ...[
                         const SizedBox(height: 12),
                         Text(
-                          'Escena activa: ${st.activeScene}',
+                          tr('Escena activa: {scene}', {
+                            'scene': st.activeScene,
+                          }),
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: const Color(
@@ -5843,7 +6076,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                               onChanged: (v) =>
                                   widget.onPausePreviewChanged(v ?? true),
                               title: Text(
-                                'Pausar vista previa principal',
+                                tr('Pausar vista previa principal'),
                                 style: TextStyle(
                                   color: const Color(
                                     0xFFE2E8F0,
@@ -5853,7 +6086,9 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                                 ),
                               ),
                               subtitle: Text(
-                                'Ahorra GPU, batería y calor (emisión y grabación siguen activas)',
+                                tr(
+                                  'Ahorra GPU, batería y calor (emisión y grabación siguen activas)',
+                                ),
                                 style: TextStyle(
                                   color: const Color(
                                     0xFF94A3B8,
@@ -5874,8 +6109,8 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                                 setState(() => _blackout = true);
                               },
                               icon: const Icon(Icons.brightness_1),
-                              label: const Text(
-                                'Pantalla negra · toca para volver',
+                              label: Text(
+                                tr('Pantalla negra · toca para volver'),
                               ),
                             ),
                             CheckboxListTile(
@@ -5888,7 +6123,7 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                               onChanged: (v) =>
                                   widget.onDimScreenChanged(v ?? true),
                               title: Text(
-                                'Atenuar brillo al mínimo (OLED negro)',
+                                tr('Atenuar brillo al mínimo (OLED negro)'),
                                 style: TextStyle(
                                   color: const Color(
                                     0xFFE2E8F0,
@@ -5898,7 +6133,9 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                                 ),
                               ),
                               subtitle: Text(
-                                'Ideal para eventos largos en trípode o bolsillo',
+                                tr(
+                                  'Ideal para eventos largos en trípode o bolsillo',
+                                ),
                                 style: TextStyle(
                                   color: const Color(
                                     0xFF94A3B8,
@@ -5973,8 +6210,12 @@ class _SafeLiveLockOverlayState extends State<_SafeLiveLockOverlay> {
                                       Flexible(
                                         child: Text(
                                           _holding
-                                              ? 'Manteniendo... suelta para cancelar'
-                                              : 'Mantener pulsado 1.2 s para desbloquear',
+                                              ? tr(
+                                                  'Manteniendo... suelta para cancelar',
+                                                )
+                                              : tr(
+                                                  'Mantener pulsado 1.2 s para desbloquear',
+                                                ),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
@@ -6062,7 +6303,7 @@ class _CreateGroupDialogState extends State<_CreateGroupDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Crear grupo de fuentes'),
+      title: Text(tr('Crear grupo de fuentes')),
       content: SizedBox(
         width: 340,
         child: SingleChildScrollView(
@@ -6074,15 +6315,15 @@ class _CreateGroupDialogState extends State<_CreateGroupDialog> {
                 key: const ValueKey('group-name-field'),
                 controller: _nameCtrl,
                 autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Nombre del grupo',
+                decoration: InputDecoration(
+                  labelText: tr('Nombre del grupo'),
                   isDense: true,
                 ),
               ),
               if (widget.candidates.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 Text(
-                  'Fuentes a incluir (opcional):',
+                  tr('Fuentes a incluir (opcional):'),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -6117,7 +6358,7 @@ class _CreateGroupDialogState extends State<_CreateGroupDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancelar'),
+          child: Text(tr('Cancelar')),
         ),
         FilledButton(
           key: const ValueKey('group-confirm-create'),
@@ -6127,8 +6368,8 @@ class _CreateGroupDialogState extends State<_CreateGroupDialog> {
           )),
           child: Text(
             _selectedIds.isEmpty
-                ? 'Crear vacío'
-                : 'Agrupar (${_selectedIds.length})',
+                ? tr('Crear vacío')
+                : tr('Agrupar ({count})', {'count': _selectedIds.length}),
           ),
         ),
       ],

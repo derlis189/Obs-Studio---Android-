@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-ptp.h"
+#include "android-native-i18n.h"
 #include "android-jni-guard.h"
 #include "android-session-gate.h"
 #ifdef OBS_RUST_CORE
@@ -476,7 +477,7 @@ void android_ptp_register() {
     info.type = OBS_SOURCE_TYPE_INPUT;
     info.output_flags = OBS_SOURCE_ASYNC_VIDEO | OBS_SOURCE_DO_NOT_DUPLICATE;
     info.icon_type = OBS_ICON_TYPE_CAMERA;
-    info.get_name = [](void *) { return "Cámara DSLR / Mirrorless USB (PTP)"; };
+    info.get_name = [](void *) { return NTR("Cámara DSLR / Mirrorless USB (PTP)", "Câmera DSLR / Mirrorless USB (PTP)", "USB DSLR / Mirrorless Camera (PTP)"); };
     info.get_defaults = [](obs_data_t *s) {
         obs_data_set_default_string(s, "device_id", "default");
         obs_data_set_default_bool(s, "enabled", true);

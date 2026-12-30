@@ -1,4 +1,5 @@
 #include "android-ahb-sink.h"
+#include "android-native-i18n.h"
 #include "android-gpu-sync.h"
 #include "android-jni-guard.h"
 #include "android-session-gate.h"
@@ -277,7 +278,7 @@ void push_native_chat_to_java(const BrowserSourceInstance *inst)
 
 const char *browser_get_name(void *)
 {
-    return "Navegador";
+    return NTR("Navegador", "Navegador", "Browser");
 }
 
 void browser_get_defaults(obs_data_t *settings)
@@ -1024,7 +1025,7 @@ void android_browser_register()
     obs_source_info chat_info = info;
     chat_info.id = "android_chat_source";
     chat_info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB | OBS_SOURCE_DO_NOT_DUPLICATE;
-    chat_info.get_name = [](void *) { return "Chat en Vivo (Diseños)"; };
+    chat_info.get_name = [](void *) { return NTR("Chat en Vivo (Diseños)", "Chat ao Vivo (Layouts)", "Live Chat (Layouts)"); };
     chat_info.create = chat_create;
     chat_info.update = [](void *data, obs_data_t *settings) {
         auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);

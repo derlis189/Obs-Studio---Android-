@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-srt.h"
+#include "android-native-i18n.h"
 #include "mobile-reconnect.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
@@ -630,7 +631,7 @@ void StopSrtSourceWorker(SrtSourceInstance *inst)
     if (inst->worker.joinable()) inst->worker.join();
 }
 
-const char *srt_src_get_name(void *) { return "Fuente SRT (Wi-Fi / Datos moviles)"; }
+const char *srt_src_get_name(void *) { return NTR("Fuente SRT (Wi-Fi / Datos moviles)", "Fonte SRT (Wi-Fi / Dados móveis)", "SRT Source (Wi-Fi / Cellular)"); }
 
 void srt_src_get_defaults(obs_data_t *s)
 {

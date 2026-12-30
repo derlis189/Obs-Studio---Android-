@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-ndi.h"
+#include "android-native-i18n.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
 #endif
@@ -545,7 +546,7 @@ void start_worker(NdiSourceInstance *inst)
     inst->worker = std::thread(worker_loop, inst);
 }
 
-const char *ndi_get_name(void *) { return "Fuente NDI™"; }
+const char *ndi_get_name(void *) { return NTR("Fuente NDI™", "Fonte NDI™", "NDI™ Source"); }
 
 void ndi_get_defaults(obs_data_t *settings)
 {
@@ -672,7 +673,7 @@ void ndi_destroy(void *data)
 } // namespace
 
 namespace {
-const char *ndi_output_name(void *) { return "Salida NDI™"; }
+const char *ndi_output_name(void *) { return NTR("Salida NDI™", "Saída NDI™", "NDI™ Output"); }
 void *ndi_output_create(obs_data_t *settings, obs_output_t *output)
 {
     auto *inst = new NdiOutputInstance{};

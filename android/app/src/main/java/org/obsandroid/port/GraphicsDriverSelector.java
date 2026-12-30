@@ -75,12 +75,17 @@ final class GraphicsDriverSelector {
 
     static boolean showDialog(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return false;
-        new AlertDialog.Builder(activity).setTitle("Gráficos y rendimiento")
-            .setItems(new String[]{"Controlador gráfico", "Comprobar compatibilidad", "Rendimiento adaptativo (ADPF)"}, (dialog, item) -> {
+        new AlertDialog.Builder(activity)
+            .setTitle(ObsLanguage.t(activity, "Gráficos y rendimiento", "Gráficos e desempenho", "Graphics & performance"))
+            .setItems(new String[]{
+                ObsLanguage.t(activity, "Controlador gráfico", "Driver gráfico", "Graphics driver"),
+                ObsLanguage.t(activity, "Comprobar compatibilidad", "Verificar compatibilidade", "Check compatibility"),
+                ObsLanguage.t(activity, "Rendimiento adaptativo (ADPF)", "Desempenho adaptativo (ADPF)", "Adaptive performance (ADPF)")
+            }, (dialog, item) -> {
                 if (item == 0) showDriverDialog(activity);
                 else if (item == 1) GraphicsDiagnostics.show(activity);
                 else GraphicsPerformanceSettings.show(activity);
-            }).setNegativeButton("Cerrar", null).show();
+            }).setNegativeButton(ObsLanguage.t(activity, "Cerrar", "Fechar", "Close"), null).show();
         return true;
     }
 
@@ -108,27 +113,37 @@ final class GraphicsDriverSelector {
     private static void showPermissionRequiredDialog(Activity activity, DriverState state) {
         final String cmd = grantCommand(activity);
         String currentLabel = choiceLabel(state.error == null ? state.currentChoice : CHOICE_DEFAULT);
-        String message = "Controlador configurado actualmente: " + currentLabel + "\n\n"
-            + "Para cambiar entre Vulkan (ANGLE) y OpenGL ES directamente desde el celular, "
-            + "otorgá este permiso una sola vez por ADB:\n\n"
-            + cmd;
+        String message = ObsLanguage.t(activity,
+            "Controlador configurado actualmente: " + currentLabel + "\n\n"
+                + "Para cambiar entre Vulkan (ANGLE) y OpenGL ES directamente desde el celular, "
+                + "otorgá este permiso una sola vez por ADB:\n\n" + cmd,
+            "Driver configurado atualmente: " + currentLabel + "\n\n"
+                + "Para alternar entre Vulkan (ANGLE) e OpenGL ES diretamente pelo celular, "
+                + "conceda esta permissão uma única vez via ADB:\n\n" + cmd,
+            "Currently configured driver: " + currentLabel + "\n\n"
+                + "To switch between Vulkan (ANGLE) and OpenGL ES directly from the phone, "
+                + "grant this permission once via ADB:\n\n" + cmd);
         AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Controlador gráfico")
+            .setTitle(ObsLanguage.t(activity, "Controlador gráfico", "Driver gráfico", "Graphics driver"))
             .setMessage(message)
-            .setPositiveButton("Copiar comando", (d, w) -> {
+            .setPositiveButton(ObsLanguage.t(activity, "Copiar comando", "Copiar comando", "Copy command"), (d, w) -> {
                 ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
                 if (cm != null) {
                     cm.setPrimaryClip(ClipData.newPlainText("Permiso ADB OBS", cmd));
-                    Toast.makeText(activity, "Comando ADB copiado", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(activity, ObsLanguage.t(activity,
+                        "Comando ADB copiado", "Comando ADB copiado", "ADB command copied"), Toast.LENGTH_SHORT).show();
                 }
             })
-            .setNeutralButton("Opciones del sistema", (d, w) -> {
+            .setNeutralButton(ObsLanguage.t(activity, "Opciones del sistema", "Opções do sistema", "System options"), (d, w) -> {
                 if (!openSystemGraphicsSettings(activity)) {
-                    Toast.makeText(activity, "Android no ofrece este panel. Puedes usar ADB.",
+                    Toast.makeText(activity, ObsLanguage.t(activity,
+                        "Android no ofrece este panel. Puedes usar ADB.",
+                        "O Android não oferece este painel. Você pode usar o ADB.",
+                        "Android does not offer this panel. You can use ADB."),
                         Toast.LENGTH_LONG).show();
                 }
             })
-            .setNegativeButton("Cerrar", null)
+            .setNegativeButton(ObsLanguage.t(activity, "Cerrar", "Fechar", "Close"), null)
             .create();
         dialog.setOnDismissListener(d -> ObsHost.reapplyImmersiveMode(activity));
         dialog.show();
@@ -136,15 +151,18 @@ final class GraphicsDriverSelector {
 
     private static void showConfigMismatchDialog(Activity activity, String error) {
         AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Controlador gráfico")
+            .setTitle(ObsLanguage.t(activity, "Controlador gráfico", "Driver gráfico", "Graphics driver"))
             .setMessage(error)
-            .setPositiveButton("Opciones del sistema", (d, w) -> {
+            .setPositiveButton(ObsLanguage.t(activity, "Opciones del sistema", "Opções do sistema", "System options"), (d, w) -> {
                 if (!openSystemGraphicsSettings(activity)) {
-                    Toast.makeText(activity, "Android no ofrece este panel. Puedes usar ADB.",
+                    Toast.makeText(activity, ObsLanguage.t(activity,
+                        "Android no ofrece este panel. Puedes usar ADB.",
+                        "O Android não oferece este painel. Você pode usar o ADB.",
+                        "Android does not offer this panel. You can use ADB."),
                         Toast.LENGTH_LONG).show();
                 }
             })
-            .setNegativeButton("Cerrar", null)
+            .setNegativeButton(ObsLanguage.t(activity, "Cerrar", "Fechar", "Close"), null)
             .create();
         dialog.setOnDismissListener(d -> ObsHost.reapplyImmersiveMode(activity));
         dialog.show();
@@ -163,9 +181,15 @@ final class GraphicsDriverSelector {
         scroll.addView(container);
 
         TextView subtitle = new TextView(activity);
-        String note = "Al aplicar un cambio, OBS guarda la colección, prueba el controlador en otro proceso y se reinicia si supera la comprobación.";
+        String note = ObsLanguage.t(activity,
+            "Al aplicar un cambio, OBS guarda la colección, prueba el controlador en otro proceso y se reinicia si supera la comprobación.",
+            "Ao aplicar uma alteração, o OBS salva a coleção, testa o driver em outro processo e reinicia se passar na verificação.",
+            "When applying a change, OBS saves the collection, tests the driver in another process, and restarts if it passes the check.");
         if (state.allAngleForced) {
-            note += "\n\nAviso: Android tiene ANGLE forzado para todas las apps en Opciones de desarrollador.";
+            note += "\n\n" + ObsLanguage.t(activity,
+                "Aviso: Android tiene ANGLE forzado para todas las apps en Opciones de desarrollador.",
+                "Aviso: O Android está com ANGLE forçado para todos os apps nas Opções do desenvolvedor.",
+                "Notice: Android has ANGLE forced for all apps in Developer options.");
         }
         subtitle.setText(note);
         subtitle.setTextSize(13f);
@@ -177,9 +201,9 @@ final class GraphicsDriverSelector {
 
         final String[] choices = new String[]{CHOICE_DEFAULT, CHOICE_NATIVE, CHOICE_ANGLE};
         final String[] labels = new String[]{
-            "Predeterminado de Android",
-            "OpenGL ES nativo",
-            "Vulkan mediante ANGLE"
+            ObsLanguage.t(activity, "Predeterminado de Android", "Padrão do Android", "Android default"),
+            ObsLanguage.t(activity, "OpenGL ES nativo", "OpenGL ES nativo", "Native OpenGL ES"),
+            ObsLanguage.t(activity, "Vulkan mediante ANGLE", "Vulkan via ANGLE", "Vulkan via ANGLE")
         };
         final int[] ids = new int[]{1001, 1002, 1003};
 
@@ -198,9 +222,9 @@ final class GraphicsDriverSelector {
         container.addView(group);
 
         AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Controlador gráfico")
+            .setTitle(ObsLanguage.t(activity, "Controlador gráfico", "Driver gráfico", "Graphics driver"))
             .setView(scroll)
-            .setPositiveButton("Aplicar y reiniciar", (d, w) -> {
+            .setPositiveButton(ObsLanguage.t(activity, "Aplicar y reiniciar", "Aplicar e reiniciar", "Apply and restart"), (d, w) -> {
                 int selectedId = group.getCheckedRadioButtonId();
                 String selectedChoice = CHOICE_DEFAULT;
                 for (int i = 0; i < ids.length; i++) {
@@ -210,7 +234,10 @@ final class GraphicsDriverSelector {
                     }
                 }
                 if (selectedChoice.equals(state.currentChoice)) {
-                    Toast.makeText(activity, "Ese controlador ya está seleccionado.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(activity, ObsLanguage.t(activity,
+                        "Ese controlador ya está seleccionado.",
+                        "Esse driver já está selecionado.",
+                        "That driver is already selected."), Toast.LENGTH_SHORT).show();
                     return;
                 }
                 if (activity instanceof FlutterStudioActivity) {
@@ -220,11 +247,14 @@ final class GraphicsDriverSelector {
                 } else {
                     String err = applyChoice(activity.getApplicationContext(), selectedChoice);
                     Toast.makeText(activity,
-                        err != null ? err : "Controlador guardado. Reiniciá OBS para aplicarlo.",
+                        err != null ? err : ObsLanguage.t(activity,
+                            "Controlador guardado. Reiniciá OBS para aplicarlo.",
+                            "Driver salvo. Reinicie o OBS para aplicá-lo.",
+                            "Driver saved. Restart OBS to apply it."),
                         Toast.LENGTH_LONG).show();
                 }
             })
-            .setNegativeButton("Cancelar", null)
+            .setNegativeButton(ObsLanguage.t(activity, "Cancelar", "Cancelar", "Cancel"), null)
             .create();
         dialog.setOnDismissListener(d -> ObsHost.reapplyImmersiveMode(activity));
         dialog.show();

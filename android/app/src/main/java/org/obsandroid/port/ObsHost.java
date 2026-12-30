@@ -76,11 +76,15 @@ public final class ObsHost {
     private static final class DeviceHealthSample {
         final long sampledAt;
         final String screenCapture;
+        final boolean playbackSilenced;
+        final String playbackBlockedSource;
         final String json;
 
-        DeviceHealthSample(long sampledAt, String screenCapture, String json) {
+        DeviceHealthSample(long sampledAt, String screenCapture, boolean playbackSilenced, String playbackBlockedSource, String json) {
             this.sampledAt = sampledAt;
             this.screenCapture = screenCapture;
+            this.playbackSilenced = playbackSilenced;
+            this.playbackBlockedSource = playbackBlockedSource != null ? playbackBlockedSource : "";
             this.json = json;
         }
     }
@@ -161,6 +165,14 @@ public final class ObsHost {
         return AudioCaptureController.statusDescription(spec);
     }
 
+    public static void requestPlaybackCaptureFromSource(String spec) {
+        ScreenCaptureController.requestPlaybackFromSource(getActiveActivity(), spec);
+    }
+
+    public static String getPlaybackAudioStatus() {
+        return ScreenCaptureController.playbackStatusDescription(getAppContext());
+    }
+
     public static void openPictureInPicture(int mode) {
         Activity act = getActiveActivity();
         Context ctx = act != null ? act : getAppContext();
@@ -180,10 +192,28 @@ public final class ObsHost {
         if (activity == null) return;
         activity.runOnUiThread(() -> {
             if (!activity.isFinishing() && !openGraphicsDriverSettings(activity)) {
-                Toast.makeText(activity, "No se pudo abrir el selector de controlador gráfico.",
+                Toast.makeText(activity, ObsLanguage.t(activity,
+                    "No se pudo abrir el selector de controlador gráfico.",
+                    "Não foi possível abrir o seletor de driver gráfico.",
+                    "Could not open the graphics driver selector."),
                     Toast.LENGTH_LONG).show();
             }
         });
+    }
+
+    /** Returns the persisted OBS/Android language code ("es-ES", "pt-BR", or "en-US"). */
+    public static String getSavedLanguage() {
+        return ObsLanguage.get(getAppContext());
+    }
+
+    /** Persists the language code to both SharedPreferences and obs-studio/user.ini. */
+    public static String setSavedLanguage(String language) {
+        return ObsLanguage.set(getAppContext(), language, true);
+    }
+
+    /** Syncs language selected in Qt OBS (already saved to user.ini) into SharedPreferences. */
+    public static void syncLanguageFromQt(String language) {
+        ObsLanguage.set(getAppContext(), language, false);
     }
 
     static boolean openGraphicsDriverSettings(Activity activity) {
@@ -390,7 +420,8 @@ public final class ObsHost {
                             if (parsed >= 720 && parsed <= 2560) sPendingScreenMaxDim = parsed;
                         } catch (NumberFormatException ignored) {}
                     }
-                    ScreenCaptureController.configure(ctx, kind, enabled, exposure, sPendingScreenMaxDim);
+                    ScreenCaptureController.configure(ctx, kind, enabled, exposure, sPendingScreenMaxDim,
+                        kind == 3 ? deviceId : null);
                 } else if (kind == 4) {
                     if (!enabled && !CaptureService.isCapturing()) return;
                     Intent uvcIntent = new Intent(ctx, CaptureService.class)
@@ -409,7 +440,12 @@ public final class ObsHost {
     }
 
     static void handlePermissionResult(Activity act, int requestCode, int[] grantResults) {
-        if (grantResults == null || grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED) return;
+        boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (requestCode == ScreenCaptureController.REQUEST_CODE_RECORD_AUDIO) {
+            ScreenCaptureController.onRecordAudioPermissionResult(act, granted);
+            return;
+        }
+        if (!granted) return;
         if (requestCode == 200) {
             CaptureService.startAction(act, new Intent(act, CaptureService.class)
                 .setAction(CaptureService.CAMERA_CONFIG)
@@ -503,17 +539,23 @@ public final class ObsHost {
         String playbackBlockedSource = AudioCaptureController.playbackBlockedSource();
         DeviceHealthSample last = sDeviceHealth;
         if (last != null && now - last.sampledAt < DEVICE_HEALTH_SAMPLE_MS) {
-            if (screenCapture.equals(last.screenCapture) && !playbackSilenced) return last.json;
+            if (screenCapture.equals(last.screenCapture)
+                    && playbackSilenced == last.playbackSilenced
+                    && playbackBlockedSource.equals(last.playbackBlockedSource)) {
+                return last.json;
+            }
             try {
-                return new org.json.JSONObject(last.json)
+                String patched = new org.json.JSONObject(last.json)
                     .put("screen_capture", screenCapture)
                     .put("playback_silenced", playbackSilenced)
                     .put("playback_blocked_source", playbackBlockedSource)
                     .toString();
+                sDeviceHealth = new DeviceHealthSample(last.sampledAt, screenCapture, playbackSilenced, playbackBlockedSource, patched);
+                return patched;
             } catch (org.json.JSONException ignored) { }
         }
         String json = sampleDeviceHealth(ctx, screenCapture);
-        if (ctx != null) sDeviceHealth = new DeviceHealthSample(now, screenCapture, json);
+        if (ctx != null) sDeviceHealth = new DeviceHealthSample(now, screenCapture, playbackSilenced, playbackBlockedSource, json);
         return json;
     }
 

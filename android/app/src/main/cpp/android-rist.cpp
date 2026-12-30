@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-rist.h"
+#include "android-native-i18n.h"
 #include "mobile-reconnect.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
@@ -425,7 +426,7 @@ void StopRistSourceWorker(RistSourceInstance *inst)
     if (inst->worker.joinable()) inst->worker.join();
 }
 
-const char *rist_src_get_name(void *) { return "Fuente RIST (Broadcast confiable)"; }
+const char *rist_src_get_name(void *) { return NTR("Fuente RIST (Broadcast confiable)", "Fonte RIST (Broadcast confiável)", "RIST Source (Reliable Broadcast)"); }
 
 void rist_src_get_defaults(obs_data_t *s)
 {

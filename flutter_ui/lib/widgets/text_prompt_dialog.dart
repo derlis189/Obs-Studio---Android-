@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'package:flutter/material.dart';
 
+import '../l10n/app_l10n.dart';
+
 class ObsTextPromptDialog extends StatefulWidget {
   final String title;
   final String labelText;
@@ -58,7 +60,7 @@ class ObsTextPromptDialogState extends State<ObsTextPromptDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Cancelar'),
+          child: Text(tr('Cancelar')),
         ),
         FilledButton(onPressed: _submit, child: Text(widget.confirmLabel)),
       ],

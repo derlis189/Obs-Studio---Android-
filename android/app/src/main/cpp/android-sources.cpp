@@ -5,6 +5,7 @@
 #include "android-session-gate.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-sources.h"
+#include "android-native-i18n.h"
 #include "android-uvc.h"
 #include "android-vtuber.h"
 #include "mobile-media-contract.h"
@@ -103,12 +104,27 @@ const char *ids[kNumCaptureKinds] = {
     "android_playback_audio",
     "android_usb_camera"
 };
-const char *names[kNumCaptureKinds] = {
+
+const char *names_es[kNumCaptureKinds] = {
     "Cámara (Android)",
     "Micrófono (Android)",
     "Pantalla (Android)",
     "Audio interno (Android)",
     "Cámara / Capturadora USB (UVC)"
+};
+const char *names_pt[kNumCaptureKinds] = {
+    "Câmera (Android)",
+    "Microfone (Android)",
+    "Tela (Android)",
+    "Áudio interno (Android)",
+    "Câmera / Placa de Captura USB (UVC)"
+};
+const char *names_en[kNumCaptureKinds] = {
+    "Camera (Android)",
+    "Microphone (Android)",
+    "Screen (Android)",
+    "Internal Audio (Android)",
+    "USB Camera / Capture Card (UVC)"
 };
 std::vector<obs_scene_t *> scenes;
 
@@ -124,6 +140,9 @@ struct SourceInstance {
     bool keep_projection{true};
     int screen_max_res{1920};
     int screen_capture_mode{0};
+    int playback_usage{0};     // 0=all (media+game+unknown), 1=media only, 2=game+unknown
+    int playback_channels{0};  // 0=stereo, 1=mono
+    bool playback_exclude_self{true};
     std::atomic<bool> show_touch_cursor{false};
     bool auto_fit{true};
     int fit_mode{0}; // 0=inner (no crop), 1=outer (fill)
@@ -165,6 +184,8 @@ jmethodID g_host_screen_permission_mode{nullptr};
 jmethodID g_host_screen_stop{nullptr};
 jmethodID g_host_screen_status{nullptr};
 jmethodID g_host_mic_status{nullptr};
+jmethodID g_host_playback_status{nullptr};
+jmethodID g_host_playback_permission{nullptr};
 
 std::string camera_selector(const std::string &spec)
 {
@@ -469,6 +490,8 @@ std::string query_java_devices(int kind)
 }
 
 void notify_screen_configuration();
+void notify_playback_configuration();
+std::string collect_playback_spec_locked(bool &any_enabled);
 
 std::string query_java_mic_status(const std::string &spec)
 {
@@ -624,13 +647,128 @@ bool request_screen_permission(obs_properties_t *, obs_property_t *, void *data)
     return true;
 }
 
-const char *source_name(void *kind) { return names[reinterpret_cast<uintptr_t>(kind)]; }
+std::string query_java_playback_status()
+{
+    JavaVM *jvm = nullptr;
+    jclass cls = nullptr;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(source_mutex);
+        jvm = g_jvm;
+        cls = g_host_class;
+        mid = g_host_playback_status;
+    }
+    if (!jvm || !cls || !mid) return {};
+    JNIEnv *env = nullptr;
+    bool detach = false;
+    int status = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    if (status == JNI_EDETACHED) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return {};
+        detach = true;
+    } else if (status != JNI_OK) {
+        return {};
+    }
+    std::string result;
+    auto jStr = static_cast<jstring>(env->CallStaticObjectMethod(cls, mid));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+    } else if (jStr) {
+        const char *utf = env->GetStringUTFChars(jStr, nullptr);
+        if (utf) {
+            result = utf;
+            env->ReleaseStringUTFChars(jStr, utf);
+        }
+        env->DeleteLocalRef(jStr);
+    }
+    if (detach) jvm->DetachCurrentThread();
+    return result;
+}
+
+bool request_playback_permission(obs_properties_t *, obs_property_t *, void *data)
+{
+    auto *source = static_cast<SourceInstance *>(data);
+    if (!source || source->kind != 3) return false;
+    JavaVM *jvm = nullptr;
+    jclass host = nullptr;
+    jmethodID method = nullptr;
+    std::string spec = "7:0:1";
+    obs_source_t *srcRef = nullptr;
+    {
+        const std::lock_guard<std::mutex> lock(source_mutex);
+        source->enabled = true;
+        source->enabled_atomic.store(true, std::memory_order_relaxed);
+        srcRef = source->source ? obs_source_get_ref(source->source) : nullptr;
+        bool anyEn = false;
+        spec = collect_playback_spec_locked(anyEn);
+        jvm = g_jvm;
+        host = g_host_class;
+        method = g_host_playback_permission;
+    }
+    if (srcRef) {
+        obs_data_t *settings = obs_source_get_settings(srcRef);
+        if (settings) {
+            obs_data_set_bool(settings, "enabled", true);
+            obs_data_release(settings);
+        }
+        obs_source_release(srcRef);
+    }
+    notify_playback_configuration();
+    if (!jvm || !host || !method) return false;
+
+    JNIEnv *env = nullptr;
+    const auto status = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+    const bool detach = status == JNI_EDETACHED;
+    if (detach) {
+        if (jvm->AttachCurrentThread(&env, nullptr) != JNI_OK) return false;
+    } else if (status != JNI_OK) {
+        return false;
+    }
+    jstring jSpec = env->NewStringUTF(spec.c_str());
+    env->CallStaticVoidMethod(host, method, jSpec);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        blog(LOG_WARNING, "Could not request Android playback audio capture from source properties");
+    }
+    if (jSpec) env->DeleteLocalRef(jSpec);
+    if (detach) jvm->DetachCurrentThread();
+    return true;
+}
+
+bool stop_playback_capture_from_source(obs_properties_t *, obs_property_t *, void *data)
+{
+    auto *source = static_cast<SourceInstance *>(data);
+    if (!source || source->kind != 3) return false;
+    obs_source_t *srcRef = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(source_mutex);
+        source->enabled = false;
+        source->enabled_atomic.store(false, std::memory_order_relaxed);
+        srcRef = source->source ? obs_source_get_ref(source->source) : nullptr;
+    }
+    if (srcRef) {
+        obs_data_t *settings = obs_source_get_settings(srcRef);
+        if (settings) {
+            obs_data_set_bool(settings, "enabled", false);
+            obs_data_release(settings);
+        }
+        obs_source_release(srcRef);
+    }
+    notify_playback_configuration();
+    return true;
+}
+
+const char *source_name(void *kind)
+{
+    const auto idx = reinterpret_cast<uintptr_t>(kind);
+    if (idx >= kNumCaptureKinds) return "";
+    return NTR(names_es[idx], names_pt[idx], names_en[idx]);
+}
 
 void source_defaults(void *type_data, obs_data_t *settings)
 {
     int kind = static_cast<int>(reinterpret_cast<uintptr_t>(type_data));
     obs_data_set_default_string(settings, "device_id", "default");
-    obs_data_set_default_bool(settings, "enabled", kind == 0 || kind == 1 || kind == 2 || kind == 4);
+    obs_data_set_default_bool(settings, "enabled", true);
     obs_data_set_default_bool(settings, "front_camera", false);
     if (kind == 0 || kind == 4) {
         obs_data_set_default_bool(settings, "deactivate_when_hidden", false);
@@ -638,6 +776,11 @@ void source_defaults(void *type_data, obs_data_t *settings)
     if (kind == 1) {
         obs_data_set_default_int(settings, "mic_mode", 0);
         obs_data_set_default_int(settings, "mic_channels", 0);
+    }
+    if (kind == 3) {
+        obs_data_set_default_int(settings, "playback_usage", 0);
+        obs_data_set_default_int(settings, "playback_channels", 0);
+        obs_data_set_default_bool(settings, "playback_exclude_self", true);
     }
     if (kind == 0) {
         obs_data_set_default_bool(settings, "cam_follow_orientation", true);
@@ -691,12 +834,16 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         std::string curSpec = data ? static_cast<SourceInstance *>(data)->device_id : "default";
         std::string micStatus = query_java_mic_status(curSpec);
         if (micStatus.empty()) {
-            micStatus = "Micrófono listo · Activa 'Captura activa' para iniciar.";
+            micStatus = NTR(
+                "Micrófono listo · Activa 'Captura activa' para iniciar.",
+                "Microfone pronto · Ative 'Captura ativa' para iniciar.",
+                "Microphone ready · Enable 'Capture active' to start.");
         }
         auto *infoProp = obs_properties_add_text(props, "mic_status_info", micStatus.c_str(), OBS_TEXT_INFO);
-        obs_property_text_set_info_type(infoProp, micStatus.rfind("Activo", 0) == 0
+        obs_property_text_set_info_type(infoProp, micStatus.rfind("Activo", 0) == 0 || micStatus.rfind("Ativo", 0) == 0 || micStatus.rfind("Active", 0) == 0
             ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
-        obs_properties_add_button(props, "mic_reconnect_btn", "Reconectar micrófono",
+        obs_properties_add_button(props, "mic_reconnect_btn",
+            NTR("Reconectar micrófono", "Reconectar microfone", "Reconnect microphone"),
             [](obs_properties_t *, obs_property_t *, void *btnData) {
                 auto *inst = static_cast<SourceInstance *>(btnData);
                 if (!inst || inst->kind != 1) return false;
@@ -724,15 +871,39 @@ obs_properties_t *source_properties2(void *data, void *type_data)
     if (kind == 2) {
         std::string screenStatus = query_java_screen_status();
         if (screenStatus.empty()) {
-            screenStatus = "Pulsa 'Autorizar / Cambiar captura de pantalla' para iniciar la captura.";
+            screenStatus = NTR(
+                "Pulsa 'Autorizar / Cambiar captura de pantalla' para iniciar la captura.",
+                "Toque em 'Autorizar / Alterar captura de tela' para iniciar a captura.",
+                "Tap 'Authorize / Change screen capture' to start capturing.");
         }
         auto *infoProp = obs_properties_add_text(props, "screen_status_info", screenStatus.c_str(), OBS_TEXT_INFO);
-        obs_property_text_set_info_type(infoProp, screenStatus.rfind("Activa", 0) == 0
+        obs_property_text_set_info_type(infoProp, screenStatus.rfind("Activa", 0) == 0 || screenStatus.rfind("Ativa", 0) == 0 || screenStatus.rfind("Active", 0) == 0
             ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
-        obs_properties_add_button(props, "request_screen_permission", "Autorizar / Cambiar captura de pantalla",
-                                  request_screen_permission);
-        obs_properties_add_button(props, "stop_screen_capture", "Detener captura de pantalla",
-                                  stop_screen_capture_from_source);
+        obs_properties_add_button(props, "request_screen_permission",
+            NTR("Autorizar / Cambiar captura de pantalla", "Autorizar / Alterar captura de tela", "Authorize / Change screen capture"),
+            request_screen_permission);
+        obs_properties_add_button(props, "stop_screen_capture",
+            NTR("Detener captura de pantalla", "Parar captura de tela", "Stop screen capture"),
+            stop_screen_capture_from_source);
+    }
+    if (kind == 3) {
+        std::string pbStatus = query_java_playback_status();
+        if (pbStatus.empty()) {
+            pbStatus = NTR(
+                "Pulsa 'Autorizar / Reconectar audio interno' para capturar el audio de juegos y apps.",
+                "Toque em 'Autorizar / Reconectar áudio interno' para capturar o áudio de jogos e apps.",
+                "Tap 'Authorize / Reconnect internal audio' to capture game and app audio.");
+        }
+        auto *infoProp = obs_properties_add_text(props, "playback_status_info", pbStatus.c_str(), OBS_TEXT_INFO);
+        obs_property_text_set_info_type(infoProp,
+            pbStatus.rfind("Activo", 0) == 0 || pbStatus.rfind("Ativo", 0) == 0 || pbStatus.rfind("Active", 0) == 0
+                ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
+        obs_properties_add_button(props, "request_playback_permission",
+            NTR("Autorizar / Reconectar audio interno", "Autorizar / Reconectar áudio interno", "Authorize / Reconnect internal audio"),
+            request_playback_permission);
+        obs_properties_add_button(props, "stop_playback_capture",
+            NTR("Detener audio interno", "Parar áudio interno", "Stop internal audio"),
+            stop_playback_capture_from_source);
     }
     if (kind == 4) {
         std::string curSel = data ? static_cast<SourceInstance *>(data)->uvc_selector : "default";
@@ -740,13 +911,18 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         if (status.empty()) {
             std::string listedNow = query_java_devices(4);
             status = listedNow.empty()
-                ? "Sin cámara USB detectada · Al conectar una cámara UVC se activará automáticamente."
-                : "Cámara USB detectada · Esperando permiso USB o inicio de captura.";
+                ? NTR("Sin cámara USB detectada · Al conectar una cámara UVC se activará automáticamente.",
+                      "Nenhuma câmera USB detectada · Ao conectar uma câmera UVC ela será ativada automaticamente.",
+                      "No USB camera detected · Connecting a UVC camera will activate it automatically.")
+                : NTR("Cámara USB detectada · Esperando permiso USB o inicio de captura.",
+                      "Câmera USB detectada · Aguardando permissão USB ou início da captura.",
+                      "USB camera detected · Waiting for USB permission or capture start.");
         }
         auto *infoProp = obs_properties_add_text(props, "uvc_status_info", status.c_str(), OBS_TEXT_INFO);
         obs_property_text_set_info_type(infoProp, status.rfind("Activa", 0) == 0 || status.rfind("Conectada", 0) == 0
             ? OBS_TEXT_INFO_NORMAL : OBS_TEXT_INFO_WARNING);
-        obs_properties_add_button(props, "uvc_reconnect_btn", "Reconectar / Pedir permiso USB",
+        obs_properties_add_button(props, "uvc_reconnect_btn",
+            NTR("Reconectar / Pedir permiso USB", "Reconectar / Pedir permissão USB", "Reconnect / Request USB permission"),
             [](obs_properties_t *, obs_property_t *, void *btnData) {
                 auto *inst = static_cast<SourceInstance *>(btnData);
                 if (!inst || inst->kind != 4) return false;
@@ -765,16 +941,24 @@ obs_properties_t *source_properties2(void *data, void *type_data)
             });
     }
     if (kind == 0 || kind == 1 || kind == 4) {
-        obs_property_t *dev = obs_properties_add_list(props, "device_id", "Dispositivo", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+        obs_property_t *dev = obs_properties_add_list(props, "device_id",
+            NTR("Dispositivo", "Dispositivo", "Device"), OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
         if (kind == 1) {
-            obs_property_list_add_string(dev, "Predeterminado (Interfaz USB o Micrófono del celular)", "default");
-            obs_property_list_add_string(dev, "Micrófono del celular (integrado)", "builtin");
+            obs_property_list_add_string(dev,
+                NTR("Predeterminado (Interfaz USB o Micrófono del celular)",
+                    "Padrão (Interface USB ou Microfone do celular)",
+                    "Default (USB interface or phone microphone)"), "default");
+            obs_property_list_add_string(dev,
+                NTR("Micrófono del celular (integrado)",
+                    "Microfone do celular (integrado)",
+                    "Phone microphone (built-in)"), "builtin");
         } else {
-            obs_property_list_add_string(dev, "Predeterminado (automático)", "default");
+            obs_property_list_add_string(dev,
+                NTR("Predeterminado (automático)", "Padrão (automático)", "Default (automatic)"), "default");
         }
         if (kind == 0) {
-            obs_property_list_add_string(dev, "Cámara frontal", "front");
-            obs_property_list_add_string(dev, "Cámara trasera", "back");
+            obs_property_list_add_string(dev, NTR("Cámara frontal", "Câmera frontal", "Front camera"), "front");
+            obs_property_list_add_string(dev, NTR("Cámara trasera", "Câmera traseira", "Rear camera"), "back");
         }
         std::string listed = query_java_devices(kind);
         std::istringstream ss(listed);
@@ -790,90 +974,144 @@ obs_properties_t *source_properties2(void *data, void *type_data)
             }
         }
     }
-    obs_properties_add_bool(props, "enabled", "Captura activa");
+    obs_properties_add_bool(props, "enabled", NTR("Captura activa", "Captura ativa", "Capture active"));
     if (kind == 1) {
-        obs_property_t *mm = obs_properties_add_list(props, "mic_mode", "Modo de entrada / procesamiento",
-                                                     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(mm, "Automático (recomendado)", 0);
-        obs_property_list_add_int(mm, "Estándar / Voz (MIC)", 1);
-        obs_property_list_add_int(mm, "Sin procesar / Música (UNPROCESSED)", 2);
-        obs_property_list_add_int(mm, "Voz con cancelación de ruido/eco (AEC)", 3);
-        obs_property_list_add_int(mm, "Ambiente / Cámara (CAMCORDER)", 4);
+        obs_property_t *mm = obs_properties_add_list(props, "mic_mode",
+            NTR("Modo de entrada / procesamiento", "Modo de entrada / processamento", "Input / processing mode"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(mm, NTR("Automático (recomendado)", "Automático (recomendado)", "Automatic (recommended)"), 0);
+        obs_property_list_add_int(mm, NTR("Estándar / Voz (MIC)", "Padrão / Voz (MIC)", "Standard / Voice (MIC)"), 1);
+        obs_property_list_add_int(mm, NTR("Sin procesar / Música (UNPROCESSED)", "Sem processamento / Música (UNPROCESSED)", "Raw / Music (UNPROCESSED)"), 2);
+        obs_property_list_add_int(mm, NTR("Voz con cancelación de ruido/eco (AEC)", "Voz com cancelamento de ruído/eco (AEC)", "Voice with noise/echo cancellation (AEC)"), 3);
+        obs_property_list_add_int(mm, NTR("Ambiente / Cámara (CAMCORDER)", "Ambiente / Câmera (CAMCORDER)", "Ambient / Camera (CAMCORDER)"), 4);
 
-        obs_property_t *mc = obs_properties_add_list(props, "mic_channels", "Canales de audio",
-                                                     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(mc, "Automático", 0);
-        obs_property_list_add_int(mc, "Mono (voz / interfaz XLR de 1 canal)", 1);
-        obs_property_list_add_int(mc, "Estéreo (música / interfaz de 2 canales)", 2);
+        obs_property_t *mc = obs_properties_add_list(props, "mic_channels",
+            NTR("Canales de audio", "Canais de áudio", "Audio channels"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(mc, NTR("Automático", "Automático", "Automatic"), 0);
+        obs_property_list_add_int(mc, NTR("Mono (voz / interfaz XLR de 1 canal)", "Mono (voz / interface XLR de 1 canal)", "Mono (voice / 1-channel XLR interface)"), 1);
+        obs_property_list_add_int(mc, NTR("Estéreo (música / interfaz de 2 canales)", "Estéreo (música / interface de 2 canais)", "Stereo (music / 2-channel interface)"), 2);
+    }
+    if (kind == 3) {
+        obs_property_t *pu = obs_properties_add_list(props, "playback_usage",
+            NTR("Tipo de audio a capturar", "Tipo de áudio a capturar", "Audio type to capture"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(pu, NTR("Todo (Multimedia, juegos y apps)", "Tudo (Mídia, jogos e apps)", "All (Media, games & apps)"), 0);
+        obs_property_list_add_int(pu, NTR("Solo multimedia (YouTube, música, video)", "Somente mídia (YouTube, música, vídeo)", "Media only (YouTube, music, video)"), 1);
+        obs_property_list_add_int(pu, NTR("Solo juegos", "Somente jogos", "Games only"), 2);
+
+        obs_property_t *pc = obs_properties_add_list(props, "playback_channels",
+            NTR("Canales de audio", "Canais de áudio", "Audio channels"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(pc, NTR("Estéreo (recomendado)", "Estéreo (recomendado)", "Stereo (recommended)"), 0);
+        obs_property_list_add_int(pc, NTR("Mono", "Mono", "Mono"), 1);
+
+        obs_property_t *ex = obs_properties_add_bool(props, "playback_exclude_self",
+            NTR("Excluir el propio audio de OBS (evita eco al monitorear)",
+                "Excluir o próprio áudio do OBS (evita eco ao monitorar)",
+                "Exclude OBS's own audio (prevents monitoring echo)"));
+        obs_property_set_long_description(ex,
+            NTR("Activado: evita realimentación cuando usas Monitorización de audio. Desactívalo solo si quieres capturar el audio interno del navegador integrado.",
+                "Ativado: evita microfonia ao usar Monitoramento de áudio. Desative apenas se quiser capturar o áudio interno do navegador integrado.",
+                "On: prevents feedback loops when using Audio Monitoring. Turn off only if you want to capture audio from OBS's built-in browser."));
     }
     if (kind == 0 || kind == 4) {
         obs_property_t *deact = obs_properties_add_bool(props, "deactivate_when_hidden",
-            "Desactivar cámara al cambiar de escena (ahorra batería)");
+            NTR("Desactivar cámara al cambiar de escena (ahorra batería)",
+                "Desativar câmera ao trocar de cena (economiza bateria)",
+                "Deactivate camera when switching scenes (saves battery)"));
         obs_property_set_long_description(deact,
             kind == 4
-                ? "Desactivado: mantiene el flujo USB listo para cambiar de escena sin pantallazo negro. Activado: cierra el dispositivo USB al ocultarse."
-                : "Desactivado: mantiene la cámara lista en bajo consumo para entrar sin pantalla negra en transiciones. Activado: cierra el sensor al ocultarse.");
+                ? NTR("Desactivado: mantiene el flujo USB listo para cambiar de escena sin pantallazo negro. Activado: cierra el dispositivo USB al ocultarse.",
+                      "Desativado: mantém o fluxo USB pronto para trocar de cena sem tela preta. Ativado: fecha o dispositivo USB ao ocultar.",
+                      "Off: keeps USB stream ready for instant scene switching without black flash. On: closes the USB device when hidden.")
+                : NTR("Desactivado: mantiene la cámara lista en bajo consumo para entrar sin pantalla negra en transiciones. Activado: cierra el sensor al ocultarse.",
+                      "Desativado: mantém a câmera pronta em baixo consumo para transições sem tela preta. Ativado: fecha o sensor ao ocultar.",
+                      "Off: keeps camera in low-power standby for seamless transitions. On: closes the camera sensor when hidden."));
     }
     if (kind == 2) {
         obs_property_t *keep = obs_properties_add_bool(props, "keep_projection",
-            "Mantener autorización de captura durante la sesión");
+            NTR("Mantener autorización de captura durante la sesión",
+                "Manter autorização de captura durante a sessão",
+                "Keep capture permission during session"));
         obs_property_set_long_description(keep,
-            "Al ocultar la fuente se pausa el vídeo. Android mantiene el indicador hasta que detengas la captura.");
-        obs_properties_add_bool(props, "capture_audio", "Capturar audio de la pantalla (control independiente en Mezclador)");
-        obs_property_t *sr = obs_properties_add_list(props, "screen_max_res", "Resolucion maxima de pantalla",
-                                                     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(sr, "1440p (QHD · Máxima nitidez)", 2560);
-        obs_property_list_add_int(sr, "1080p (Full HD nitido · GPU zero-copy)", 1920);
-        obs_property_list_add_int(sr, "720p (HD · Menor consumo)", 1280);
-        obs_property_t *sm = obs_properties_add_list(props, "screen_capture_mode", "Modo de captura (Android 14+)",
-                                                     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(sm, "Elegir pantalla o app única (Android 14+)", 0);
-        obs_property_list_add_int(sm, "Pantalla completa directa", 1);
-        obs_properties_add_bool(props, "show_touch_cursor", "Mostrar cursor táctil en captura de pantalla");
+            NTR("Al ocultar la fuente se pausa el vídeo. Android mantiene el indicador hasta que detengas la captura.",
+                "Ao ocultar a fonte o vídeo é pausado. O Android mantém o indicador até você parar a captura.",
+                "Hiding the source pauses video. Android keeps the indicator until you stop capture."));
+        obs_properties_add_bool(props, "capture_audio",
+            NTR("Capturar audio de la pantalla (control independiente en Mezclador)",
+                "Capturar áudio da tela (controle independente no Mixer)",
+                "Capture screen audio (independent Mixer control)"));
+        obs_property_t *sr = obs_properties_add_list(props, "screen_max_res",
+            NTR("Resolucion maxima de pantalla", "Resolução máxima da tela", "Maximum screen resolution"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(sr, NTR("1440p (QHD · Máxima nitidez)", "1440p (QHD · Máxima nitidez)", "1440p (QHD · Maximum sharpness)"), 2560);
+        obs_property_list_add_int(sr, NTR("1080p (Full HD nitido · GPU zero-copy)", "1080p (Full HD nítido · GPU zero-copy)", "1080p (Sharp Full HD · GPU zero-copy)"), 1920);
+        obs_property_list_add_int(sr, NTR("720p (HD · Menor consumo)", "720p (HD · Menor consumo)", "720p (HD · Lower power)"), 1280);
+        obs_property_t *sm = obs_properties_add_list(props, "screen_capture_mode",
+            NTR("Modo de captura (Android 14+)", "Modo de captura (Android 14+)", "Capture mode (Android 14+)"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(sm, NTR("Elegir pantalla o app única (Android 14+)", "Escolher tela ou app único (Android 14+)", "Choose full screen or single app (Android 14+)"), 0);
+        obs_property_list_add_int(sm, NTR("Pantalla completa directa", "Tela cheia direta", "Direct full screen"), 1);
+        obs_properties_add_bool(props, "show_touch_cursor",
+            NTR("Mostrar cursor táctil en captura de pantalla", "Mostrar cursor de toque na captura de tela", "Show touch cursor in screen capture"));
     }
     if (kind == 0 || kind == 2 || kind == 4) {
-        obs_properties_add_bool(props, "auto_fit", "Ajustar al lienzo horizontal (solo si no la moviste)");
-        obs_property_t *fm = obs_properties_add_list(props, "fit_mode", "Modo de ajuste horizontal", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(fm, "Ajustar completo (sin recortar)", 0);
-        obs_property_list_add_int(fm, "Rellenar pantalla horizontal", 1);
+        obs_properties_add_bool(props, "auto_fit",
+            NTR("Ajustar al lienzo horizontal (solo si no la moviste)",
+                "Ajustar à tela horizontal (somente se não movida)",
+                "Auto-fit to horizontal canvas (unless manually moved)"));
+        obs_property_t *fm = obs_properties_add_list(props, "fit_mode",
+            NTR("Modo de ajuste horizontal", "Modo de ajuste horizontal", "Horizontal fit mode"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(fm, NTR("Ajustar completo (sin recortar)", "Ajustar completo (sem cortar)", "Fit inside (no cropping)"), 0);
+        obs_property_list_add_int(fm, NTR("Rellenar pantalla horizontal", "Preencher tela horizontal", "Fill horizontal screen"), 1);
     }
     if (kind == 0 || kind == 4) {
-        obs_property_t *q = obs_properties_add_list(props, "cam_quality", "Calidad / Resolucion de camara", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(q, "480p (SD - Menor CPU / USB)", 480);
-        obs_property_list_add_int(q, "720p (HD · Menor consumo)", 720);
-        obs_property_list_add_int(q, "1080p (Full HD · Recomendada)", 1080);
+        obs_property_t *q = obs_properties_add_list(props, "cam_quality",
+            NTR("Calidad / Resolucion de camara", "Qualidade / Resolução da câmera", "Camera quality / resolution"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(q, NTR("480p (SD - Menor CPU / USB)", "480p (SD - Menor CPU / USB)", "480p (SD - Lower CPU / USB)"), 480);
+        obs_property_list_add_int(q, NTR("720p (HD · Menor consumo)", "720p (HD · Menor consumo)", "720p (HD · Lower power)"), 720);
+        obs_property_list_add_int(q, NTR("1080p (Full HD · Recomendada)", "1080p (Full HD · Recomendada)", "1080p (Full HD · Recommended)"), 1080);
         if (kind == 0) {
-            obs_property_list_add_int(q, "1440p / 4K (Maxima disponible)", 2160);
+            obs_property_list_add_int(q, NTR("1440p / 4K (Maxima disponible)", "1440p / 4K (Máxima disponível)", "1440p / 4K (Max available)"), 2160);
         } else {
             obs_property_list_add_int(q, "1440p (QHD · USB 3.0 / MJPEG)", 1440);
-            obs_property_list_add_int(q, "2160p (4K UHD · si la cámara soporta)", 2160);
+            obs_property_list_add_int(q, NTR("2160p (4K UHD · si la cámara soporta)", "2160p (4K UHD · se a câmera suportar)", "2160p (4K UHD · if supported)"), 2160);
         }
     }
     if (kind == 4) {
-        obs_property_t *fps = obs_properties_add_list(props, "cam_fps", "FPS de cámara USB",
-                                                      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(fps, "30 fps (Estándar · menor CPU/USB)", 30);
-        obs_property_list_add_int(fps, "60 fps (Fluido · si la cámara/capturadora soporta)", 60);
+        obs_property_t *fps = obs_properties_add_list(props, "cam_fps",
+            NTR("FPS de cámara USB", "FPS da câmera USB", "USB camera FPS"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(fps, NTR("30 fps (Estándar · menor CPU/USB)", "30 fps (Padrão · menor CPU/USB)", "30 fps (Standard · lower CPU/USB)"), 30);
+        obs_property_list_add_int(fps, NTR("60 fps (Fluido · si la cámara/capturadora soporta)", "60 fps (Fluido · se a câmera/placa suportar)", "60 fps (Smooth · if supported)"), 60);
 
-        obs_property_t *fmt = obs_properties_add_list(props, "uvc_format", "Formato de vídeo USB",
-                                                      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(fmt, "Automático (recomendado)", 0);
-        obs_property_list_add_int(fmt, "MJPEG (menor ancho de banda USB)", 1);
-        obs_property_list_add_int(fmt, "YUY2 / Sin compresión (menor CPU)", 2);
-        obs_property_list_add_int(fmt, "NV12 (capturadoras USB 3.0)", 3);
-        obs_property_list_add_int(fmt, "H.264 / HEVC (decodificación HW)", 4);
+        obs_property_t *fmt = obs_properties_add_list(props, "uvc_format",
+            NTR("Formato de vídeo USB", "Formato de vídeo USB", "USB video format"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(fmt, NTR("Automático (recomendado)", "Automático (recomendado)", "Automatic (recommended)"), 0);
+        obs_property_list_add_int(fmt, NTR("MJPEG (menor ancho de banda USB)", "MJPEG (menor largura de banda USB)", "MJPEG (lower USB bandwidth)"), 1);
+        obs_property_list_add_int(fmt, NTR("YUY2 / Sin compresión (menor CPU)", "YUY2 / Sem compressão (menor CPU)", "YUY2 / Uncompressed (lower CPU)"), 2);
+        obs_property_list_add_int(fmt, NTR("NV12 (capturadoras USB 3.0)", "NV12 (placas de captura USB 3.0)", "NV12 (USB 3.0 capture cards)"), 3);
+        obs_property_list_add_int(fmt, NTR("H.264 / HEVC (decodificación HW)", "H.264 / HEVC (decodificação HW)", "H.264 / HEVC (HW decode)"), 4);
 
-        obs_properties_add_bool(props, "uvc_flip_v", "Voltear imagen verticalmente");
+        obs_properties_add_bool(props, "uvc_flip_v",
+            NTR("Voltear imagen verticalmente", "Inverter imagem verticalmente", "Flip image vertically"));
 
-        obs_property_t *pl = obs_properties_add_list(props, "uvc_power_line", "Anti-parpadeo de luz (50/60 Hz)",
-                                                     OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(pl, "Sin cambio (predeterminado cámara)", -1);
-        obs_property_list_add_int(pl, "Desactivado", 0);
-        obs_property_list_add_int(pl, "50 Hz (Sudamérica / Europa)", 1);
-        obs_property_list_add_int(pl, "60 Hz (Norteamérica / LED)", 2);
+        obs_property_t *pl = obs_properties_add_list(props, "uvc_power_line",
+            NTR("Anti-parpadeo de luz (50/60 Hz)", "Anticintilação de luz (50/60 Hz)", "Power-line anti-flicker (50/60 Hz)"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(pl, NTR("Sin cambio (predeterminado cámara)", "Sem alteração (padrão da câmera)", "Unchanged (camera default)"), -1);
+        obs_property_list_add_int(pl, NTR("Desactivado", "Desativado", "Disabled"), 0);
+        obs_property_list_add_int(pl, NTR("50 Hz (Sudamérica / Europa)", "50 Hz (América do Sul / Europa)", "50 Hz (South America / Europe)"), 1);
+        obs_property_list_add_int(pl, NTR("60 Hz (Norteamérica / LED)", "60 Hz (América do Norte / Brasil / LED)", "60 Hz (North America / Brazil / LED)"), 2);
 
         auto *hwToggle = obs_properties_add_bool(props, "uvc_hw_controls",
-            "Ajustes manuales de cámara UVC (balance de blancos, exposición, imagen)");
+            NTR("Ajustes manuales de cámara UVC (balance de blancos, exposición, imagen)",
+                "Ajustes manuais da câmera UVC (balanço de branco, exposição, imagem)",
+                "Manual UVC camera controls (white balance, exposure, image)"));
         obs_property_set_modified_callback(hwToggle, [](obs_properties_t *p, obs_property_t *, obs_data_t *vals) {
             const bool on = obs_data_get_bool(vals, "uvc_hw_controls");
             const bool wbAuto = obs_data_get_bool(vals, "uvc_wb_auto");
@@ -894,78 +1132,97 @@ obs_properties_t *source_properties2(void *data, void *type_data)
             return true;
         });
 
-        auto *wbA = obs_properties_add_bool(props, "uvc_wb_auto", "Balance de blancos automático");
+        auto *wbA = obs_properties_add_bool(props, "uvc_wb_auto",
+            NTR("Balance de blancos automático", "Balanço de branco automático", "Auto white balance"));
         obs_property_set_modified_callback(wbA, [](obs_properties_t *p, obs_property_t *, obs_data_t *vals) {
             obs_property_set_visible(obs_properties_get(p, "uvc_wb_temp"),
                 obs_data_get_bool(vals, "uvc_hw_controls") && !obs_data_get_bool(vals, "uvc_wb_auto"));
             return true;
         });
         obs_property_set_visible(wbA, false);
-        auto *wbT = obs_properties_add_int_slider(props, "uvc_wb_temp", "Temperatura WB (Kelvin)", 2800, 6500, 100);
+        auto *wbT = obs_properties_add_int_slider(props, "uvc_wb_temp",
+            NTR("Temperatura WB (Kelvin)", "Temperatura WB (Kelvin)", "WB Temperature (Kelvin)"), 2800, 6500, 100);
         obs_property_int_set_suffix(wbT, " K");
         obs_property_set_visible(wbT, false);
 
-        auto *expA = obs_properties_add_bool(props, "uvc_exp_auto", "Exposición automática");
+        auto *expA = obs_properties_add_bool(props, "uvc_exp_auto",
+            NTR("Exposición automática", "Exposição automática", "Auto exposure"));
         obs_property_set_modified_callback(expA, [](obs_properties_t *p, obs_property_t *, obs_data_t *vals) {
             obs_property_set_visible(obs_properties_get(p, "uvc_exp_abs"),
                 obs_data_get_bool(vals, "uvc_hw_controls") && !obs_data_get_bool(vals, "uvc_exp_auto"));
             return true;
         });
         obs_property_set_visible(expA, false);
-        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_exp_abs", "Exposición manual", 1, 100, 1), false);
-        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_brightness", "Brillo", -100, 100, 5), false);
-        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_contrast", "Contraste", -100, 100, 5), false);
-        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_saturation", "Saturación", -100, 100, 5), false);
-        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_sharpness", "Nitidez", -100, 100, 5), false);
-        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_gain", "Ganancia (-1 auto)", -1, 100, 5), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_exp_abs", NTR("Exposición manual", "Exposição manual", "Manual exposure"), 1, 100, 1), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_brightness", NTR("Brillo", "Brilho", "Brightness"), -100, 100, 5), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_contrast", NTR("Contraste", "Contraste", "Contrast"), -100, 100, 5), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_saturation", NTR("Saturación", "Saturação", "Saturation"), -100, 100, 5), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_sharpness", NTR("Nitidez", "Nitidez", "Sharpness"), -100, 100, 5), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_gain", NTR("Ganancia (-1 auto)", "Ganho (-1 auto)", "Gain (-1 auto)"), -1, 100, 5), false);
 
-        auto *focA = obs_properties_add_bool(props, "uvc_focus_auto", "Enfoque automático");
+        auto *focA = obs_properties_add_bool(props, "uvc_focus_auto",
+            NTR("Enfoque automático", "Foco automático", "Autofocus"));
         obs_property_set_modified_callback(focA, [](obs_properties_t *p, obs_property_t *, obs_data_t *vals) {
             obs_property_set_visible(obs_properties_get(p, "uvc_focus_abs"),
                 obs_data_get_bool(vals, "uvc_hw_controls") && !obs_data_get_bool(vals, "uvc_focus_auto"));
             return true;
         });
         obs_property_set_visible(focA, false);
-        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_focus_abs", "Enfoque manual", 0, 100, 2), false);
-        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_zoom_abs", "Zoom óptico / digital UVC", 0, 100, 2), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_focus_abs", NTR("Enfoque manual", "Foco manual", "Manual focus"), 0, 100, 2), false);
+        obs_property_set_visible(obs_properties_add_int_slider(props, "uvc_zoom_abs", NTR("Zoom óptico / digital UVC", "Zoom óptico / digital UVC", "UVC optical / digital zoom"), 0, 100, 2), false);
     }
     if (kind == 0) {
-        obs_property_t *fps = obs_properties_add_list(props, "cam_fps", "FPS de camara",
-                                                      OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(fps, "30 fps (Estandar · mejor en poca luz)", 30);
-        obs_property_list_add_int(fps, "60 fps (Fluido · si el sensor soporta)", 60);
-        auto *orientation = obs_properties_add_bool(props, "cam_follow_orientation", "Seguir orientación del teléfono");
-        obs_property_set_long_description(orientation, "Gira la imagen de la cámara al girar el teléfono. Desactívalo para mantenerla horizontal.");
-        auto *mirrorProp = obs_properties_add_list(props, "cam_mirror", "Espejo horizontal", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(mirrorProp, "Automático (espejar solo cámara frontal)", 0);
-        obs_property_list_add_int(mirrorProp, "Activado (espejado horizontal)", 1);
-        obs_property_list_add_int(mirrorProp, "Desactivado (sin espejo · ideal para leer texto)", 2);
-        obs_properties_add_bool(props, "cam_stab", "Estabilización digital (EIS · puede recortar imagen)");
-        obs_properties_add_bool(props, "cam_ae_lock", "Bloquear exposicion automatica (AE Lock)");
-        obs_properties_add_bool(props, "cam_torch", "Linterna / Flash continuo (camara trasera)");
+        obs_property_t *fps = obs_properties_add_list(props, "cam_fps",
+            NTR("FPS de camara", "FPS da câmera", "Camera FPS"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(fps, NTR("30 fps (Estandar · mejor en poca luz)", "30 fps (Padrão · melhor em pouca luz)", "30 fps (Standard · better in low light)"), 30);
+        obs_property_list_add_int(fps, NTR("60 fps (Fluido · si el sensor soporta)", "60 fps (Fluido · se o sensor suportar)", "60 fps (Smooth · if sensor supports)"), 60);
+        auto *orientation = obs_properties_add_bool(props, "cam_follow_orientation",
+            NTR("Seguir orientación del teléfono", "Seguir orientação do celular", "Follow phone orientation"));
+        obs_property_set_long_description(orientation,
+            NTR("Gira la imagen de la cámara al girar el teléfono. Desactívalo para mantenerla horizontal.",
+                "Gira a imagem da câmera ao girar o celular. Desative para manter na horizontal.",
+                "Rotates the camera image as you rotate the phone. Disable to lock landscape."));
+        auto *mirrorProp = obs_properties_add_list(props, "cam_mirror",
+            NTR("Espejo horizontal", "Espelhar horizontalmente", "Horizontal mirror"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(mirrorProp, NTR("Automático (espejar solo cámara frontal)", "Automático (espelhar só câmera frontal)", "Automatic (mirror front camera only)"), 0);
+        obs_property_list_add_int(mirrorProp, NTR("Activado (espejado horizontal)", "Ativado (espelhado horizontal)", "On (horizontal mirror)"), 1);
+        obs_property_list_add_int(mirrorProp, NTR("Desactivado (sin espejo · ideal para leer texto)", "Desativado (sem espelho · ideal para ler texto)", "Off (no mirror · ideal for reading text)"), 2);
+        obs_properties_add_bool(props, "cam_stab",
+            NTR("Estabilización digital (EIS · puede recortar imagen)", "Estabilização digital (EIS · pode cortar a imagem)", "Digital stabilization (EIS · may crop image)"));
+        obs_properties_add_bool(props, "cam_ae_lock",
+            NTR("Bloquear exposicion automatica (AE Lock)", "Bloquear exposição automática (AE Lock)", "Lock auto exposure (AE Lock)"));
+        obs_properties_add_bool(props, "cam_torch",
+            NTR("Linterna / Flash continuo (camara trasera)", "Lanterna / Flash contínuo (câmera traseira)", "Flashlight / Continuous torch (rear camera)"));
         obs_properties_add_float_slider(props, "zoom", "Zoom", 0.6, 10.0, 0.1);
-        obs_properties_add_int_slider(props, "exposure", "Compensación automática (EV)", -6, 6, 1);
-        auto *focus = obs_properties_add_float(props, "cam_focus_diopters", "Enfoque (−1 automático, 0 infinito)", -1.0, 20.0, 0.1);
+        obs_properties_add_int_slider(props, "exposure",
+            NTR("Compensación automática (EV)", "Compensação automática (EV)", "Auto exposure compensation (EV)"), -6, 6, 1);
+        auto *focus = obs_properties_add_float(props, "cam_focus_diopters",
+            NTR("Enfoque (−1 automático, 0 infinito)", "Foco (−1 automático, 0 infinito)", "Focus (−1 auto, 0 infinity)"), -1.0, 20.0, 0.1);
         obs_property_float_set_suffix(focus, " dpt");
-        auto *manual = obs_properties_add_bool(props, "cam_manual_exposure", "Exposición manual (si la cámara lo admite)");
+        auto *manual = obs_properties_add_bool(props, "cam_manual_exposure",
+            NTR("Exposición manual (si la cámara lo admite)", "Exposição manual (se a câmera suportar)", "Manual exposure (if supported)"));
         obs_property_set_modified_callback(manual, [](obs_properties_t *p, obs_property_t *, obs_data_t *values) {
             const bool enabled = obs_data_get_bool(values, "cam_manual_exposure");
             obs_property_set_visible(obs_properties_get(p, "cam_exposure_us"), enabled);
             obs_property_set_visible(obs_properties_get(p, "cam_iso"), enabled);
             return true;
         });
-        auto *shutter = obs_properties_add_int(props, "cam_exposure_us", "Tiempo de exposición", 100, 33000, 100);
+        auto *shutter = obs_properties_add_int(props, "cam_exposure_us",
+            NTR("Tiempo de exposición", "Tempo de exposição", "Exposure time"), 100, 33000, 100);
         obs_property_int_set_suffix(shutter, " µs");
         obs_property_set_visible(shutter, false);
-        obs_property_set_visible(obs_properties_add_int(props, "cam_iso", "Sensibilidad ISO", 50, 12800, 50), false);
-        auto *wb = obs_properties_add_list(props, "cam_awb", "Balance de blancos",
-                                            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-        obs_property_list_add_int(wb, "Automático", 1);
-        obs_property_list_add_int(wb, "Incandescente", 2);
-        obs_property_list_add_int(wb, "Fluorescente", 3);
-        obs_property_list_add_int(wb, "Luz de día", 5);
-        obs_property_list_add_int(wb, "Nublado", 6);
-        obs_property_list_add_int(wb, "Sombra", 8);
+        obs_property_set_visible(obs_properties_add_int(props, "cam_iso", NTR("Sensibilidad ISO", "Sensibilidade ISO", "ISO sensitivity"), 50, 12800, 50), false);
+        auto *wb = obs_properties_add_list(props, "cam_awb",
+            NTR("Balance de blancos", "Balanço de branco", "White balance"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(wb, NTR("Automático", "Automático", "Automatic"), 1);
+        obs_property_list_add_int(wb, NTR("Incandescente", "Incandescente", "Incandescent"), 2);
+        obs_property_list_add_int(wb, NTR("Fluorescente", "Fluorescente", "Fluorescent"), 3);
+        obs_property_list_add_int(wb, NTR("Luz de día", "Luz do dia", "Daylight"), 5);
+        obs_property_list_add_int(wb, NTR("Nublado", "Nublado", "Cloudy"), 6);
+        obs_property_list_add_int(wb, NTR("Sombra", "Sombra", "Shade"), 8);
     }
     return props;
 }
@@ -1127,6 +1384,38 @@ void notify_screen_configuration()
     notify_java_capture(2, enabled, std::to_string(max_dim), 1.f, flags);
 }
 
+std::string collect_playback_spec_locked(bool &any_enabled)
+{
+    any_enabled = false;
+    int usage_mask = 0; // bit 0 = MEDIA, bit 1 = GAME, bit 2 = UNKNOWN
+    bool any_stereo = false;
+    bool all_exclude_self = true;
+    for (SourceInstance *inst : captures[3].active_instances) {
+        if (!inst || !inst->enabled) continue;
+        any_enabled = true;
+        if (inst->playback_usage == 1) usage_mask |= 1;
+        else if (inst->playback_usage == 2) usage_mask |= (2 | 4);
+        else usage_mask |= (1 | 2 | 4);
+        if (inst->playback_channels == 0) any_stereo = true;
+        if (!inst->playback_exclude_self) all_exclude_self = false;
+    }
+    if (!any_enabled) return "7:0:1";
+    if (usage_mask == 0) usage_mask = 7;
+    const int ch_mode = any_stereo ? 0 : 1;
+    return std::to_string(usage_mask) + ":" + std::to_string(ch_mode) + ":" + (all_exclude_self ? "1" : "0");
+}
+
+void notify_playback_configuration()
+{
+    bool enabled = false;
+    std::string spec = "7:0:1";
+    {
+        std::lock_guard<std::mutex> guard(source_mutex);
+        spec = collect_playback_spec_locked(enabled);
+    }
+    notify_java_capture(3, enabled, spec, 1.0f, 0);
+}
+
 void refresh_visible_video_capture(int kind)
 {
     if (kind == 2) { notify_screen_configuration(); return; }
@@ -1212,6 +1501,11 @@ void source_update(void *data, obs_data_t *settings)
             inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
         } else if (inst->kind == 1) {
             inst->device_id = resolve_mic_device_id(settings);
+        } else if (inst->kind == 3) {
+            inst->playback_usage = std::clamp(int(obs_data_get_int(settings, "playback_usage")), 0, 2);
+            inst->playback_channels = std::clamp(int(obs_data_get_int(settings, "playback_channels")), 0, 1);
+            inst->playback_exclude_self = obs_data_has_user_value(settings, "playback_exclude_self")
+                ? obs_data_get_bool(settings, "playback_exclude_self") : true;
         } else if (inst->kind == 4) {
             inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
             inst->uvc_flip_v.store(obs_data_get_bool(settings, "uvc_flip_v"), std::memory_order_relaxed);
@@ -1242,6 +1536,7 @@ void source_update(void *data, obs_data_t *settings)
         android_uvc_apply_controls(inst->uvc_selector, extract_uvc_controls(settings));
     }
     if (kind == 2) notify_screen_configuration();
+    else if (kind == 3) notify_playback_configuration();
     else notify_java_capture(kind, enabled, device_id, zoom, exposure);
 }
 
@@ -1279,6 +1574,11 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         inst->show_touch_cursor.store(obs_data_get_bool(settings, "show_touch_cursor"), std::memory_order_relaxed);
     } else if (kind == 1) {
         inst->device_id = resolve_mic_device_id(settings);
+    } else if (kind == 3) {
+        inst->playback_usage = std::clamp(int(obs_data_get_int(settings, "playback_usage")), 0, 2);
+        inst->playback_channels = std::clamp(int(obs_data_get_int(settings, "playback_channels")), 0, 1);
+        inst->playback_exclude_self = obs_data_has_user_value(settings, "playback_exclude_self")
+            ? obs_data_get_bool(settings, "playback_exclude_self") : true;
     } else if (kind == 4) {
         inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
         inst->uvc_flip_v.store(obs_data_get_bool(settings, "uvc_flip_v"), std::memory_order_relaxed);
@@ -1304,6 +1604,7 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         }
     }
     if (kind == 2) notify_screen_configuration();
+    else if (kind == 3) notify_playback_configuration();
     else if (kind == 0 || kind == 4) {
         if (inst->enabled && !inst->deactivate_when_hidden) refresh_visible_video_capture(kind);
     } else if (notify_on_create && notify_en) {
@@ -1337,6 +1638,8 @@ void source_destroy(void *data)
     }
     if (kind == 1) {
         notify_java_capture(1, !remaining_mic_specs.empty(), remaining_mic_specs, 1.0f, 0);
+    } else if (kind == 3) {
+        notify_playback_configuration();
     } else if (kind == 0 || kind == 2 || kind == 4) {
         refresh_visible_video_capture(kind);
         if (!any_left && (kind == 0 || kind == 2)) {
@@ -2142,6 +2445,16 @@ Java_org_obsandroid_port_NativeBridge_registerCaptureHost(JNIEnv *env, jclass, j
         env->ExceptionClear();
         g_host_mic_status = nullptr;
     }
+    g_host_playback_status = env->GetStaticMethodID(g_host_class, "getPlaybackAudioStatus", "()Ljava/lang/String;");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_host_playback_status = nullptr;
+    }
+    g_host_playback_permission = env->GetStaticMethodID(g_host_class, "requestPlaybackCaptureFromSource", "(Ljava/lang/String;)V");
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        g_host_playback_permission = nullptr;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -2184,7 +2497,9 @@ Java_org_obsandroid_port_NativeBridge_enableCapture(JNIEnv *, jclass, jint kind,
     if (capture.source) return true;
     if (!obs_initialized()) return false;
     if (scenes.empty()) {
-        if (kind == 3) return !capture.active_sources.empty() || !captures[2].active_sources.empty();
+        if (kind == 2 || kind == 3) {
+            return !captures[2].active_sources.empty() || !captures[3].active_sources.empty();
+        }
         return !capture.active_sources.empty();
     }
     guard.unlock();
@@ -2194,7 +2509,8 @@ Java_org_obsandroid_port_NativeBridge_enableCapture(JNIEnv *, jclass, jint kind,
         settings = obs_data_create();
         obs_data_set_bool(settings, "cam_follow_orientation", false);
     }
-    obs_source_t *created = obs_source_create(ids[kind], names[kind], settings, nullptr);
+    const char *src_name = source_name(reinterpret_cast<void *>(uintptr_t(kind)));
+    obs_source_t *created = obs_source_create(ids[kind], src_name, settings, nullptr);
     if (settings) obs_data_release(settings);
     guard.lock();
     if (capture.source) {
@@ -2208,7 +2524,7 @@ Java_org_obsandroid_port_NativeBridge_enableCapture(JNIEnv *, jclass, jint kind,
     if (kind == 1 || kind == 3) obs_source_set_audio_mixers(capture.source, 1);
     capture.items.resize(scenes.size());
     for (size_t i = 0; i < scenes.size(); ++i) {
-        capture.items[i] = obs_scene_find_source(scenes[i], names[kind]);
+        capture.items[i] = obs_scene_find_source(scenes[i], src_name);
         if (!capture.items[i]) capture.items[i] = obs_scene_add(scenes[i], capture.source);
         if (capture.items[i]) {
             obs_sceneitem_addref(capture.items[i]);
@@ -2467,10 +2783,18 @@ Java_org_obsandroid_port_NativeBridge_audioFrame(JNIEnv *env, jclass, jint kind,
                 }
             }
             if (!delivered_to_visible_screen) {
-                for (obs_source_t *src : capture.active_sources) {
-                    if (src) {
-                        obs_source_t *ref = obs_source_get_ref(src);
+                for (SourceInstance *inst : capture.active_instances) {
+                    if (inst && inst->source && inst->enabled) {
+                        obs_source_t *ref = obs_source_get_ref(inst->source);
                         if (ref) targets.push_back(ref);
+                    }
+                }
+                if (targets.empty() && capture.active_instances.empty()) {
+                    for (obs_source_t *src : capture.active_sources) {
+                        if (src) {
+                            obs_source_t *ref = obs_source_get_ref(src);
+                            if (ref) targets.push_back(ref);
+                        }
                     }
                 }
             }

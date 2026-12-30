@@ -140,30 +140,42 @@ final class OnDemandModuleManager {
 
     static void requestInstall(Context ctx, String moduleId, InstallCallback callback) {
         if (ctx == null || moduleId == null) {
-            if (callback != null) callback.onComplete(false, "Módulo inválido.");
+            if (callback != null) callback.onComplete(false, ObsLanguage.t(ctx,
+                "Módulo inválido.", "Módulo inválido.", "Invalid module."));
             return;
         }
         ModuleSpec spec = findSpec(moduleId);
         if (spec == null) {
-            if (callback != null) callback.onComplete(false, "Módulo desconocido: " + moduleId);
+            if (callback != null) callback.onComplete(false, ObsLanguage.t(ctx,
+                "Módulo desconocido: ", "Módulo desconhecido: ", "Unknown module: ") + moduleId);
             return;
         }
         final Context appCtx = ctx.getApplicationContext();
         if (isModuleReady(appCtx, moduleId)) {
-            if (callback != null) callback.onComplete(true, spec.label + " ya está listo para usar.");
+            if (callback != null) callback.onComplete(true, spec.label + ObsLanguage.t(appCtx,
+                " ya está listo para usar.", " já está pronto para uso.", " is already ready to use."));
             return;
         }
         if (!BuildConfig.OBS_DYNAMIC_FEATURES) {
             String msg = MODULE_NDI.equals(moduleId)
-                ? "Usa 'Instalar runtime NDI' para importar libndi.so en este APK."
-                : (spec.label + " no está empaquetado en esta compilación.");
+                ? ObsLanguage.t(appCtx,
+                    "Usa 'Instalar runtime NDI' para importar libndi.so en este APK.",
+                    "Use 'Instalar runtime NDI' para importar libndi.so neste APK.",
+                    "Use 'Install NDI runtime' to import libndi.so in this APK.")
+                : (spec.label + ObsLanguage.t(appCtx,
+                    " no está empaquetado en esta compilación.",
+                    " não está incluído nesta compilação.",
+                    " is not bundled in this build."));
             if (callback != null) callback.onComplete(false, msg);
             return;
         }
         try {
             final SplitInstallManager mgr = SplitInstallManagerFactory.create(appCtx);
             sActiveProgress.put(moduleId, 5);
-            sLastMessage.put(moduleId, "Solicitando descarga a Google Play...");
+            sLastMessage.put(moduleId, ObsLanguage.t(appCtx,
+                "Solicitando descarga a Google Play...",
+                "Solicitando download ao Google Play...",
+                "Requesting download from Google Play..."));
             final int[] sessionIdRef = new int[] { -1 };
             final SplitInstallStateUpdatedListener[] listenerRef = new SplitInstallStateUpdatedListener[1];
             listenerRef[0] = new SplitInstallStateUpdatedListener() {
@@ -176,23 +188,33 @@ final class OnDemandModuleManager {
                         long total = Math.max(1L, state.totalBytesToDownload());
                         int pct = (int) Math.min(99L, (state.bytesDownloaded() * 100L) / total);
                         sActiveProgress.put(moduleId, pct);
-                        sLastMessage.put(moduleId, "Descargando " + pct + "%...");
+                        sLastMessage.put(moduleId, ObsLanguage.t(appCtx,
+                            "Descargando " + pct + "%...",
+                            "Baixando " + pct + "%...",
+                            "Downloading " + pct + "%..."));
                     } else if (status == SplitInstallSessionStatus.INSTALLING) {
                         sActiveProgress.put(moduleId, 99);
-                        sLastMessage.put(moduleId, "Instalando módulo...");
+                        sLastMessage.put(moduleId, ObsLanguage.t(appCtx,
+                            "Instalando módulo...",
+                            "Instalando módulo...",
+                            "Installing module..."));
                     } else if (status == SplitInstallSessionStatus.INSTALLED) {
                         mgr.unregisterListener(listenerRef[0]);
                         sActiveProgress.remove(moduleId);
-                        sLastMessage.put(moduleId, "Instalado");
+                        sLastMessage.put(moduleId, ObsLanguage.t(appCtx, "Instalado", "Instalado", "Installed"));
                         try { SplitCompat.install(appCtx); } catch (Throwable ignored) {}
                         onModuleInstalled(appCtx, moduleId);
-                        if (callback != null) callback.onComplete(true, spec.label + " instalado correctamente.");
+                        if (callback != null) callback.onComplete(true, spec.label + ObsLanguage.t(appCtx,
+                            " instalado correctamente.", " instalado com sucesso.", " installed successfully."));
                     } else if (status == SplitInstallSessionStatus.FAILED || status == SplitInstallSessionStatus.CANCELED) {
                         mgr.unregisterListener(listenerRef[0]);
                         sActiveProgress.remove(moduleId);
                         String err = status == SplitInstallSessionStatus.CANCELED
-                            ? "Descarga cancelada."
-                            : ("No se pudo descargar " + spec.label + " (código " + state.errorCode() + ").");
+                            ? ObsLanguage.t(appCtx, "Descarga cancelada.", "Download cancelado.", "Download canceled.")
+                            : (ObsLanguage.t(appCtx,
+                                "No se pudo descargar " + spec.label + " (código " + state.errorCode() + ").",
+                                "Não foi possível baixar " + spec.label + " (código " + state.errorCode() + ").",
+                                "Could not download " + spec.label + " (code " + state.errorCode() + ")."));
                         sLastMessage.put(moduleId, err);
                         if (callback != null) callback.onComplete(false, err);
                     }
@@ -205,14 +227,20 @@ final class OnDemandModuleManager {
                 .addOnFailureListener(err -> {
                     mgr.unregisterListener(listenerRef[0]);
                     sActiveProgress.remove(moduleId);
-                    String msg = "Google Play no disponible para descargar " + spec.label + ": " + err.getMessage();
+                    String msg = ObsLanguage.t(appCtx,
+                        "Google Play no disponible para descargar " + spec.label + ": ",
+                        "Google Play indisponível para baixar " + spec.label + ": ",
+                        "Google Play unavailable to download " + spec.label + ": ") + err.getMessage();
                     sLastMessage.put(moduleId, msg);
                     Log.w(TAG, msg, err);
                     if (callback != null) callback.onComplete(false, msg);
                 });
         } catch (Throwable t) {
             sActiveProgress.remove(moduleId);
-            String msg = "Error iniciando descarga de " + spec.label + ": " + t.getMessage();
+            String msg = ObsLanguage.t(appCtx,
+                "Error iniciando descarga de " + spec.label + ": ",
+                "Erro ao iniciar download de " + spec.label + ": ",
+                "Error starting download for " + spec.label + ": ") + t.getMessage();
             sLastMessage.put(moduleId, msg);
             if (callback != null) callback.onComplete(false, msg);
         }

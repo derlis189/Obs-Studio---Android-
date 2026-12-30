@@ -2,6 +2,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/app_l10n.dart';
+
 const _channel = MethodChannel('org.obsandroid.port/studio');
 
 Future<void> showMobilePlugins(
@@ -70,7 +72,7 @@ class _MobilePluginsPanelState extends State<MobilePluginsPanel> {
       if (mounted) {
         setState(() {
           _state = const {'devices': <dynamic>[]};
-          _loadError = 'No se pudo cargar el estado de plugins locales.';
+          _loadError = tr('No se pudo cargar el estado de plugins locales.');
         });
       }
     }
@@ -191,33 +193,33 @@ class _ControlsState extends State<_Controls> {
           (!widget.scenes.contains(values['sceneA']) ||
               !widget.scenes.contains(values['sceneB']) ||
               values['sceneA'] == values['sceneB'])) {
-        throw 'Elige dos escenas diferentes.';
+        throw tr('Elige dos escenas diferentes.');
       }
       if (mode == 'voice' &&
           (!widget.audio.contains(values['inputA']) ||
               !widget.audio.contains(values['inputB']) ||
               values['inputA'] == values['inputB'])) {
-        throw 'Elige dos canales de audio diferentes.';
+        throw tr('Elige dos canales de audio diferentes.');
       }
       if (mode == 'midi') {
         int a = values['keyA'] ?? 60, b = values['keyB'] ?? 62;
         if (!devices.containsKey(values['device'])) {
-          throw 'Conecta un dispositivo MIDI y selecciona el puerto.';
+          throw tr('Conecta un dispositivo MIDI y selecciona el puerto.');
         }
         if (a == b || a < 0 || b < 0 || a > 127 || b > 127) {
-          throw 'Usa dos números distintos entre 0 y 127.';
+          throw tr('Usa dos números distintos entre 0 y 127.');
         }
       }
       if (mode == 'timer' &&
           ((values['seconds'] ?? 15) < 3 || (values['seconds'] ?? 15) > 3600)) {
-        throw 'Usa entre 3 y 3600 segundos.';
+        throw tr('Usa entre 3 y 3600 segundos.');
       }
       await _channel.invokeMethod('mobilePluginApply', {'config': values});
       if (!mounted) return;
       if (widget.embedded) {
         setState(() {
           busy = false;
-          notice = 'Configuración aplicada a esta sesión.';
+          notice = tr('Configuración aplicada a esta sesión.');
         });
       } else {
         Navigator.pop(context);
@@ -226,7 +228,9 @@ class _ControlsState extends State<_Controls> {
       if (mounted) {
         setState(() {
           busy = false;
-          error = e is PlatformException ? e.message ?? e.code : '$e';
+          error = e is PlatformException
+              ? trDynamic(e.message ?? e.code)
+              : '$e';
         });
       }
     }
@@ -234,11 +238,11 @@ class _ControlsState extends State<_Controls> {
 
   @override
   Widget build(BuildContext context) {
-    const modes = {
-      'off': 'Desactivado',
-      'timer': 'Temporizador',
-      'voice': 'Por nivel de voz',
-      'midi': 'MIDI',
+    final modes = {
+      'off': tr('Desactivado'),
+      'timer': tr('Temporizador'),
+      'voice': tr('Por nivel de voz'),
+      'midi': tr('MIDI'),
     };
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -252,10 +256,13 @@ class _ControlsState extends State<_Controls> {
           if (!widget.embedded)
             Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'Plugins y automatización',
-                    style: TextStyle(fontSize: 19, fontWeight: FontWeight.w600),
+                    tr('Plugins y automatización'),
+                    style: const TextStyle(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 IconButton(
@@ -267,46 +274,52 @@ class _ControlsState extends State<_Controls> {
           Expanded(
             child: ListView(
               children: [
-                const Text(
-                  'El director cambia la escena al aire. Se apaga al cerrar el estudio.',
+                Text(
+                  tr(
+                    'El director cambia la escena al aire. Se apaga al cerrar el estudio.',
+                  ),
                 ),
                 choice(
                   'mode',
-                  'Director móvil',
+                  tr('Director móvil'),
                   modes.keys.toList(),
                   names: modes,
                 ),
                 if (mode != 'off') ...[
-                  choice('sceneA', 'Escena A', widget.scenes),
-                  choice('sceneB', 'Escena B', widget.scenes),
+                  choice('sceneA', tr('Escena A'), widget.scenes),
+                  choice('sceneB', tr('Escena B'), widget.scenes),
                 ],
                 if (mode == 'timer')
                   number(
                     'seconds',
-                    'Alternar cada 3–3600 segundos',
+                    tr('Alternar cada 3–3600 segundos'),
                     15,
                     3,
                     3600,
                   ),
                 if (mode == 'voice') ...[
-                  const Text(
-                    'Usa dos micrófonos activos. El cambio requiere voz sostenida y una diferencia de 5 dB.',
+                  Text(
+                    tr(
+                      'Usa dos micrófonos activos. El cambio requiere voz sostenida y una diferencia de 5 dB.',
+                    ),
                   ),
-                  choice('inputA', 'Micrófono A', widget.audio),
-                  choice('inputB', 'Micrófono B', widget.audio),
+                  choice('inputA', tr('Micrófono A'), widget.audio),
+                  choice('inputB', tr('Micrófono B'), widget.audio),
                 ],
                 if (mode == 'midi') ...[
                   if (devices.isEmpty)
-                    const Text(
-                      'Conecta un controlador MIDI y vuelve a abrir el panel.',
+                    Text(
+                      tr(
+                        'Conecta un controlador MIDI y vuelve a abrir el panel.',
+                      ),
                     ),
                   choice(
                     'device',
-                    'Puerto MIDI',
+                    tr('Puerto MIDI'),
                     devices.keys.toList(),
                     names: devices,
                   ),
-                  const Text('Nota, programa o control MIDI (0–127).'),
+                  Text(tr('Nota, programa o control MIDI (0–127).')),
                   Row(
                     children: [
                       Expanded(child: number('keyA', 'A', 60, 0, 127)),
@@ -317,37 +330,47 @@ class _ControlsState extends State<_Controls> {
                 ],
                 toggle(
                   'alerts',
-                  'Avisos térmicos',
-                  'Avisa al subir el riesgo térmico sin modificar el bitrate.',
+                  tr('Avisos térmicos'),
+                  tr(
+                    'Avisa al subir el riesgo térmico sin modificar el bitrate.',
+                  ),
                 ),
                 toggle(
                   'reconnect',
-                  'Reconexión rápida SRT y RIST',
-                  'Reintenta una salida interrumpida cuando Android recupera la red.',
+                  tr('Reconexión rápida SRT y RIST'),
+                  tr(
+                    'Reintenta una salida interrumpida cuando Android recupera la red.',
+                  ),
                 ),
                 const Divider(),
-                const ListTile(
+                ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.closed_caption_outlined),
-                  title: Text('LocalVocal'),
+                  leading: const Icon(Icons.closed_caption_outlined),
+                  title: Text(tr('LocalVocal')),
                   subtitle: Text(
-                    'Crea una fuente Texto. En Filtros del micrófono agrega LocalVocal y elige esa fuente como destino.',
+                    tr(
+                      'Crea una fuente Texto. En Filtros del micrófono agrega LocalVocal y elige esa fuente como destino.',
+                    ),
                   ),
                 ),
-                const ListTile(
+                ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.tune),
-                  title: Text('Shader y monitor de audio'),
+                  leading: const Icon(Icons.tune),
+                  title: Text(tr('Shader y monitor de audio')),
                   subtitle: Text(
-                    'Agrega Filtro Shader GPU a una fuente de video o Monitor de Audio a una fuente de sonido.',
+                    tr(
+                      'Agrega Filtro Shader GPU a una fuente de video o Monitor de Audio a una fuente de sonido.',
+                    ),
                   ),
                 ),
-                const ListTile(
+                ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Icon(Icons.router_outlined),
-                  title: Text('Red y macros'),
+                  leading: const Icon(Icons.router_outlined),
+                  title: Text(tr('Red y macros')),
                   subtitle: Text(
-                    'SRTLA está en Herramientas de producción → Salidas. En Qt, abre Herramientas para las macros avanzadas y la salida OMT. Requiere módulos incluidos en la APK.',
+                    tr(
+                      'SRTLA está en Herramientas de producción → Salidas. En Qt, abre Herramientas para las macros avanzadas y la salida OMT. Requiere módulos incluidos en la APK.',
+                    ),
                   ),
                 ),
               ],
@@ -361,7 +384,7 @@ class _ControlsState extends State<_Controls> {
             width: double.infinity,
             child: FilledButton(
               onPressed: busy ? null : apply,
-              child: const Text('Aplicar a esta sesión'),
+              child: Text(tr('Aplicar a esta sesión')),
             ),
           ),
         ],

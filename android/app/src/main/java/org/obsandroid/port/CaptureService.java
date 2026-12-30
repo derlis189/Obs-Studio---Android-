@@ -361,6 +361,10 @@ public final class CaptureService extends Service {
     // Called only on the main looper. Never start a service just to update
     // a projection that Android may already have revoked.
     static void updateProjection(boolean video, boolean audio, int maxDim, boolean keep) {
+        updateProjection(video, audio, maxDim, keep, null);
+    }
+
+    static void updateProjection(boolean video, boolean audio, int maxDim, boolean keep, String playbackSpec) {
         CaptureService svc = instance;
         if (svc == null || svc.screen == null || !screenActive || nativeShutdownRequested) return;
         if (!video && !audio && !keep) {
@@ -369,7 +373,7 @@ public final class CaptureService extends Service {
         }
         screenProducing = video || audio;
         svc.screen.setVideoEnabled(video);
-        svc.screen.setAudioEnabled(audio);
+        svc.screen.setAudioEnabled(audio, playbackSpec);
         svc.screen.setMaxDimension(maxDim);
     }
 
@@ -1001,7 +1005,7 @@ public final class CaptureService extends Service {
                 }
             } else if (SCREEN_AUDIO.equals(action)) {
                 if (screenActive && screen != null) {
-                    screen.setAudioEnabled(intent.getBooleanExtra("audio", true));
+                    screen.setAudioEnabled(intent.getBooleanExtra("audio", true), intent.getStringExtra("playbackSpec"));
                     int maxDim = intent.getIntExtra("maxDim", 0);
                     if (maxDim >= 720) screen.setMaxDimension(maxDim);
                 }
@@ -1011,10 +1015,12 @@ public final class CaptureService extends Service {
                 Intent consent = intent.getParcelableExtra("consent");
                 if (consent == null) throw new IllegalArgumentException("A fresh MediaProjection consent is required");
                 final int resultCode = intent.getIntExtra("resultCode", 0);
+                final boolean captureVideo = intent.getBooleanExtra("video", true);
                 final boolean captureAudio = intent.getBooleanExtra("audio", false);
                 final int captureMaxDim = intent.getIntExtra("maxDim", 1920);
+                final String playbackSpec = intent.getStringExtra("playbackSpec");
                 screenActive = true;
-                screenProducing = true;
+                screenProducing = captureVideo || captureAudio;
                 try {
                     foreground();
                     final ScreenController[] ref = new ScreenController[1];
@@ -1033,13 +1039,13 @@ public final class CaptureService extends Service {
                                 boolean stillCurrent;
                                 synchronized (producerLock) { stillCurrent = (screen == ref[0]); }
                                 if (stillCurrent && screenActive && !nativeShutdownRequested) {
-                                    ref[0].start(resultCode, consent, captureAudio, captureMaxDim);
+                                    ref[0].start(resultCode, consent, captureVideo, captureAudio, captureMaxDim, playbackSpec);
                                     ScreenCaptureController.started();
                                 }
                             });
                         });
                     } else {
-                        ref[0].start(resultCode, consent, captureAudio, captureMaxDim);
+                        ref[0].start(resultCode, consent, captureVideo, captureAudio, captureMaxDim, playbackSpec);
                         ScreenCaptureController.started();
                     }
                 } catch (RuntimeException error) {

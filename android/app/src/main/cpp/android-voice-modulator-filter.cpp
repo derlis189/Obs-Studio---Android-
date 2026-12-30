@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-voice-modulator-filter.h"
+#include "android-native-i18n.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
 #endif
@@ -254,7 +255,7 @@ obs_properties_t *voice_properties(void *) {
   return props;
 }
 
-const char *voice_name(void *) { return "Modulador de voz"; }
+const char *voice_name(void *) { return NTR("Modulador de voz", "Modulador de voz", "Voice Modulator"); }
 
 } // namespace
 

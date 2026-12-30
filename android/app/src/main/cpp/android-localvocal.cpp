@@ -2,6 +2,7 @@
 // Mobile adaptation of LocalVocal's transcription filter and send_caption_to_source.
 // royshil/obs-localvocal 4905261e1d10f689c7d7cf26a46dab980ef7579d
 #include "android-audio-monitor.h"
+#include "android-native-i18n.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
 #endif
@@ -201,7 +202,7 @@ void android_localvocal_register() {
     i.id = "transcription_filter_audio_filter";
     i.type = OBS_SOURCE_TYPE_FILTER;
     i.output_flags = OBS_SOURCE_AUDIO;
-    i.get_name = [](void*) { return "LocalVocal · Subtítulos locales (Whisper Tiny)"; };
+    i.get_name = [](void*) { return NTR("LocalVocal · Subtítulos locales (Whisper Tiny)", "LocalVocal · Legendas locais (Whisper Tiny)", "LocalVocal · Local Captions (Whisper Tiny)"); };
     i.create = [](obs_data_t *s, obs_source_t*) -> void* { auto *f = new Caption; update(f,s); return f; };
     i.destroy = [](void *f) { delete static_cast<Caption*>(f); };
     i.update = update;

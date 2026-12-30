@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'package:flutter/material.dart';
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/obs_theme.dart';
 
@@ -93,7 +94,7 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
     final host = _hostCtrl.text.trim();
     final port = int.tryParse(_portCtrl.text.trim()) ?? 4455;
     if (host.isEmpty) {
-      setState(() => _error = 'Ingresá la IP de tu PC (ej. 192.168.1.50).');
+      setState(() => _error = tr('Ingresá la IP de tu PC (ej. 192.168.1.50).'));
       return;
     }
     setState(() {
@@ -109,11 +110,12 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
     if (res['ok'] == true) {
       Navigator.of(context).pop(true);
     } else {
+      final rawErr = res['error'] as String?;
       setState(() {
         _busy = false;
-        _error =
-            (res['error'] as String?) ??
-            'No se pudo conectar al OBS Studio del PC.';
+        _error = rawErr != null
+            ? trDynamic(rawErr)
+            : tr('No se pudo conectar al OBS Studio del PC.');
       });
     }
   }
@@ -148,8 +150,8 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
           Expanded(
             child: Text(
               widget.initialConnected
-                  ? 'Conectado a OBS de PC'
-                  : 'Conectar a OBS Studio de PC',
+                  ? tr('Conectado a OBS de PC')
+                  : tr('Conectar a OBS Studio de PC'),
               style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w800,
@@ -165,8 +167,16 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
         children: [
           Text(
             widget.initialConnected
-                ? 'Las escenas, fuentes, mezclador de audio, modo estudio, filtros y ajustes de tu OBS de PC (${widget.connectedHost}:${widget.connectedPort}${widget.connectedVersion.isNotEmpty ? " · OBS ${widget.connectedVersion}" : ""}) están integrados directamente en esta pantalla.'
-                : 'Al conectarte, las escenas, fuentes, mezclador de audio, modo estudio, filtros (comunes y de PC) y ajustes de tu OBS de PC aparecerán directamente dentro de OBS Studio en tu celular.',
+                ? tr(
+                    'Las escenas, fuentes, mezclador de audio, modo estudio, filtros y ajustes de tu OBS de PC ({endpoint}) están integrados directamente en esta pantalla.',
+                    {
+                      'endpoint':
+                          '${widget.connectedHost}:${widget.connectedPort}${widget.connectedVersion.isNotEmpty ? " · OBS ${widget.connectedVersion}" : ""}',
+                    },
+                  )
+                : tr(
+                    'Al conectarte, las escenas, fuentes, mezclador de audio, modo estudio, filtros (comunes y de PC) y ajustes de tu OBS de PC aparecerán directamente dentro de OBS Studio en tu celular.',
+                  ),
             style: TextStyle(fontSize: 12, color: _p.textMuted, height: 1.35),
           ),
           const SizedBox(height: 12),
@@ -179,7 +189,9 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
                 border: Border.all(color: _p.border),
               ),
               child: Text(
-                'En el PC: OBS Studio → Herramientas → Ajustes del servidor WebSocket → Habilitar servidor WebSocket (puerto 4455).',
+                tr(
+                  'En el PC: OBS Studio → Herramientas → Ajustes del servidor WebSocket → Habilitar servidor WebSocket (puerto 4455).',
+                ),
                 style: TextStyle(fontSize: 11.5, color: _p.textMuted),
               ),
             ),
@@ -218,11 +230,11 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
                   controller: _hostCtrl,
                   enabled: !_busy,
                   keyboardType: TextInputType.url,
-                  decoration: const InputDecoration(
-                    labelText: 'IP o host del PC',
+                  decoration: InputDecoration(
+                    labelText: tr('IP o host del PC'),
                     hintText: '192.168.1.50',
                     isDense: true,
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
               ),
@@ -233,10 +245,10 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
                   controller: _portCtrl,
                   enabled: !_busy,
                   keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Puerto',
+                  decoration: InputDecoration(
+                    labelText: tr('Puerto'),
                     isDense: true,
-                    border: OutlineInputBorder(),
+                    border: const OutlineInputBorder(),
                   ),
                 ),
               ),
@@ -248,7 +260,7 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
             enabled: !_busy,
             obscureText: _obscure,
             decoration: InputDecoration(
-              labelText: 'Contraseña WebSocket (opcional)',
+              labelText: tr('Contraseña WebSocket (opcional)'),
               isDense: true,
               border: const OutlineInputBorder(),
               suffixIcon: IconButton(
@@ -289,11 +301,11 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
             ),
             onPressed: _busy ? null : _disconnect,
             icon: const Icon(Icons.link_off_rounded, size: 16),
-            label: const Text('Desconectar y volver al celular'),
+            label: Text(tr('Desconectar y volver al celular')),
           ),
         TextButton(
           onPressed: _busy ? null : () => Navigator.of(context).pop(),
-          child: const Text('Cerrar'),
+          child: Text(tr('Cerrar')),
         ),
         FilledButton.icon(
           onPressed: _busy ? null : _connect,
@@ -307,7 +319,9 @@ class _PcRemoteConnectDialogState extends State<_PcRemoteConnectDialog> {
                   ),
                 )
               : const Icon(Icons.link_rounded, size: 16),
-          label: Text(widget.initialConnected ? 'Reconectar' : 'Conectar'),
+          label: Text(
+            widget.initialConnected ? tr('Reconectar') : tr('Conectar'),
+          ),
         ),
       ],
     );

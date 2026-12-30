@@ -34,6 +34,11 @@ final class ScreenController {
     private ImageReader reader;
     private AudioCaptureController audio;
     private int audioGeneration;
+    private volatile String playbackSpec = "7:0:1";
+    private String activePlaybackSpec = "";
+    private int playbackRetryAttempt;
+    private static final int MAX_PLAYBACK_RETRIES = 3;
+    private Runnable pendingPlaybackRetry;
     private volatile boolean videoEnabled = true;
     private volatile boolean audioEnabled;
     private volatile boolean stopped;
@@ -60,15 +65,21 @@ final class ScreenController {
         }
     }
     void start(int resultCode, Intent permission, boolean captureAudio) {
-        start(resultCode, permission, captureAudio, 1920);
+        start(resultCode, permission, true, captureAudio, 1920, "7:0:1");
     }
     void start(int resultCode, Intent permission, boolean captureAudio, int maxDim) {
+        start(resultCode, permission, true, captureAudio, maxDim, "7:0:1");
+    }
+    void start(int resultCode, Intent permission, boolean captureVideo, boolean captureAudio, int maxDim, String spec) {
         this.maxDimension = (maxDim >= 720 && maxDim <= 2560) ? maxDim : 1920;
-        audioEnabled = captureAudio;
+        this.videoEnabled = captureVideo;
+        this.audioEnabled = captureAudio;
+        this.playbackSpec = AudioCaptureController.normalizePlaybackSpec(spec);
+        final int initialCaptureKind = (!captureVideo && captureAudio) ? 3 : 2;
         thread.start(); handler = new Handler(thread.getLooper());
         EngineRuntime.EXECUTOR.execute(() -> {
             if (stopped) return;
-            if (!NativeBridge.enableCapture(2, true)) { stoppedCallback.run(); return; }
+            if (!NativeBridge.enableCapture(initialCaptureKind, true)) { stoppedCallback.run(); return; }
             postToHandler(() -> {
                 if (stopped) return;
                 try {
@@ -79,7 +90,11 @@ final class ScreenController {
                         @Override public void onCapturedContentResize(int width, int height) {
                             if (!stopped) {
                                 hasExplicitContentResize = true;
-                                resize(width, height);
+                                if (videoEnabled) resize(width, height);
+                                else {
+                                    lastRawWidth = width;
+                                    lastRawHeight = height;
+                                }
                             }
                         }
                         @Override public void onCapturedContentVisibilityChanged(boolean isVisible) {
@@ -95,7 +110,7 @@ final class ScreenController {
                                 @Override public void onDisplayAdded(int displayId) {}
                                 @Override public void onDisplayRemoved(int displayId) {}
                                 @Override public void onDisplayChanged(int displayId) {
-                                    if (stopped || displayId != Display.DEFAULT_DISPLAY) return;
+                                    if (stopped || displayId != Display.DEFAULT_DISPLAY || !videoEnabled) return;
                                     int[] dims = queryScreenDimensions();
                                     if (dims[0] > 0 && dims[1] > 0 &&
                                         (dims[0] != lastRawWidth || dims[1] != lastRawHeight)) {
@@ -106,10 +121,13 @@ final class ScreenController {
                             displayManager.registerDisplayListener(displayListener, handler);
                         }
                     }
-                    int[] dims = queryScreenDimensions();
-                    resize(dims[0], dims[1]);
+                    if (videoEnabled) {
+                        int[] dims = queryScreenDimensions();
+                        resize(dims[0], dims[1]);
+                    }
                     if (audioEnabled) updatePlaybackAudio(true);
-                    Log.i("ObsScreen", "MediaProjection started with new user consent; playbackAudio=" + captureAudio);
+                    Log.i("ObsScreen", "MediaProjection started with new user consent; video=" + videoEnabled
+                        + " playbackAudio=" + audioEnabled + " spec=" + playbackSpec);
                 } catch (Exception error) { Log.e("ObsScreen", "Projection start failed", error); stoppedCallback.run(); }
             });
         });
@@ -186,8 +204,9 @@ final class ScreenController {
         if (stopped || handler == null || videoEnabled == enabled) return;
         videoEnabled = enabled;
         postToHandler(() -> {
-            if (stopped || display == null || enabled != videoEnabled) return;
+            if (stopped || projection == null || enabled != videoEnabled) return;
             if (enabled) {
+                EngineRuntime.EXECUTOR.execute(() -> NativeBridge.enableCapture(2, true));
                 int w = lastRawWidth;
                 int h = lastRawHeight;
                 int[] dims = queryScreenDimensions();
@@ -198,13 +217,14 @@ final class ScreenController {
                     h = dims[1];
                 }
                 resize(w, h);
-            } else {
+            } else if (display != null) {
                 detachVideo();
             }
         });
     }
 
     private void detachVideo() {
+        if (display == null) return;
         try {
             display.setSurface(null);
             if (pump != null) pump.close();
@@ -322,39 +342,95 @@ final class ScreenController {
         maxDimension = clamped;
         if (stopped || handler == null) return;
         postToHandler(() -> {
-            if (!stopped && projection != null && lastRawWidth > 0 && lastRawHeight > 0) {
+            if (!stopped && videoEnabled && projection != null && lastRawWidth > 0 && lastRawHeight > 0) {
                 resize(lastRawWidth, lastRawHeight);
             }
         });
     }
     void setAudioEnabled(boolean enableAudio) {
+        setAudioEnabled(enableAudio, playbackSpec);
+    }
+    void setAudioEnabled(boolean enableAudio, String spec) {
         if (stopped || handler == null) return;
         audioEnabled = enableAudio;
+        if (spec != null && !spec.isEmpty()) {
+            playbackSpec = AudioCaptureController.normalizePlaybackSpec(spec);
+        }
         postToHandler(() -> updatePlaybackAudio(audioEnabled));
+    }
+
+    private void cancelPlaybackRetry() {
+        if (pendingPlaybackRetry != null && handler != null) {
+            handler.removeCallbacks(pendingPlaybackRetry);
+        }
+        pendingPlaybackRetry = null;
     }
 
     private void updatePlaybackAudio(boolean enable) {
         if (stopped || projection == null) return;
+        cancelPlaybackRetry();
         if (!enable) {
+            playbackRetryAttempt = 0;
             stopPlaybackAudio();
             return;
         }
-        if (audio != null) return;
-        int generation = ++audioGeneration;
-        audio = new AudioCaptureController(context, projection, "default", () -> postToHandler(() -> {
+        final String wantSpec = AudioCaptureController.normalizePlaybackSpec(playbackSpec);
+        if (audio != null && wantSpec.equals(activePlaybackSpec)) return;
+        if (audio != null) {
+            // Reconfigure live (e.g. usage filter, Stereo<->Mono, or exclude-self changed) without touching MediaProjection video.
+            stopPlaybackAudio(false);
+        }
+        final int generation = ++audioGeneration;
+        activePlaybackSpec = wantSpec;
+        audio = new AudioCaptureController(context, projection, wantSpec, () -> postToHandler(() -> {
             if (stopped || generation != audioGeneration) return;
-            Log.w("ObsScreen", "Playback audio unavailable; continuing MediaProjection video");
-            stopPlaybackAudio();
+            stopPlaybackAudio(false);
+            final int retryGeneration = audioGeneration;
+            if (audioEnabled && projection != null
+                    && !AudioCaptureController.isPlaybackMissingRecordAudio()
+                    && playbackRetryAttempt < MAX_PLAYBACK_RETRIES) {
+                long delayMs = 1000L << playbackRetryAttempt;
+                playbackRetryAttempt++;
+                Log.w("ObsScreen", "Playback audio interrupted; retrying in " + delayMs + "ms (attempt " + playbackRetryAttempt + ")");
+                Runnable retry = () -> {
+                    pendingPlaybackRetry = null;
+                    if (!stopped && audioEnabled && projection != null && retryGeneration == audioGeneration) {
+                        updatePlaybackAudio(true);
+                    }
+                };
+                pendingPlaybackRetry = retry;
+                if (handler != null) handler.postDelayed(retry, delayMs);
+                return;
+            }
+            if (!videoEnabled) {
+                Log.w("ObsScreen", "Audio-only MediaProjection playback capture failed; stopping projection cleanly");
+                stoppedCallback.run();
+            } else {
+                Log.w("ObsScreen", "Playback audio unavailable; continuing MediaProjection video");
+            }
         }));
         audio.start();
+        if (handler != null) {
+            handler.postDelayed(() -> {
+                if (!stopped && generation == audioGeneration && audio != null) {
+                    playbackRetryAttempt = 0;
+                }
+            }, 30000L);
+        }
     }
 
     private void stopPlaybackAudio() {
+        stopPlaybackAudio(true);
+    }
+
+    private void stopPlaybackAudio(boolean notifyDisable) {
+        cancelPlaybackRetry();
         ++audioGeneration;
+        activePlaybackSpec = "";
         if (audio == null) return;
         AudioCaptureController previous = audio;
         audio = null;
-        previous.stop();
+        previous.stop(notifyDisable);
     }
 
     void stop() {

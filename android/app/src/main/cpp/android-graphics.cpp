@@ -1,4 +1,5 @@
 #include "android-session-gate.h"
+#include "android-native-i18n.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-graphics.h"
 #include "android-rgba-frame.h"
@@ -917,7 +918,7 @@ obs_properties_t *bb_get_properties(void *)
 void *bb_create(obs_data_t *s, obs_source_t *src) { return gfx_create_common("bible", s, src); }
 
 // ---- 4b. Native FreeType-compatible Text Source (text_ft2_source / text_ft2_source_v2) ----
-const char *ft2_get_name(void *) { return "Texto (FreeType / Android)"; }
+const char *ft2_get_name(void *) { return NTR("Texto (FreeType / Android)", "Texto (FreeType / Android)", "Text (FreeType / Android)"); }
 void ft2_get_defaults(obs_data_t *s)
 {
     obs_data_t *font = obs_data_create();
@@ -1088,7 +1089,7 @@ struct ShapeMaskFilter {
     vec4 border_color{1.0f, 1.0f, 1.0f, 1.0f};
 };
 
-const char *mask_get_name(void *) { return "Mascara de Forma (Circulo / Redondeada / PIP)"; }
+const char *mask_get_name(void *) { return NTR("Mascara de Forma (Circulo / Redondeada / PIP)", "Máscara de Forma (Círculo / Arredondada / PIP)", "Shape Mask (Circle / Rounded / PiP)"); }
 
 void mask_update(void *data, obs_data_t *s)
 {
@@ -1468,7 +1469,7 @@ void android_graphics_register()
     perspective.id = "android_perspective_filter";
     perspective.type = OBS_SOURCE_TYPE_FILTER;
     perspective.output_flags = OBS_SOURCE_VIDEO;
-    perspective.get_name = [](void *) { return "Perspectiva 3D (Android)"; };
+    perspective.get_name = [](void *) { return NTR("Perspectiva 3D (Android)", "Perspectiva 3D (Android)", "3D Perspective (Android)"); };
     perspective.create = perspective_create;
     perspective.destroy = perspective_destroy;
     perspective.update = perspective_update;

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/tc_theme.dart';
 import 'tc_controls.dart';
@@ -90,10 +91,12 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
             : (16 / 9);
         final previewSceneName = state.previewScene.isNotEmpty
             ? state.previewScene
-            : (state.activeScene.isNotEmpty ? state.activeScene : 'Sin escena');
+            : (state.activeScene.isNotEmpty
+                  ? state.activeScene
+                  : tr('Sin escena'));
         final programSceneName = state.activeScene.isNotEmpty
             ? state.activeScene
-            : 'Sin escena';
+            : tr('Sin escena');
 
         final preview = CallbackShortcuts(
           bindings: _previewExpanded
@@ -121,7 +124,8 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
                   children: [
                     Expanded(
                       child: _StudioMonitor(
-                        label: 'PREVIEW',
+                        monitorKey: 'preview',
+                        label: tr('PREVIEW'),
                         accent: palette.statusReady,
                         sceneName: previewSceneName,
                         aspect: aspect,
@@ -140,7 +144,7 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
                                   Icons.close_fullscreen_rounded,
                                   size: 16,
                                 ),
-                                label: const Text('Listo'),
+                                label: Text(tr('Listo')),
                                 style: TextButton.styleFrom(
                                   foregroundColor: palette.statusReady,
                                   minimumSize: const Size(0, 28),
@@ -153,7 +157,9 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
                               )
                             : IconButton(
                                 key: const ValueKey('studio-preview-expand'),
-                                tooltip: 'Ampliar Preview para ajustar fuentes',
+                                tooltip: tr(
+                                  'Ampliar Preview para ajustar fuentes',
+                                ),
                                 onPressed: _openPreview,
                                 icon: const Icon(
                                   Icons.open_in_full_rounded,
@@ -189,7 +195,8 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
         );
 
         final program = _StudioMonitor(
-          label: 'PROGRAM',
+          monitorKey: 'program',
+          label: tr('PROGRAM'),
           accent: palette.liveRed,
           sceneName: programSceneName,
           aspect: aspect,
@@ -273,24 +280,26 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
           runSpacing: 6,
           children: [
             transitionButton(
-              label: 'CUT',
+              label: tr('CUT'),
               keyName: 'studio-cut',
               action: state.connected ? widget.onCut : null,
-              tooltip: 'Enviar Preview a Program con corte inmediato',
+              tooltip: tr('Enviar Preview a Program con corte inmediato'),
             ),
             transitionButton(
-              label: 'TAKE',
+              label: tr('TAKE'),
               keyName: 'studio-take',
               action: state.connected ? widget.onTake : null,
               primary: true,
-              tooltip:
-                  'Transición activa: ${state.transitionName} (${state.transitionDuration} ms)',
+              tooltip: tr('Transición activa: {name} ({duration} ms)', {
+                'name': tr(state.transitionName),
+                'duration': state.transitionDuration,
+              }),
             ),
             transitionButton(
-              label: state.transitionName,
+              label: tr(state.transitionName),
               keyName: 'studio-transition-picker',
               action: state.connected ? widget.onOpenTransitions : null,
-              tooltip: 'Cambiar transición y duración',
+              tooltip: tr('Cambiar transición y duración'),
             ),
           ],
         );
@@ -399,7 +408,7 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
       child: Row(
         children: [
           Text(
-            'FUENTES',
+            tr('FUENTES'),
             style: TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.w700,
@@ -410,7 +419,7 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
           Expanded(
             child: sources.isEmpty
                 ? Text(
-                    'Sin fuentes en esta escena',
+                    tr('Sin fuentes en esta escena'),
                     style: TextStyle(
                       fontSize: 11,
                       color: palette.textSecondary,
@@ -479,8 +488,8 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
               const SizedBox(width: 8),
               Tooltip(
                 message: allMuted
-                    ? 'Activar audio'
-                    : 'Silenciar pistas de audio',
+                    ? tr('Activar audio')
+                    : tr('Silenciar pistas de audio'),
                 child: isCompact
                     ? IconButton.filledTonal(
                         key: const ValueKey('studio-mic-mute'),
@@ -529,12 +538,12 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
                               : palette.textPrimary,
                           size: 18,
                         ),
-                        label: Text(allMuted ? 'MIC OFF' : 'MIC ON'),
+                        label: Text(allMuted ? tr('MIC OFF') : tr('MIC ON')),
                       ),
               ),
               const SizedBox(width: 6),
               Tooltip(
-                message: 'Mezclador de audio multicanal',
+                message: tr('Mezclador de audio multicanal'),
                 child: isCompact
                     ? IconButton.filledTonal(
                         key: const ValueKey('studio-audio-mixer-btn'),
@@ -575,7 +584,7 @@ class _ObsStudioWorkspaceState extends State<ObsStudioWorkspace> {
                           color: palette.accent,
                           size: 18,
                         ),
-                        label: const Text('MEZCLADOR'),
+                        label: Text(tr('MEZCLADOR')),
                       ),
               ),
             ],
@@ -693,6 +702,7 @@ class _StudioMonitorsLayout extends MultiChildLayoutDelegate {
 
 class _StudioMonitor extends StatelessWidget {
   const _StudioMonitor({
+    required this.monitorKey,
     required this.label,
     required this.sceneName,
     required this.aspect,
@@ -705,6 +715,7 @@ class _StudioMonitor extends StatelessWidget {
     this.resources,
   });
 
+  final String monitorKey;
   final String label;
   final String sceneName;
   final double aspect;
@@ -774,7 +785,7 @@ class _StudioMonitor extends StatelessWidget {
                       ),
                       if (onAir)
                         Text(
-                          '● ON AIR',
+                          '● ${tr('ON AIR')}',
                           style: TextStyle(
                             color: palette.liveRed,
                             fontSize: 9.5,
@@ -793,9 +804,7 @@ class _StudioMonitor extends StatelessWidget {
                     fit: StackFit.expand,
                     children: [
                       Container(
-                        key: ValueKey(
-                          'studio-monitor-canvas-${label.toLowerCase()}',
-                        ),
+                        key: ValueKey('studio-monitor-canvas-$monitorKey'),
                         foregroundDecoration: BoxDecoration(
                           border: Border.all(color: accent, width: 2),
                         ),
@@ -812,7 +821,7 @@ class _StudioMonitor extends StatelessWidget {
                         Positioned.fill(
                           child: Semantics(
                             button: true,
-                            label: 'Ampliar Preview para ajustar fuentes',
+                            label: tr('Ampliar Preview para ajustar fuentes'),
                             child: InkWell(
                               onTap: onTapCanvas,
                               splashColor: Colors.transparent,

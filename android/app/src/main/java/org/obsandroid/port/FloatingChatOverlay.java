@@ -143,7 +143,10 @@ public final class FloatingChatOverlay {
         layout.addView(urlInput);
 
         TextView alphaLabel = new TextView(act);
-        alphaLabel.setText("Opacidad del fondo: " + savedAlpha + "% (texto 100% nítido)");
+        alphaLabel.setText(ObsLanguage.t(act,
+            "Opacidad del fondo: " + savedAlpha + "% (texto 100% nítido)",
+            "Opacidade do fundo: " + savedAlpha + "% (texto 100% nítido)",
+            "Background opacity: " + savedAlpha + "% (100% sharp text)"));
         alphaLabel.setPadding(0, Math.round(10 * d), 0, Math.round(4 * d));
         layout.addView(alphaLabel);
 
@@ -152,7 +155,10 @@ public final class FloatingChatOverlay {
         alphaBar.setProgress(Math.max(0, Math.min(100, savedAlpha)));
         alphaBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                alphaLabel.setText("Opacidad del fondo: " + p + "% (texto 100% nítido)");
+                alphaLabel.setText(ObsLanguage.t(act,
+                    "Opacidad del fondo: " + p + "% (texto 100% nítido)",
+                    "Opacidade do fundo: " + p + "% (texto 100% nítido)",
+                    "Background opacity: " + p + "% (100% sharp text)"));
             }
             @Override public void onStartTrackingTouch(SeekBar sb) {}
             @Override public void onStopTrackingTouch(SeekBar sb) {}
@@ -160,13 +166,17 @@ public final class FloatingChatOverlay {
         layout.addView(alphaBar);
 
         TextView sizeLabel = new TextView(act);
-        sizeLabel.setText("Tamaño del panel");
+        sizeLabel.setText(ObsLanguage.t(act, "Tamaño del panel", "Tamanho do painel", "Panel size"));
         sizeLabel.setPadding(0, Math.round(10 * d), 0, Math.round(4 * d));
         layout.addView(sizeLabel);
 
         RadioGroup sizeGroup = new RadioGroup(act);
         sizeGroup.setOrientation(RadioGroup.HORIZONTAL);
-        String[] sizeNames = {"Pequeño", "Mediano", "Grande"};
+        String[] sizeNames = {
+            ObsLanguage.t(act, "Pequeño", "Pequeno", "Small"),
+            ObsLanguage.t(act, "Mediano", "Médio", "Medium"),
+            ObsLanguage.t(act, "Grande", "Grande", "Large")
+        };
         for (int i = 0; i < 3; i++) {
             RadioButton rb = new RadioButton(act);
             rb.setId(100 + i);
@@ -177,7 +187,7 @@ public final class FloatingChatOverlay {
         layout.addView(sizeGroup);
 
         TextView fontLabel = new TextView(act);
-        fontLabel.setText("Tamaño del texto: " + savedFontPx + " px");
+        fontLabel.setText(ObsLanguage.t(act, "Tamaño del texto: ", "Tamanho do texto: ", "Text size: ") + savedFontPx + " px");
         fontLabel.setPadding(0, Math.round(10 * d), 0, Math.round(4 * d));
         layout.addView(fontLabel);
 
@@ -186,7 +196,7 @@ public final class FloatingChatOverlay {
         fontBar.setProgress(Math.max(0, Math.min(40, savedFontPx - 8)));
         fontBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
-                fontLabel.setText("Tamaño del texto: " + (p + 8) + " px");
+                fontLabel.setText(ObsLanguage.t(act, "Tamaño del texto: ", "Tamanho do texto: ", "Text size: ") + (p + 8) + " px");
             }
             @Override public void onStartTrackingTouch(SeekBar sb) {}
             @Override public void onStopTrackingTouch(SeekBar sb) {}
@@ -194,24 +204,33 @@ public final class FloatingChatOverlay {
         layout.addView(fontBar);
 
         CheckBox secureCb = new CheckBox(act);
-        secureCb.setText("Usar FLAG_SECURE (en pantalla completa deja cuadro negro)");
+        secureCb.setText(ObsLanguage.t(act,
+            "Usar FLAG_SECURE (en pantalla completa deja cuadro negro)",
+            "Usar FLAG_SECURE (em tela cheia deixa quadro preto)",
+            "Use FLAG_SECURE (leaves a black box in full-screen capture)"));
         secureCb.setChecked(savedSecure);
         layout.addView(secureCb);
 
         TextView tip = new TextView(act);
-        tip.setText("Para que el chat NO salga en el directo NI deje cuadro negro: deja FLAG_SECURE desactivado y elige \"Una sola app\" (tu juego) al iniciar la captura de pantalla en Android 14+.");
+        tip.setText(ObsLanguage.t(act,
+            "Para que el chat NO salga en el directo NI deje cuadro negro: deja FLAG_SECURE desactivado y elige \"Una sola app\" (tu juego) al iniciar la captura de pantalla en Android 14+.",
+            "Para que o chat NÃO apareça na live NEM deixe quadro preto: deixe FLAG_SECURE desativado e escolha \"Um único app\" (seu jogo) ao iniciar a captura de tela no Android 14+.",
+            "So chat does NOT appear on stream OR leave a black box: leave FLAG_SECURE off and choose \"A single app\" (your game) when starting screen capture on Android 14+."));
         tip.setTextSize(12f);
         tip.setAlpha(0.8f);
         tip.setPadding(0, Math.round(8 * d), 0, 0);
         layout.addView(tip);
 
         AlertDialog.Builder b = new AlertDialog.Builder(act)
-            .setTitle("Chat Flotante (Modo Gaming)")
+            .setTitle(ObsLanguage.t(act, "Chat Flotante (Modo Gaming)", "Chat Flutuante (Modo Gaming)", "Floating Chat (Gaming Mode)"))
             .setView(layout)
-            .setPositiveButton(sShowing ? "Actualizar" : "Mostrar Chat", (dlg, which) -> {
+            .setPositiveButton(sShowing
+                ? ObsLanguage.t(act, "Actualizar", "Atualizar", "Update")
+                : ObsLanguage.t(act, "Mostrar Chat", "Mostrar Chat", "Show Chat"), (dlg, which) -> {
                 String url = urlInput.getText() != null ? urlInput.getText().toString().trim() : "";
                 if (url.isEmpty()) {
-                    Toast.makeText(act, "Ingresa una URL de chat", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(act, ObsLanguage.t(act,
+                        "Ingresa una URL de chat", "Informe uma URL de chat", "Enter a chat URL"), Toast.LENGTH_SHORT).show();
                     return;
                 }
                 if (!url.startsWith("http://") && !url.startsWith("https://")) {

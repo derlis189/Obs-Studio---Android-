@@ -164,6 +164,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
         mEngineExec.execute(() -> {
             try {
                 ObsApplication.ensureNativePreloaded();
+                ObsLanguage.get(this);
                 ObsHost.prepareObsAssets(this);
                 File files = getFilesDir();
                 File data = new File(files, "obs-data");
@@ -433,6 +434,13 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 mEngineExec.execute(() -> {
                     String resp = "{\"ok\":false}";
                     if (settingsJson != null) {
+                        try {
+                            org.json.JSONObject parsed = new org.json.JSONObject(settingsJson);
+                            String lang = parsed.optString("language", "");
+                            if (!lang.isEmpty()) {
+                                ObsLanguage.set(FlutterStudioActivity.this, lang, false);
+                            }
+                        } catch (Throwable ignored) {}
                         try {
                             String r = NativeBridge.flutterSaveSettings(settingsJson);
                             if (r != null && !r.isEmpty()) resp = r;
@@ -800,14 +808,42 @@ public final class FlutterStudioActivity extends FlutterActivity {
             }
 
             case "switchToQt":
-                if (mSwitchingMode) { result.error("busy", "Ya se está cambiando la interfaz", null); break; }
+                if (mSwitchingMode) {
+                    result.error("busy", ObsLanguage.t(this,
+                        "Ya se está cambiando la interfaz",
+                        "A interface já está sendo alterada",
+                        "Interface is already switching"), null);
+                    break;
+                }
                 if (!OnDemandModuleManager.isModuleReady(this, OnDemandModuleManager.MODULE_QT)) {
-                    result.error("module_missing", "El módulo Escritorio (Qt) aún no está descargado. Descárgalo desde Ajustes → Módulos bajo demanda.", null);
+                    result.error("module_missing", ObsLanguage.t(this,
+                        "El módulo Escritorio (Qt) aún no está descargado. Descárgalo desde Ajustes → Módulos bajo demanda.",
+                        "O módulo Desktop (Qt) ainda não foi baixado. Baixe-o em Configurações → Módulos sob demanda.",
+                        "The Desktop (Qt) module is not downloaded yet. Download it from Settings → On-demand modules."), null);
                     break;
                 }
                 mSwitchingMode = true;
                 shutdownAndSwitchToMode("qt", result);
                 break;
+
+            case "getLanguage": {
+                result.success(ObsLanguage.get(this));
+                break;
+            }
+
+            case "setLanguage": {
+                final String rawLang = call.argument("language");
+                final String norm = ObsLanguage.set(this, rawLang, true);
+                mEngineExec.execute(() -> {
+                    try {
+                        NativeBridge.flutterSetLanguage(norm);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "flutterSetLanguage failed: " + t.getMessage());
+                    }
+                });
+                result.success(norm);
+                break;
+            }
 
             case "getDefaultUiMode": {
                 SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
@@ -832,6 +868,7 @@ public final class FlutterStudioActivity extends FlutterActivity {
                 Boolean dockArg = call.argument("operatorDock");
                 Number previewEdgeArg = call.argument("previewMaxEdge");
                 Boolean hotkeysArg = call.argument("hotkeysEnabled");
+                String langArg = call.argument("language");
                 if (tcThemeArg != null || dockArg != null || previewEdgeArg != null || hotkeysArg != null) {
                     SharedPreferences.Editor ed = prefs.edit();
                     if (tcThemeArg != null && !tcThemeArg.isEmpty()) {
@@ -850,11 +887,22 @@ public final class FlutterStudioActivity extends FlutterActivity {
                     }
                     ed.apply();
                 }
+                if (langArg != null && !langArg.isEmpty()) {
+                    final String normLang = ObsLanguage.set(this, langArg, true);
+                    mEngineExec.execute(() -> {
+                        try {
+                            NativeBridge.flutterSetLanguage(normLang);
+                        } catch (Throwable t) {
+                            Log.w(TAG, "flutterSetLanguage (uiPrefs) failed: " + t.getMessage());
+                        }
+                    });
+                }
                 Map<String, Object> out = new HashMap<>();
                 out.put("tcTheme", prefs.getString("tc_ui_theme", "dark"));
                 out.put("operatorDock", prefs.getBoolean("tc_operator_dock", true));
                 out.put("previewMaxEdge", prefs.getInt("tc_preview_max_edge", 1920));
                 out.put("hotkeysEnabled", prefs.getBoolean("tc_hw_hotkeys", true));
+                out.put("language", ObsLanguage.get(this));
                 result.success(out);
                 break;
             }

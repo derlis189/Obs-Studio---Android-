@@ -517,9 +517,23 @@ struct DirectSettings {
     uint32_t sampleRate = 48000;
     std::string channels = "Stereo";
     std::string themeId = "com.obsproject.Yami.Default";
+    std::string language = "es-ES";
     bool advancedOutput = false;
 };
 DirectSettings g_cfg;
+
+static std::string normalize_language_code(const char *raw)
+{
+    if (!raw || !*raw) return "es-ES";
+    std::string s(raw);
+    for (char &c : s) {
+        if (c == '_') c = '-';
+        else c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    if (s.rfind("pt", 0) == 0) return "pt-BR";
+    if (s.rfind("en", 0) == 0) return "en-US";
+    return "es-ES";
+}
 
 std::string j2s(JNIEnv *env, jstring s)
 {
@@ -654,6 +668,8 @@ void load_profile_and_service_config()
         if (sname && *sname) g_scene_collection_name = sname;
         const char *thm = config_get_string(userCfg, "Appearance", "Theme");
         if (thm && *thm) g_cfg.themeId = thm;
+        const char *lang = config_get_string(userCfg, "General", "Language");
+        if (lang && *lang) g_cfg.language = normalize_language_code(lang);
         config_close(userCfg);
     }
 
@@ -834,6 +850,23 @@ void save_theme_config()
         config_save_safe(userCfg, "tmp", nullptr);
         config_close(userCfg);
     }
+}
+
+bool save_language_config()
+{
+    // Save Language into user.ini [General] Language so Qt Escritorio & Flutter share the exact OBS Studio language
+    const std::string norm = normalize_language_code(g_cfg.language.c_str());
+    g_cfg.language = norm;
+    ensure_dir_recursive(obs_config_root());
+    config_t *userCfg = nullptr;
+    std::string userIni = obs_config_root() + "/user.ini";
+    if (config_open(&userCfg, userIni.c_str(), CONFIG_OPEN_ALWAYS) == CONFIG_SUCCESS && userCfg) {
+        config_set_string(userCfg, "General", "Language", norm.c_str());
+        const bool ok = config_save_safe(userCfg, "tmp", nullptr) == CONFIG_SUCCESS;
+        config_close(userCfg);
+        return ok;
+    }
+    return false;
 }
 
 // Writes only the basic.ini keys the user changed in Flutter, into the output mode Qt uses.
@@ -2425,6 +2458,7 @@ std::string build_direct_settings_json_locked()
     obs_data_set_int(j, "sampleRate", g_cfg.sampleRate);
     obs_data_set_string(j, "channels", g_cfg.channels.c_str());
     obs_data_set_string(j, "theme", g_cfg.themeId.c_str());
+    obs_data_set_string(j, "language", g_cfg.language.c_str());
     obs_data_t *profilesObj = obs_data_create();
     for (const auto &kv : g_cfg.streamProfiles) {
         if (kv.first.empty() || (kv.second.server.empty() && kv.second.key.empty())) continue;
@@ -3472,8 +3506,13 @@ Java_org_obsandroid_port_NativeBridge_flutterStartEngine(JNIEnv *env, jclass,
     std::string cfgRoot = obs_config_root();
     ensure_dir_recursive(cfgRoot);
     const bool reusingEngine = obs_initialized();
-    if (!reusingEngine && !obs_startup("es-ES", cfgRoot.c_str(), nullptr))
+    const std::string activeLang = normalize_language_code(g_cfg.language.c_str());
+    g_cfg.language = activeLang;
+    if (!reusingEngine && !obs_startup(activeLang.c_str(), cfgRoot.c_str(), nullptr))
         return JNI_FALSE;
+    if (reusingEngine) {
+        obs_set_locale(activeLang.c_str());
+    }
 
     if (!reusingEngine) {
         obs_audio_info ai{};
@@ -3690,6 +3729,9 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, j
     if (obs_data_has_user_value(req, "sampleRate")) g_cfg.sampleRate = uint32_t(obs_data_get_int(req, "sampleRate"));
     if (obs_data_has_user_value(req, "channels")) g_cfg.channels = obs_data_get_string(req, "channels");
     if (obs_data_has_user_value(req, "theme")) g_cfg.themeId = obs_data_get_string(req, "theme");
+    if (obs_data_has_user_value(req, "language")) {
+        g_cfg.language = normalize_language_code(obs_data_get_string(req, "language"));
+    }
 
     uint32_t newBW = obs_data_has_user_value(req, "baseW") ? uint32_t(obs_data_get_int(req, "baseW")) : g_cfg.baseW;
     uint32_t newBH = obs_data_has_user_value(req, "baseH") ? uint32_t(obs_data_get_int(req, "baseH")) : g_cfg.baseH;
@@ -3761,10 +3803,27 @@ Java_org_obsandroid_port_NativeBridge_flutterSaveSettings(JNIEnv *env, jclass, j
     ensure_dir_recursive(profile_dir_path());
     save_basic_config(previousConfig);
     if (g_cfg.themeId != previousConfig.themeId) save_theme_config();
+    if (g_cfg.language != previousConfig.language) {
+        save_language_config();
+        if (obs_initialized()) obs_set_locale(g_cfg.language.c_str());
+    }
     save_stream_profiles_config();
     save_profile_and_service_config();
 
     return env->NewStringUTF("{\"ok\":true}");
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_flutterSetLanguage(JNIEnv *env, jclass, jstring jLang)
+{
+    std::lock_guard<std::recursive_mutex> lock(g_fe_mutex);
+    const std::string raw = j2s(env, jLang);
+    g_cfg.language = normalize_language_code(raw.c_str());
+    const bool saved = !g_files_dir.empty() ? save_language_config() : true;
+    if (obs_initialized()) {
+        obs_set_locale(g_cfg.language.c_str());
+    }
+    return saved ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

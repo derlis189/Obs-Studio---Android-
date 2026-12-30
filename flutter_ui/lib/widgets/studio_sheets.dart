@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'package:flutter/material.dart';
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../services/stream_platforms.dart';
 import '../theme/obs_theme.dart';
@@ -107,9 +108,9 @@ Future<void> showMultistreamGoLiveSheet({
             platformId: cfg.platform,
           );
           final String mainSubtitle = cfg.server.isEmpty
-              ? 'Sin servidor configurado (toca editar para cargar)'
+              ? tr('Sin servidor configurado (toca editar para cargar)')
               : (mainValidation != null
-                    ? 'Falta completar configuración (toca editar)'
+                    ? tr('Falta completar configuración (toca editar)')
                     : '${cfg.server} · ${cfg.vBitrate} kbps');
 
           return keyboardSafeSheetFrame(
@@ -131,7 +132,7 @@ Future<void> showMultistreamGoLiveSheet({
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Transmitir / Multistreaming',
+                          tr('Transmitir / Multistreaming'),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -163,9 +164,9 @@ Future<void> showMultistreamGoLiveSheet({
                                 await reload();
                               },
                         icon: const Icon(Icons.add_rounded, size: 15),
-                        label: const Text(
-                          'Destino',
-                          style: TextStyle(fontSize: 11.5),
+                        label: Text(
+                          tr('Destino'),
+                          style: const TextStyle(fontSize: 11.5),
                         ),
                       ),
                       IconButton(
@@ -180,7 +181,9 @@ Future<void> showMultistreamGoLiveSheet({
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Seleccioná una o varias plataformas para transmitir en simultáneo (sincronizado con Escritorio):',
+                    tr(
+                      'Seleccioná una o varias plataformas para transmitir en simultáneo (sincronizado con Escritorio):',
+                    ),
                     style: TextStyle(fontSize: 11.5, color: palette.textMuted),
                   ),
                   if (sheetError != null && sheetError!.isNotEmpty) ...[
@@ -210,7 +213,7 @@ Future<void> showMultistreamGoLiveSheet({
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  formatStreamError(sheetError!).title,
+                                  trDynamic(formatStreamError(sheetError!).title),
                                   style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w800,
@@ -219,7 +222,9 @@ Future<void> showMultistreamGoLiveSheet({
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  formatStreamError(sheetError!).message,
+                                  trDynamic(
+                                    formatStreamError(sheetError!).message,
+                                  ),
                                   style: TextStyle(
                                     fontSize: 11.5,
                                     color: palette.text,
@@ -227,7 +232,7 @@ Future<void> showMultistreamGoLiveSheet({
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  formatStreamError(sheetError!).hint,
+                                  trDynamic(formatStreamError(sheetError!).hint),
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     color: palette.textMuted,
@@ -267,7 +272,9 @@ Future<void> showMultistreamGoLiveSheet({
                     checked: checkMain,
                     active: liveState.streaming,
                     reconnecting: liveState.reconnecting,
-                    title: 'Principal · ${_friendlyPlatform(cfg.platform)}',
+                    title: tr('Principal · {platform}', {
+                      'platform': _friendlyPlatform(cfg.platform),
+                    }),
                     subtitle: mainSubtitle,
                     errorText: liveState.streamError.trim().isNotEmpty
                         ? liveState.streamError.trim()
@@ -293,8 +300,12 @@ Future<void> showMultistreamGoLiveSheet({
                         ? null
                         : () async {
                             if (!liveState.streaming && mainValidation != null) {
-                              setSheet(() => sheetError = 'Principal: $mainValidation');
-                              onSnack(mainValidation, isError: true);
+                              setSheet(
+                                () => sheetError = tr('Principal: {error}', {
+                                  'error': trDynamic(mainValidation),
+                                }),
+                              );
+                              onSnack(trDynamic(mainValidation), isError: true);
                               return;
                             }
                             setSheet(() {
@@ -325,8 +336,10 @@ Future<void> showMultistreamGoLiveSheet({
                             if (ctx.mounted) setSheet(() => busy = false);
                             if (!res.ok) {
                               final msg = res.error.isNotEmpty
-                                  ? res.error
-                                  : 'No se pudo iniciar la transmisión principal.';
+                                  ? trDynamic(res.error)
+                                  : tr(
+                                      'No se pudo iniciar la transmisión principal.',
+                                    );
                               if (ctx.mounted) setSheet(() => sheetError = msg);
                               onSnack(msg, isError: true);
                             } else if (starting &&
@@ -350,7 +363,7 @@ Future<void> showMultistreamGoLiveSheet({
                       title: target.name,
                       subtitle: target.server.isNotEmpty
                           ? '${target.server} · ${target.bitrate} kbps'
-                          : 'Sin servidor configurado (toca editar)',
+                          : tr('Sin servidor configurado (toca editar)'),
                       errorText: target.lastError.trim().isNotEmpty
                           ? target.lastError.trim()
                           : null,
@@ -377,10 +390,10 @@ Future<void> showMultistreamGoLiveSheet({
                                   allowSrtAndWhip: false,
                                 );
                                 if (vErr != null) {
-                                  setSheet(
-                                    () => sheetError = '${target.name}: $vErr',
-                                  );
-                                  onSnack('${target.name}: $vErr', isError: true);
+                                  final errText =
+                                      '${target.name}: ${trDynamic(vErr)}';
+                                  setSheet(() => sheetError = errText);
+                                  onSnack(errText, isError: true);
                                   return;
                                 }
                               }
@@ -405,8 +418,10 @@ Future<void> showMultistreamGoLiveSheet({
                               if (ctx.mounted) setSheet(() => busy = false);
                               if (!res.ok) {
                                 final msg = res.error.isNotEmpty
-                                    ? res.error
-                                    : 'No se pudo iniciar ${target.name}.';
+                                    ? trDynamic(res.error)
+                                    : tr('No se pudo iniciar {name}.', {
+                                        'name': target.name,
+                                      });
                                 if (ctx.mounted) setSheet(() => sheetError = msg);
                                 onSnack(msg, isError: true);
                               }
@@ -419,10 +434,10 @@ Future<void> showMultistreamGoLiveSheet({
                     checked: checkVertical,
                     active: ms.vertical.active,
                     reconnecting: ms.vertical.reconnecting,
-                    title: 'Salida Vertical (Reels / TikTok / Shorts)',
+                    title: tr('Salida Vertical (Reels / TikTok / Shorts)'),
                     subtitle: ms.vertical.configured
                         ? '${ms.vertical.server} · ${ms.vertical.bitrate} kbps'
-                        : 'No configurada (toca editar para configurar)',
+                        : tr('No configurada (toca editar para configurar)'),
                     errorText: ms.vertical.lastError.trim().isNotEmpty
                         ? ms.vertical.lastError.trim()
                         : null,
@@ -448,10 +463,11 @@ Future<void> showMultistreamGoLiveSheet({
                                 allowSrtAndWhip: false,
                               );
                               if (vErr != null) {
-                                setSheet(
-                                  () => sheetError = 'Vertical 9:16: $vErr',
-                                );
-                                onSnack('Vertical 9:16: $vErr', isError: true);
+                                final errText = tr('Vertical 9:16: {error}', {
+                                  'error': trDynamic(vErr),
+                                });
+                                setSheet(() => sheetError = errText);
+                                onSnack(errText, isError: true);
                                 return;
                               }
                             }
@@ -475,8 +491,8 @@ Future<void> showMultistreamGoLiveSheet({
                             if (ctx.mounted) setSheet(() => busy = false);
                             if (!res.ok) {
                               final msg = res.error.isNotEmpty
-                                  ? res.error
-                                  : 'No se pudo iniciar la salida Vertical.';
+                                  ? trDynamic(res.error)
+                                  : tr('No se pudo iniciar la salida Vertical.');
                               if (ctx.mounted) setSheet(() => sheetError = msg);
                               onSnack(msg, isError: true);
                             }
@@ -503,16 +519,16 @@ Future<void> showMultistreamGoLiveSheet({
                                     await onStateChanged();
                                     if (ctx.mounted) Navigator.pop(ctx);
                                     onSnack(
-                                      'Todas las transmisiones detenidas',
+                                      tr('Todas las transmisiones detenidas'),
                                     );
                                   },
                             icon: const Icon(
                               Icons.stop_circle_rounded,
                               size: 17,
                             ),
-                            label: const Text(
-                              'Detener todo',
-                              style: TextStyle(fontSize: 12),
+                            label: Text(
+                              tr('Detener todo'),
+                              style: const TextStyle(fontSize: 12),
                             ),
                           ),
                         ),
@@ -545,8 +561,12 @@ Future<void> showMultistreamGoLiveSheet({
                                       selectedTargets.isEmpty &&
                                       !wantVert) {
                                     final msg = mainValidation != null
-                                        ? 'Principal: $mainValidation'
-                                        : 'Marca al menos un destino inactivo (o configura Principal con el botón editar).';
+                                        ? tr('Principal: {error}', {
+                                            'error': trDynamic(mainValidation),
+                                          })
+                                        : tr(
+                                            'Marca al menos un destino inactivo (o configura Principal con el botón editar).',
+                                          );
                                     setSheet(() => sheetError = msg);
                                     onSnack(msg, isError: true);
                                     return;
@@ -561,7 +581,11 @@ Future<void> showMultistreamGoLiveSheet({
 
                                   if (wantMain) {
                                     if (mainValidation != null) {
-                                      errors.add('Principal: $mainValidation');
+                                      errors.add(
+                                        tr('Principal: {error}', {
+                                          'error': trDynamic(mainValidation),
+                                        }),
+                                      );
                                     } else {
                                       final r = await bridge.executeAction({
                                         'action': 'start_stream',
@@ -576,7 +600,13 @@ Future<void> showMultistreamGoLiveSheet({
                                         started++;
                                       } else {
                                         errors.add(
-                                          'Principal: ${r.error.isNotEmpty ? r.error : "No se pudo iniciar la transmisión."}',
+                                          tr('Principal: {error}', {
+                                            'error': r.error.isNotEmpty
+                                                ? trDynamic(r.error)
+                                                : tr(
+                                                    'No se pudo iniciar la transmisión.',
+                                                  ),
+                                          }),
                                         );
                                       }
                                     }
@@ -588,7 +618,9 @@ Future<void> showMultistreamGoLiveSheet({
                                       allowSrtAndWhip: false,
                                     );
                                     if (vErr != null) {
-                                      errors.add('${t.name}: $vErr');
+                                      errors.add(
+                                        '${t.name}: ${trDynamic(vErr)}',
+                                      );
                                       continue;
                                     }
                                     final r = await bridge.multistreamAction({
@@ -598,9 +630,10 @@ Future<void> showMultistreamGoLiveSheet({
                                     if (r.ok) {
                                       started++;
                                     } else {
-                                      errors.add(
-                                        '${t.name}: ${r.error.isNotEmpty ? r.error : "No se pudo iniciar."}',
-                                      );
+                                      final errMsg = r.error.isNotEmpty
+                                          ? trDynamic(r.error)
+                                          : tr('No se pudo iniciar.');
+                                      errors.add('${t.name}: $errMsg');
                                     }
                                   }
                                   if (wantVert) {
@@ -610,7 +643,11 @@ Future<void> showMultistreamGoLiveSheet({
                                       allowSrtAndWhip: false,
                                     );
                                     if (vErr != null) {
-                                      errors.add('Vertical: $vErr');
+                                      errors.add(
+                                        tr('Vertical: {error}', {
+                                          'error': trDynamic(vErr),
+                                        }),
+                                      );
                                     } else {
                                       final r = await bridge.multistreamAction({
                                         'action': 'start_vertical',
@@ -619,7 +656,11 @@ Future<void> showMultistreamGoLiveSheet({
                                         started++;
                                       } else {
                                         errors.add(
-                                          'Vertical: ${r.error.isNotEmpty ? r.error : "No se pudo iniciar."}',
+                                          tr('Vertical: {error}', {
+                                            'error': r.error.isNotEmpty
+                                                ? trDynamic(r.error)
+                                                : tr('No se pudo iniciar.'),
+                                          }),
                                         );
                                       }
                                     }
@@ -650,7 +691,10 @@ Future<void> showMultistreamGoLiveSheet({
                                   } else if (started > 0) {
                                     if (ctx.mounted) Navigator.pop(ctx);
                                     onSnack(
-                                      'Conectando transmisión en $started destino(s)...',
+                                      tr(
+                                        'Conectando transmisión en {count} destino(s)...',
+                                        {'count': started},
+                                      ),
                                     );
                                   }
                                 },
@@ -665,7 +709,9 @@ Future<void> showMultistreamGoLiveSheet({
                                 )
                               : const Icon(Icons.sensors_rounded, size: 17),
                           label: Text(
-                            busy ? 'Conectando...' : 'INICIAR SELECCIONADOS',
+                            busy
+                                ? tr('Conectando...')
+                                : tr('INICIAR SELECCIONADOS'),
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w800,
@@ -687,7 +733,7 @@ Future<void> showMultistreamGoLiveSheet({
 
 String _friendlyPlatform(String id) {
   for (final p in kStreamPlatforms) {
-    if (p.id == id) return p.label;
+    if (p.id == id) return trDynamic(p.label);
   }
   return 'RTMP';
 }
@@ -774,7 +820,7 @@ Widget _destinationCard({
                         borderRadius: BorderRadius.circular(3),
                       ),
                       child: Text(
-                        reconnecting ? 'RECON...' : 'EN VIVO',
+                        reconnecting ? tr('RECON...') : tr('EN VIVO'),
                         style: const TextStyle(
                           fontSize: 9.5,
                           fontWeight: FontWeight.w800,
@@ -795,7 +841,7 @@ Widget _destinationCard({
               if (hasError) ...[
                 const SizedBox(height: 3),
                 Text(
-                  errorText,
+                  trDynamic(errorText),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -810,13 +856,13 @@ Widget _destinationCard({
         ),
         IconButton(
           visualDensity: VisualDensity.compact,
-          tooltip: 'Editar',
+          tooltip: tr('Editar'),
           onPressed: onEdit,
           icon: Icon(Icons.edit_rounded, size: 17, color: palette.textMuted),
         ),
         IconButton(
           visualDensity: VisualDensity.compact,
-          tooltip: active ? 'Detener' : 'Iniciar solo este',
+          tooltip: active ? tr('Detener') : tr('Iniciar solo este'),
           onPressed: onToggleSingle,
           icon: Icon(
             active ? Icons.stop_circle_rounded : Icons.play_arrow_rounded,
@@ -869,9 +915,9 @@ Future<void> _showEditMainStreamDialog({
             horizontal: 20,
             vertical: 12,
           ),
-          title: const Text(
-            'Emisión principal',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+          title: Text(
+            tr('Emisión principal'),
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -900,7 +946,7 @@ Future<void> _showEditMainStreamDialog({
                                 )
                               : null,
                           label: Text(
-                            p.label,
+                            trDynamic(p.label),
                             style: const TextStyle(fontSize: 11),
                           ),
                           selected: selected,
@@ -935,7 +981,9 @@ Future<void> _showEditMainStreamDialog({
               ),
               const SizedBox(height: 6),
               Text(
-                'Cada plataforma aparece vacía la primera vez y se guarda automáticamente al cargar sus datos.',
+                tr(
+                  'Cada plataforma aparece vacía la primera vez y se guarda automáticamente al cargar sus datos.',
+                ),
                 style: TextStyle(fontSize: 10.5, color: palette.textMuted),
               ),
               const SizedBox(height: 10),
@@ -946,8 +994,8 @@ Future<void> _showEditMainStreamDialog({
                 enableSuggestions: false,
                 onChanged: (_) => setD(() => dialogError = null),
                 decoration: InputDecoration(
-                  labelText: 'Servidor RTMP / RTMPS / SRT',
-                  hintText: preset.serverHint,
+                  labelText: tr('Servidor RTMP / RTMPS / SRT'),
+                  hintText: trDynamic(preset.serverHint),
                 ),
               ),
               if (srvCtrl.text.trim().isEmpty && preset.hasOfficialServer)
@@ -972,7 +1020,9 @@ Future<void> _showEditMainStreamDialog({
                     }),
                     icon: const Icon(Icons.bolt_rounded, size: 14),
                     label: Text(
-                      'Usar servidor oficial de ${preset.label}',
+                      tr('Usar servidor oficial de {platform}', {
+                        'platform': trDynamic(preset.label),
+                      }),
                       style: const TextStyle(fontSize: 11),
                     ),
                   ),
@@ -986,8 +1036,8 @@ Future<void> _showEditMainStreamDialog({
                 enableSuggestions: false,
                 onChanged: (_) => setD(() => dialogError = null),
                 decoration: InputDecoration(
-                  labelText: 'Clave de emisión',
-                  hintText: 'Pega tu clave de stream aquí',
+                  labelText: tr('Clave de emisión'),
+                  hintText: tr('Pega tu clave de stream aquí'),
                   suffixIcon: IconButton(
                     icon: Icon(
                       obscure
@@ -1002,7 +1052,7 @@ Future<void> _showEditMainStreamDialog({
               if (dialogError != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  dialogError!,
+                  trDynamic(dialogError!),
                   style: TextStyle(fontSize: 11.5, color: palette.liveRed),
                 ),
               ],
@@ -1018,11 +1068,11 @@ Future<void> _showEditMainStreamDialog({
                   profiles.remove(plat);
                   dialogError = null;
                 }),
-                child: const Text('Limpiar'),
+                child: Text(tr('Limpiar')),
               ),
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
+              child: Text(tr('Cancelar')),
             ),
             FilledButton(
               key: const ValueKey('main-stream-save-btn'),
@@ -1039,14 +1089,15 @@ Future<void> _showEditMainStreamDialog({
                 if (!ctx.mounted) return;
                 if (!ok) {
                   setD(
-                    () => dialogError =
-                        'No se pudo guardar la configuración en el perfil OBS.',
+                    () => dialogError = tr(
+                      'No se pudo guardar la configuración en el perfil OBS.',
+                    ),
                   );
                   return;
                 }
                 Navigator.pop(ctx);
               },
-              child: const Text('Guardar'),
+              child: Text(tr('Guardar')),
             ),
           ],
         );
@@ -1088,7 +1139,9 @@ Future<void> _showEditTargetDialog({
             vertical: 12,
           ),
           title: Text(
-            existing == null ? 'Agregar destino Multistream' : 'Editar destino',
+            existing == null
+                ? tr('Agregar destino Multistream')
+                : tr('Editar destino'),
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
           ),
           content: Column(
@@ -1117,12 +1170,12 @@ Future<void> _showEditTargetDialog({
                                 )
                               : null,
                           label: Text(
-                            p.label,
+                            trDynamic(p.label),
                             style: const TextStyle(fontSize: 11),
                           ),
                           onSelected: (_) => setD(() {
                             selectedPlatId = p.id;
-                            nameCtrl.text = p.label;
+                            nameCtrl.text = trDynamic(p.label);
                             final saved = cfg.profileFor(p.id);
                             final nextSrv = normalizeStreamServer(
                               saved.server,
@@ -1150,8 +1203,8 @@ Future<void> _showEditTargetDialog({
               const SizedBox(height: 10),
               TextField(
                 controller: nameCtrl,
-                decoration: const InputDecoration(
-                  labelText: 'Nombre (ej. YouTube, Kick)',
+                decoration: InputDecoration(
+                  labelText: tr('Nombre (ej. YouTube, Kick)'),
                 ),
               ),
               const SizedBox(height: 8),
@@ -1162,8 +1215,10 @@ Future<void> _showEditTargetDialog({
                 enableSuggestions: false,
                 onChanged: (_) => setD(() => dialogError = null),
                 decoration: InputDecoration(
-                  labelText: 'Servidor RTMP / RTMPS',
-                  hintText: selectedPreset?.serverHint ?? 'rtmps://...',
+                  labelText: tr('Servidor RTMP / RTMPS'),
+                  hintText: selectedPreset != null
+                      ? trDynamic(selectedPreset.serverHint)
+                      : 'rtmps://...',
                 ),
               ),
               if (srvCtrl.text.trim().isEmpty &&
@@ -1189,7 +1244,9 @@ Future<void> _showEditTargetDialog({
                     }),
                     icon: const Icon(Icons.bolt_rounded, size: 14),
                     label: Text(
-                      'Usar servidor oficial de ${selectedPreset.label}',
+                      tr('Usar servidor oficial de {platform}', {
+                        'platform': trDynamic(selectedPreset.label),
+                      }),
                       style: const TextStyle(fontSize: 11),
                     ),
                   ),
@@ -1203,7 +1260,7 @@ Future<void> _showEditTargetDialog({
                 enableSuggestions: false,
                 onChanged: (_) => setD(() => dialogError = null),
                 decoration: InputDecoration(
-                  labelText: 'Clave de emisión',
+                  labelText: tr('Clave de emisión'),
                   suffixIcon: IconButton(
                     icon: Icon(
                       obscure
@@ -1218,13 +1275,13 @@ Future<void> _showEditTargetDialog({
               if (dialogError != null) ...[
                 const SizedBox(height: 8),
                 Text(
-                  dialogError!,
+                  trDynamic(dialogError!),
                   style: TextStyle(fontSize: 11.5, color: palette.liveRed),
                 ),
               ],
               const SizedBox(height: 8),
               Text(
-                'Bitrate: ${bitrate.round()} kbps',
+                tr('Bitrate: {kbps} kbps', {'kbps': bitrate.round()}),
                 style: TextStyle(fontSize: 12, color: palette.text),
               ),
               Slider(
@@ -1237,9 +1294,9 @@ Future<void> _showEditTargetDialog({
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Formato Vertical 9:16',
-                  style: TextStyle(fontSize: 12.5),
+                title: Text(
+                  tr('Formato Vertical 9:16'),
+                  style: const TextStyle(fontSize: 12.5),
                 ),
                 value: vertical,
                 onChanged: (v) => setD(() => vertical = v),
@@ -1257,13 +1314,13 @@ Future<void> _showEditTargetDialog({
                   if (ctx.mounted) Navigator.pop(ctx);
                 },
                 child: Text(
-                  'Eliminar',
+                  tr('Eliminar'),
                   style: TextStyle(color: palette.liveRed),
                 ),
               ),
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
+              child: Text(tr('Cancelar')),
             ),
             FilledButton(
               onPressed: () async {
@@ -1276,14 +1333,14 @@ Future<void> _showEditTargetDialog({
                   allowSrtAndWhip: false,
                 );
                 if (vErr != null) {
-                  setD(() => dialogError = vErr);
+                  setD(() => dialogError = trDynamic(vErr));
                   return;
                 }
                 final res = await bridge.multistreamAction({
                   'action': 'save_target',
                   if (existing != null) 'id': existing.id,
                   'name': nameCtrl.text.trim().isEmpty
-                      ? 'Destino'
+                      ? tr('Destino')
                       : nameCtrl.text.trim(),
                   'server': normalizedSrv,
                   'key': trimmedKey,
@@ -1294,8 +1351,8 @@ Future<void> _showEditTargetDialog({
                 if (!res.ok) {
                   setD(
                     () => dialogError = res.error.isNotEmpty
-                        ? res.error
-                        : 'No se pudo guardar el destino.',
+                        ? trDynamic(res.error)
+                        : tr('No se pudo guardar el destino.'),
                   );
                   return;
                 }
@@ -1310,7 +1367,7 @@ Future<void> _showEditTargetDialog({
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
               },
-              child: const Text('Guardar'),
+              child: Text(tr('Guardar')),
             ),
           ],
         );
@@ -1354,9 +1411,9 @@ Future<void> showEditVerticalDialog({
             horizontal: 20,
             vertical: 12,
           ),
-          title: const Text(
-            'Salida Vertical 9:16',
-            style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+          title: Text(
+            tr('Salida Vertical 9:16'),
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
           ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1383,7 +1440,7 @@ Future<void> showEditVerticalDialog({
                                 )
                               : null,
                           label: Text(
-                            p.label,
+                            trDynamic(p.label),
                             style: const TextStyle(fontSize: 11),
                           ),
                           onSelected: (_) => setD(() {
@@ -1419,8 +1476,10 @@ Future<void> showEditVerticalDialog({
                 enableSuggestions: false,
                 onChanged: (_) => setD(() => error = null),
                 decoration: InputDecoration(
-                  labelText: 'Servidor RTMP / RTMPS',
-                  hintText: selectedPreset?.serverHint ?? 'rtmps://...',
+                  labelText: tr('Servidor RTMP / RTMPS'),
+                  hintText: selectedPreset != null
+                      ? trDynamic(selectedPreset.serverHint)
+                      : 'rtmps://...',
                 ),
               ),
               if (srvCtrl.text.trim().isEmpty &&
@@ -1446,7 +1505,9 @@ Future<void> showEditVerticalDialog({
                     }),
                     icon: const Icon(Icons.bolt_rounded, size: 14),
                     label: Text(
-                      'Usar servidor oficial de ${selectedPreset.label}',
+                      tr('Usar servidor oficial de {platform}', {
+                        'platform': trDynamic(selectedPreset.label),
+                      }),
                       style: const TextStyle(fontSize: 11),
                     ),
                   ),
@@ -1459,7 +1520,7 @@ Future<void> showEditVerticalDialog({
                 enableSuggestions: false,
                 onChanged: (_) => setD(() => error = null),
                 decoration: InputDecoration(
-                  labelText: 'Clave de emisión',
+                  labelText: tr('Clave de emisión'),
                   suffixIcon: IconButton(
                     icon: Icon(
                       obscure
@@ -1475,8 +1536,8 @@ Future<void> showEditVerticalDialog({
               DropdownButtonFormField<String>(
                 initialValue: scene,
                 isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Escena de la salida vertical',
+                decoration: InputDecoration(
+                  labelText: tr('Escena de la salida vertical'),
                 ),
                 items: [
                   for (final name in sceneChoices)
@@ -1485,8 +1546,8 @@ Future<void> showEditVerticalDialog({
                       child: Text(
                         name.isEmpty
                             ? (vert.linked
-                                  ? 'Escenas vinculadas'
-                                  : 'Seguir Programa')
+                                  ? tr('Escenas vinculadas')
+                                  : tr('Seguir Programa'))
                             : name,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -1496,7 +1557,10 @@ Future<void> showEditVerticalDialog({
               ),
               if (error != null) ...[
                 const SizedBox(height: 6),
-                Text(error!, style: TextStyle(color: palette.liveRed)),
+                Text(
+                  trDynamic(error!),
+                  style: TextStyle(color: palette.liveRed),
+                ),
               ],
               const SizedBox(height: 10),
               SegmentedButton<int>(
@@ -1509,7 +1573,7 @@ Future<void> showEditVerticalDialog({
               ),
               const SizedBox(height: 8),
               Text(
-                'Bitrate: ${bitrate.round()} kbps',
+                tr('Bitrate: {kbps} kbps', {'kbps': bitrate.round()}),
                 style: TextStyle(fontSize: 12, color: palette.text),
               ),
               Slider(
@@ -1524,7 +1588,7 @@ Future<void> showEditVerticalDialog({
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
+              child: Text(tr('Cancelar')),
             ),
             FilledButton(
               onPressed: () async {
@@ -1553,12 +1617,12 @@ Future<void> showEditVerticalDialog({
                 } else {
                   setD(
                     () => error = result.error.isEmpty
-                        ? 'No se pudo guardar la salida vertical.'
-                        : result.error,
+                        ? tr('No se pudo guardar la salida vertical.')
+                        : trDynamic(result.error),
                   );
                 }
               },
-              child: const Text('Guardar'),
+              child: Text(tr('Guardar')),
             ),
           ],
         );
@@ -1598,11 +1662,14 @@ Future<String?> showAddSourceSheet({
             if (verticalScene != null && !s.video) return false;
             if (filterText.isEmpty) return true;
             final q = filterText.toLowerCase();
-            return s.name.toLowerCase().contains(q) ||
+            final displayName = trDynamic(s.name);
+            return displayName.toLowerCase().contains(q) ||
+                s.name.toLowerCase().contains(q) ||
                 s.id.toLowerCase().contains(q);
           }).toList();
 
           Widget buildSourceTile(ObsTypeEntry item) {
+            final displayName = trDynamic(item.name);
             return InkWell(
               borderRadius: BorderRadius.circular(4),
               onTap: () async {
@@ -1610,7 +1677,7 @@ Future<String?> showAddSourceSheet({
                   'action': 'add_source',
                   'verticalScene': ?verticalScene,
                   'typeId': item.id,
-                  'name': item.name,
+                  'name': displayName,
                 });
                 if (res['ok'] == true && res['name'] is String) {
                   createdName = res['name'] as String;
@@ -1641,7 +1708,7 @@ Future<String?> showAddSourceSheet({
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        item.name,
+                        displayName,
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
@@ -1666,7 +1733,7 @@ Future<String?> showAddSourceSheet({
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Agregar fuente a la escena',
+                  tr('Agregar fuente a la escena'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1685,9 +1752,11 @@ Future<String?> showAddSourceSheet({
           );
 
           final searchField = TextField(
-            decoration: const InputDecoration(
-              hintText: 'Buscar fuente (Cámara, Imagen, Video, Navegador...)',
-              prefixIcon: Icon(Icons.search_rounded, size: 18),
+            decoration: InputDecoration(
+              hintText: tr(
+                'Buscar fuente (Cámara, Imagen, Video, Navegador...)',
+              ),
+              prefixIcon: const Icon(Icons.search_rounded, size: 18),
             ),
             onChanged: (v) => setSheet(() => filterText = v),
           );
@@ -1810,6 +1879,7 @@ Future<void> showDynamicPropertiesSheet({
             final p = props[i];
             final name = p['name'] as String? ?? '';
             final label = p['label'] as String? ?? name;
+            final displayLabel = trDynamic(label);
             final type = p['type'] as String? ?? '';
             final enabled = (p['enabled'] as bool?) ?? true;
 
@@ -1839,7 +1909,7 @@ Future<void> showDynamicPropertiesSheet({
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        message,
+                        trDynamic(message),
                         style: TextStyle(
                           fontSize: 11.5,
                           color: isError ? palette.liveRed : palette.textMuted,
@@ -1857,7 +1927,7 @@ Future<void> showDynamicPropertiesSheet({
                 dense: true,
                 contentPadding: EdgeInsets.zero,
                 title: Text(
-                  label,
+                  displayLabel,
                   style: TextStyle(fontSize: 13, color: palette.text),
                 ),
                 value: v,
@@ -1889,7 +1959,7 @@ Future<void> showDynamicPropertiesSheet({
                     children: [
                       Expanded(
                         child: Text(
-                          label,
+                          displayLabel,
                           style: TextStyle(fontSize: 12.5, color: palette.text),
                         ),
                       ),
@@ -1933,7 +2003,7 @@ Future<void> showDynamicPropertiesSheet({
                 enabled: enabled,
                 obscureText: isPass,
                 maxLines: isMulti ? 3 : 1,
-                decoration: InputDecoration(labelText: label),
+                decoration: InputDecoration(labelText: displayLabel),
                 onSubmitted: (v) => pushPatch({name: v}),
                 onTapOutside: (_) {
                   if (ctrl.text != '${localVals[name] ?? ''}') {
@@ -1965,37 +2035,43 @@ Future<void> showDynamicPropertiesSheet({
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    label,
+                    displayLabel,
                     style: TextStyle(fontSize: 12, color: palette.textMuted),
                   ),
                   if (name == 'plugin_path')
-                    const Padding(
-                      padding: EdgeInsets.only(top: 3),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
                       child: Text(
-                        'Usa un VST2 compilado para Android ARM64 (.so). Los plugins VST3 y DLL de escritorio no se pueden cargar en Android.',
-                        style: TextStyle(
+                        tr(
+                          'Usa un VST2 compilado para Android ARM64 (.so). Los plugins VST3 y DLL de escritorio no se pueden cargar en Android.',
+                        ),
+                        style: const TextStyle(
                           fontSize: 10.5,
                           color: Color(0xFF94A3B8),
                         ),
                       ),
                     ),
                   if (name == 'live2d_file')
-                    const Padding(
-                      padding: EdgeInsets.only(top: 3),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
                       child: Text(
-                        'Elige el ZIP completo del modelo para conservar texturas y archivos relacionados.',
-                        style: TextStyle(
+                        tr(
+                          'Elige el ZIP completo del modelo para conservar texturas y archivos relacionados.',
+                        ),
+                        style: const TextStyle(
                           fontSize: 10.5,
                           color: Color(0xFF94A3B8),
                         ),
                       ),
                     ),
                   if (name == 'import_bible_file')
-                    const Padding(
-                      padding: EdgeInsets.only(top: 3),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
                       child: Text(
-                        'Luego tocá "Importar versión de Biblia" para agregarla a la lista de versiones.',
-                        style: TextStyle(
+                        tr(
+                          'Luego tocá "Importar versión de Biblia" para agregarla a la lista de versiones.',
+                        ),
+                        style: const TextStyle(
                           fontSize: 10.5,
                           color: Color(0xFF94A3B8),
                         ),
@@ -2026,9 +2102,9 @@ Future<void> showDynamicPropertiesSheet({
                               }
                             : null,
                         icon: const Icon(Icons.folder_open_rounded, size: 16),
-                        label: const Text(
-                          'Elegir',
-                          style: TextStyle(fontSize: 11.5),
+                        label: Text(
+                          tr('Elegir'),
+                          style: const TextStyle(fontSize: 11.5),
                         ),
                       ),
                     ],
@@ -2049,14 +2125,14 @@ Future<void> showDynamicPropertiesSheet({
                     ? curVal
                     : (opts.isNotEmpty ? opts.first['value'] : null),
                 isExpanded: true,
-                decoration: InputDecoration(labelText: label),
+                decoration: InputDecoration(labelText: displayLabel),
                 dropdownColor: palette.bgBase,
                 items: opts
                     .map(
                       (o) => DropdownMenuItem<dynamic>(
                         value: o['value'],
                         child: Text(
-                          '${o['label'] ?? o['value']}',
+                          trDynamic('${o['label'] ?? o['value']}'),
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 12.5, color: palette.text),
                         ),
@@ -2090,7 +2166,7 @@ Future<void> showDynamicPropertiesSheet({
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    label,
+                    displayLabel,
                     style: TextStyle(fontSize: 12.5, color: palette.text),
                   ),
                   const SizedBox(height: 6),
@@ -2153,7 +2229,7 @@ Future<void> showDynamicPropertiesSheet({
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      label,
+                      displayLabel,
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
@@ -2169,33 +2245,51 @@ Future<void> showDynamicPropertiesSheet({
                           OutlinedButton.icon(
                             onPressed: () => sendMedia('previous'),
                             icon: const Icon(Icons.skip_previous_rounded, size: 17),
-                            label: const Text('Ant.', style: TextStyle(fontSize: 11.5)),
+                            label: Text(
+                              tr('Ant.'),
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
                           ),
                         FilledButton.icon(
                           onPressed: () => sendMedia('play'),
                           icon: const Icon(Icons.play_arrow_rounded, size: 17),
-                          label: const Text('Play', style: TextStyle(fontSize: 11.5)),
+                          label: Text(
+                            tr('Play'),
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
                         ),
                         OutlinedButton.icon(
                           onPressed: () => sendMedia('pause'),
                           icon: const Icon(Icons.pause_rounded, size: 17),
-                          label: const Text('Pausa', style: TextStyle(fontSize: 11.5)),
+                          label: Text(
+                            tr('Pausa'),
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
                         ),
                         OutlinedButton.icon(
                           onPressed: () => sendMedia('stop'),
                           icon: const Icon(Icons.stop_rounded, size: 17),
-                          label: const Text('Stop', style: TextStyle(fontSize: 11.5)),
+                          label: Text(
+                            tr('Stop'),
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
                         ),
                         OutlinedButton.icon(
                           onPressed: () => sendMedia('restart'),
                           icon: const Icon(Icons.replay_rounded, size: 17),
-                          label: const Text('Reiniciar', style: TextStyle(fontSize: 11.5)),
+                          label: Text(
+                            tr('Reiniciar'),
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
                         ),
                         if (hasPlaylist)
                           OutlinedButton.icon(
                             onPressed: () => sendMedia('next'),
                             icon: const Icon(Icons.skip_next_rounded, size: 17),
-                            label: const Text('Sig.', style: TextStyle(fontSize: 11.5)),
+                            label: Text(
+                              tr('Sig.'),
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
                           ),
                       ],
                     ),
@@ -2278,7 +2372,7 @@ Future<void> showDynamicPropertiesSheet({
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            '$label (${items.length})',
+                            '$displayLabel (${items.length})',
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w800,
@@ -2315,9 +2409,9 @@ Future<void> showDynamicPropertiesSheet({
                                   }
                                 : null,
                             icon: const Icon(Icons.video_file_rounded, size: 16),
-                            label: const Text(
-                              'Agregar archivo',
-                              style: TextStyle(fontSize: 11.5),
+                            label: Text(
+                              tr('Agregar archivo'),
+                              style: const TextStyle(fontSize: 11.5),
                             ),
                           ),
                         if (allowUrls)
@@ -2329,13 +2423,15 @@ Future<void> showDynamicPropertiesSheet({
                                       context: ctx,
                                       builder: (_) => ObsTextPromptDialog(
                                         title: listType == 'strings'
-                                            ? 'Agregar elemento'
-                                            : 'Agregar URL / Stream',
+                                            ? tr('Agregar elemento')
+                                            : tr('Agregar URL / Stream'),
                                         labelText: listType == 'strings'
-                                            ? 'Valor'
-                                            : 'URL (rtsp://, https://...m3u8, rtmp://, srt://)',
+                                            ? tr('Valor')
+                                            : tr(
+                                                'URL (rtsp://, https://...m3u8, rtmp://, srt://)',
+                                              ),
                                         initialValue: '',
-                                        confirmLabel: 'Agregar',
+                                        confirmLabel: tr('Agregar'),
                                       ),
                                     );
                                     if (entered != null &&
@@ -2353,7 +2449,9 @@ Future<void> showDynamicPropertiesSheet({
                                 : null,
                             icon: const Icon(Icons.link_rounded, size: 16),
                             label: Text(
-                              listType == 'strings' ? 'Agregar' : 'Agregar URL',
+                              listType == 'strings'
+                                  ? tr('Agregar')
+                                  : tr('Agregar URL'),
                               style: const TextStyle(fontSize: 11.5),
                             ),
                           ),
@@ -2362,7 +2460,9 @@ Future<void> showDynamicPropertiesSheet({
                     const SizedBox(height: 8),
                     if (items.isEmpty)
                       Text(
-                        'Lista vacía. Agregá uno o más videos, audios o URLs (RTSP/HLS/RTMP/SRT).',
+                        tr(
+                          'Lista vacía. Agregá uno o más videos, audios o URLs (RTSP/HLS/RTMP/SRT).',
+                        ),
                         style: TextStyle(
                           fontSize: 11.5,
                           color: palette.textMuted,
@@ -2409,7 +2509,7 @@ Future<void> showDynamicPropertiesSheet({
                                   if (idx > 0)
                                     IconButton(
                                       visualDensity: VisualDensity.compact,
-                                      tooltip: 'Subir',
+                                      tooltip: tr('Subir'),
                                       onPressed: enabled
                                           ? () {
                                               final next = [...items];
@@ -2427,7 +2527,7 @@ Future<void> showDynamicPropertiesSheet({
                                   if (idx + 1 < items.length)
                                     IconButton(
                                       visualDensity: VisualDensity.compact,
-                                      tooltip: 'Bajar',
+                                      tooltip: tr('Bajar'),
                                       onPressed: enabled
                                           ? () {
                                               final next = [...items];
@@ -2444,7 +2544,7 @@ Future<void> showDynamicPropertiesSheet({
                                     ),
                                   IconButton(
                                     visualDensity: VisualDensity.compact,
-                                    tooltip: 'Quitar',
+                                    tooltip: tr('Quitar'),
                                     onPressed: enabled
                                         ? () {
                                             final next = [...items]
@@ -2499,13 +2599,16 @@ Future<void> showDynamicPropertiesSheet({
                           }
                         }
                       : null,
-                  child: Text(label, style: const TextStyle(fontSize: 12.5)),
+                  child: Text(
+                    displayLabel,
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
                 ),
               );
             }
 
             return Text(
-              label,
+              displayLabel,
               style: TextStyle(fontSize: 11.5, color: palette.textMuted),
             );
           }
@@ -2517,8 +2620,8 @@ Future<void> showDynamicPropertiesSheet({
               Expanded(
                 child: Text(
                   filterName.isEmpty
-                      ? 'Propiedades · $sourceName'
-                      : 'Filtro · $filterName',
+                      ? tr('Propiedades · {name}', {'name': sourceName})
+                      : tr('Filtro · {name}', {'name': filterName}),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -2553,7 +2656,7 @@ Future<void> showDynamicPropertiesSheet({
                 }
                 if (ctx.mounted) Navigator.pop(ctx);
               },
-              child: const Text('Listo'),
+              child: Text(tr('Listo')),
             ),
           );
 
@@ -2579,7 +2682,9 @@ Future<void> showDynamicPropertiesSheet({
                               padding: const EdgeInsets.symmetric(vertical: 16),
                               child: Center(
                                 child: Text(
-                                  'Esta fuente/filtro no tiene propiedades editables.',
+                                  tr(
+                                    'Esta fuente/filtro no tiene propiedades editables.',
+                                  ),
                                   style: TextStyle(
                                     color: palette.textMuted,
                                     fontSize: 12.5,
@@ -2613,7 +2718,9 @@ Future<void> showDynamicPropertiesSheet({
                         child: props.isEmpty
                             ? Center(
                                 child: Text(
-                                  'Esta fuente/filtro no tiene propiedades editables.',
+                                  tr(
+                                    'Esta fuente/filtro no tiene propiedades editables.',
+                                  ),
                                   style: TextStyle(
                                     color: palette.textMuted,
                                     fontSize: 12.5,
@@ -2701,11 +2808,13 @@ Future<void> showSourceFiltersSheet({
             final ok = result['ok'] == true;
             setSheet(() {
               if (ok && action == 'copy_filter') canPaste = true;
+              final err = result['error'] as String?;
               feedback = !ok
-                  ? (result['error'] as String? ??
-                        'No se pudo aplicar el cambio')
+                  ? (err != null
+                        ? trDynamic(err)
+                        : tr('No se pudo aplicar el cambio'))
                   : action == 'copy_filter'
-                  ? 'Filtro copiado'
+                  ? tr('Filtro copiado')
                   : null;
             });
             if (ok && action != 'copy_filter') await reload();
@@ -2729,7 +2838,7 @@ Future<void> showSourceFiltersSheet({
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'Filtros · $sourceName',
+                          tr('Filtros · {name}', {'name': sourceName}),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(
@@ -2740,7 +2849,7 @@ Future<void> showSourceFiltersSheet({
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Pegar filtro',
+                        tooltip: tr('Pegar filtro'),
                         onPressed: canPaste
                             ? () => filterCommand('paste_filter')
                             : null,
@@ -2765,9 +2874,9 @@ Future<void> showSourceFiltersSheet({
                                   horizontal: 20,
                                   vertical: 12,
                                 ),
-                                title: const Text(
-                                  'Agregar filtro',
-                                  style: TextStyle(fontSize: 15),
+                                title: Text(
+                                  tr('Agregar filtro'),
+                                  style: const TextStyle(fontSize: 15),
                                 ),
                                 content: SizedBox(
                                   width: 340,
@@ -2781,7 +2890,7 @@ Future<void> showSourceFiltersSheet({
                                       return ListTile(
                                         dense: true,
                                         title: Text(
-                                          f.name,
+                                          trDynamic(f.name),
                                           style: TextStyle(
                                             fontSize: 13,
                                             color: palette.text,
@@ -2800,15 +2909,15 @@ Future<void> showSourceFiltersSheet({
                               'action': 'add_filter',
                               'source': sourceName,
                               'typeId': picked.id,
-                              'name': picked.name,
+                              'name': trDynamic(picked.name),
                             });
                             await reload();
                           }
                         },
                         icon: const Icon(Icons.add_rounded, size: 15),
-                        label: const Text(
-                          'Filtro',
-                          style: TextStyle(fontSize: 11.5),
+                        label: Text(
+                          tr('Filtro'),
+                          style: const TextStyle(fontSize: 11.5),
                         ),
                       ),
                       IconButton(
@@ -2828,7 +2937,7 @@ Future<void> showSourceFiltersSheet({
                     child: filters.isEmpty
                         ? Center(
                             child: Text(
-                              'Esta fuente aún no tiene filtros.',
+                              tr('Esta fuente aún no tiene filtros.'),
                               style: TextStyle(
                                 color: palette.textMuted,
                                 fontSize: 12.5,
@@ -2882,7 +2991,7 @@ Future<void> showSourceFiltersSheet({
                                     ),
                                     IconButton(
                                       visualDensity: VisualDensity.compact,
-                                      tooltip: 'Ajustar filtro',
+                                      tooltip: tr('Ajustar filtro'),
                                       onPressed: () async {
                                         await showDynamicPropertiesSheet(
                                           context: ctx,
@@ -2899,33 +3008,35 @@ Future<void> showSourceFiltersSheet({
                                       ),
                                     ),
                                     PopupMenuButton<String>(
-                                      tooltip: 'Acciones del filtro',
+                                      tooltip: tr('Acciones del filtro'),
                                       onSelected: (action) =>
                                           filterCommand(action, flt.name),
-                                      itemBuilder: (_) => const [
+                                      itemBuilder: (_) => [
                                         PopupMenuItem(
                                           value: 'move_filter_up',
-                                          child: Text('Subir'),
+                                          child: Text(tr('Subir')),
                                         ),
                                         PopupMenuItem(
                                           value: 'move_filter_down',
-                                          child: Text('Bajar'),
+                                          child: Text(tr('Bajar')),
                                         ),
                                         PopupMenuItem(
                                           value: 'copy_filter',
-                                          child: Text('Copiar'),
+                                          child: Text(tr('Copiar')),
                                         ),
                                         PopupMenuItem(
                                           value: 'duplicate_filter',
-                                          child: Text('Duplicar'),
+                                          child: Text(tr('Duplicar')),
                                         ),
                                         PopupMenuItem(
                                           value: 'reset_filter',
-                                          child: Text('Restablecer valores'),
+                                          child: Text(
+                                            tr('Restablecer valores'),
+                                          ),
                                         ),
                                         PopupMenuItem(
                                           value: 'remove_filter',
-                                          child: Text('Eliminar'),
+                                          child: Text(tr('Eliminar')),
                                         ),
                                       ],
                                     ),

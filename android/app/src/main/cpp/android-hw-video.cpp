@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-ahb-sink.h"
+#include "android-native-i18n.h"
 #include "android-gpu-sync.h"
 #include "android-hw-video.h"
 #include <obs.h>
@@ -757,7 +758,7 @@ void android_hw_video_register()
     info.type = OBS_SOURCE_TYPE_INPUT;
     info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_AUDIO | OBS_SOURCE_CUSTOM_DRAW | OBS_SOURCE_SRGB;
     info.icon_type = OBS_ICON_TYPE_MEDIA;
-    info.get_name = [](void *) { return "Video por Hardware (GPU Android)"; };
+    info.get_name = [](void *) { return NTR("Video por Hardware (GPU Android)", "Vídeo por Hardware (GPU Android)", "Hardware Video (Android GPU)"); };
     info.get_defaults = [](obs_data_t *s) {
         obs_data_set_default_string(s, "local_file", "");
         obs_data_set_default_bool(s, "looping", true);

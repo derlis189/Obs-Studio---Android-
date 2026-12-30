@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 
 import '../theme/obs_theme.dart';
@@ -664,7 +665,9 @@ class _CanvasTransformOverlayState extends State<CanvasTransformOverlay> {
                         ),
                       ),
                       child: Text(
-                        'Zoom ${_zoomBadgeValue!.toStringAsFixed(1)}x',
+                        tr('Zoom {zoom}x', {
+                          'zoom': _zoomBadgeValue!.toStringAsFixed(1),
+                        }),
                         style: const TextStyle(
                           color: Color(0xFFF8FAFC),
                           fontSize: 13,
@@ -811,7 +814,7 @@ class CanvasTransformToolbar extends StatelessWidget {
           TextButton.icon(
             onPressed: onFineTune,
             icon: const Icon(Icons.crop_rounded, size: 18),
-            label: const Text('Recortar'),
+            label: Text(tr('Recortar')),
           ),
           Expanded(
             child: SingleChildScrollView(
@@ -820,59 +823,59 @@ class CanvasTransformToolbar extends StatelessWidget {
                 children: [
                   _toolBtn(
                     icon: Icons.undo_rounded,
-                    tip: 'Deshacer edición',
+                    tip: tr('Deshacer edición'),
                     onTap: onUndo,
                   ),
                   _toolBtn(
                     icon: Icons.redo_rounded,
-                    tip: 'Rehacer edición',
+                    tip: tr('Rehacer edición'),
                     onTap: onRedo,
                   ),
                   _toolBtn(
                     icon: source.locked
                         ? Icons.lock_open_rounded
                         : Icons.lock_outline_rounded,
-                    tip: source.locked ? 'Desbloquear' : 'Bloquear',
+                    tip: source.locked ? tr('Desbloquear') : tr('Bloquear'),
                     onTap: onToggleLock,
                   ),
                   _toolBtn(
                     icon: Icons.fit_screen_rounded,
-                    tip: 'Ajustar',
+                    tip: tr('Ajustar'),
                     onTap: () => onPreset('fit'),
                   ),
                   _toolBtn(
                     icon: Icons.filter_center_focus_rounded,
-                    tip: 'Centrar',
+                    tip: tr('Centrar'),
                     onTap: () => onPreset('center'),
                   ),
                   _toolBtn(
                     icon: Icons.aspect_ratio_rounded,
-                    tip: 'Estirar',
+                    tip: tr('Estirar'),
                     onTap: () => onPreset('stretch'),
                   ),
                   _toolBtn(
                     icon: Icons.flip_rounded,
-                    tip: 'Espejo H',
+                    tip: tr('Espejo H'),
                     onTap: () => onPreset('flip_h'),
                   ),
                   _toolBtn(
                     icon: Icons.flip_camera_android_rounded,
-                    tip: 'Espejo V',
+                    tip: tr('Espejo V'),
                     onTap: () => onPreset('flip_v'),
                   ),
                   _toolBtn(
                     icon: Icons.rotate_right_rounded,
-                    tip: 'Rotar 90°',
+                    tip: tr('Rotar 90°'),
                     onTap: () => onPreset('rot90'),
                   ),
                   _toolBtn(
                     icon: Icons.crop_rounded,
-                    tip: 'Recortar con los dedos',
+                    tip: tr('Recortar con los dedos'),
                     onTap: onFineTune,
                   ),
                   _toolBtn(
                     icon: Icons.restart_alt_rounded,
-                    tip: 'Restablecer',
+                    tip: tr('Restablecer'),
                     onTap: () => onPreset('reset'),
                   ),
                 ],
@@ -882,7 +885,7 @@ class CanvasTransformToolbar extends StatelessWidget {
           IconButton(
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            tooltip: 'Deseleccionar',
+            tooltip: tr('Deseleccionar'),
             onPressed: onClose,
             icon: Icon(Icons.close_rounded, size: 16, color: palette.textMuted),
           ),
@@ -993,10 +996,10 @@ Future<void> showAdvancedAudioSheet({
         }
 
         final balLabel = (balance - 0.5).abs() < 0.03
-            ? 'Centro'
+            ? tr('Centro')
             : (balance < 0.5
-                  ? 'Izq ${((0.5 - balance) * 200).round()}%'
-                  : 'Der ${((balance - 0.5) * 200).round()}%');
+                  ? tr('Izq {pct}%', {'pct': ((0.5 - balance) * 200).round()})
+                  : tr('Der {pct}%', {'pct': ((balance - 0.5) * 200).round()}));
         return keyboardSafeSheetFrame(
           ctx,
           maxFraction: 0.82,
@@ -1016,7 +1019,7 @@ Future<void> showAdvancedAudioSheet({
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Audio avanzado · ${channel.name}',
+                        tr('Audio avanzado · {name}', {'name': channel.name}),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -1035,7 +1038,7 @@ Future<void> showAdvancedAudioSheet({
                 ),
                 const Divider(height: 12),
                 Text(
-                  'Monitoreo de audio',
+                  tr('Monitoreo de audio'),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -1043,12 +1046,12 @@ Future<void> showAdvancedAudioSheet({
                   ),
                 ),
                 const SizedBox(height: 6),
-                const Text(
-                  'La monitorización de audio no está disponible en Android.',
+                Text(
+                  tr('La monitorización de audio no está disponible en Android.'),
                 ),
                 const SizedBox(height: 14),
                 Text(
-                  'Asignar a pistas de audio',
+                  tr('Asignar a pistas de audio'),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w700,
@@ -1064,7 +1067,7 @@ Future<void> showAdvancedAudioSheet({
                       FilterChip(
                         visualDensity: VisualDensity.compact,
                         label: Text(
-                          'Pista ${i + 1}',
+                          tr('Pista {n}', {'n': i + 1}),
                           style: const TextStyle(fontSize: 11),
                         ),
                         selected: (audioMixers & (1 << i)) != 0,
@@ -1083,14 +1086,16 @@ Future<void> showAdvancedAudioSheet({
                 ),
                 const SizedBox(height: 5),
                 Text(
-                  'La emisión directa usa la Pista 1. Las pistas seleccionadas para grabar se configuran en Ajustes > Salida.',
+                  tr(
+                    'La emisión directa usa la Pista 1. Las pistas seleccionadas para grabar se configuran en Ajustes > Salida.',
+                  ),
                   style: TextStyle(fontSize: 10.5, color: palette.textMuted),
                 ),
                 const SizedBox(height: 14),
                 Row(
                   children: [
                     Text(
-                      'Retraso de sincronización (Sync Offset)',
+                      tr('Retraso de sincronización (Sync Offset)'),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -1138,7 +1143,7 @@ Future<void> showAdvancedAudioSheet({
                 Row(
                   children: [
                     Text(
-                      'Balance L / R',
+                      tr('Balance L / R'),
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
@@ -1183,14 +1188,14 @@ Future<void> showAdvancedAudioSheet({
                           size: 17,
                           color: palette.primaryLight,
                         ),
-                        label: const Text('Filtros de audio'),
+                        label: Text(tr('Filtros de audio')),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
                       child: FilledButton(
                         onPressed: () => Navigator.pop(ctx),
-                        child: const Text('Listo'),
+                        child: Text(tr('Listo')),
                       ),
                     ),
                   ],
@@ -1360,7 +1365,7 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
                 Icon(Icons.analytics_rounded, color: p.primaryLight, size: 20),
                 const SizedBox(width: 8),
                 Text(
-                  'Estadísticas de OBS Studio',
+                  tr('Estadísticas de OBS Studio'),
                   style: TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w800,
@@ -1385,23 +1390,25 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
               ],
             ),
             const Divider(height: 12),
-            statRow('FPS actuales', '${s.fps.toStringAsFixed(1)} FPS'),
+            statRow(tr('FPS actuales'), '${s.fps.toStringAsFixed(1)} FPS'),
             statRow(
-              'Tiempo medio de render',
+              tr('Tiempo medio de render'),
               '${s.renderMs.toStringAsFixed(2)} ms',
             ),
-            statRow('Lienzo base', '${s.baseW} × ${s.baseH}'),
-            statRow('Colección activa', s.sceneCollection),
+            statRow(tr('Lienzo base'), '${s.baseW} × ${s.baseH}'),
+            statRow(tr('Colección activa'), s.sceneCollection),
             const Divider(height: 14),
             statRow(
-              'Emisión en vivo',
+              tr('Emisión en vivo'),
               s.streaming
-                  ? 'EN VIVO · ${formatDurationHms(s.streamSec)}'
-                  : 'Inactiva',
+                  ? tr('EN VIVO · {time}', {
+                      'time': formatDurationHms(s.streamSec),
+                    })
+                  : tr('Inactiva'),
               valueColor: s.streaming ? p.liveRed : p.textMuted,
             ),
             statRow(
-              'Bitrate real de subida',
+              tr('Bitrate real de subida'),
               s.streaming
                   ? '${s.streamBitrateKbps.toStringAsFixed(0)} kbps'
                   : '0 kbps',
@@ -1419,33 +1426,37 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
               const SizedBox(height: 6),
             ],
             statRow(
-              'Fotogramas perdidos (Red)',
+              tr('Fotogramas perdidos (Red)'),
               '${s.droppedFrames} / ${s.totalStreamFrames} (${dropPct.toStringAsFixed(1)}%)',
               valueColor: netHealth,
             ),
             statRow(
-              'Fotogramas retrasados (Render)',
+              tr('Fotogramas retrasados (Render)'),
               '${s.laggedFrames} / ${s.totalRenderedFrames} (${lagPct.toStringAsFixed(1)}%)',
             ),
             statRow(
-              'Fotogramas omitidos (Codif.)',
+              tr('Fotogramas omitidos (Codif.)'),
               '${s.skippedFrames} / ${s.totalEncodedFrames} (${skipPct.toStringAsFixed(1)}%)',
             ),
             const Divider(height: 14),
             statRow(
-              'Grabación',
+              tr('Grabación'),
               s.recording
                   ? (s.recordingPaused
-                        ? 'PAUSADA · ${formatDurationHms(s.recSec)}'
-                        : 'REC · ${formatDurationHms(s.recSec)}')
-                  : 'Inactiva',
+                        ? tr('PAUSADA · {time}', {
+                            'time': formatDurationHms(s.recSec),
+                          })
+                        : tr('REC · {time}', {
+                            'time': formatDurationHms(s.recSec),
+                          }))
+                  : tr('Inactiva'),
               valueColor: s.recording
                   ? (s.recordingPaused ? p.recAmber : p.liveRed)
                   : p.textMuted,
             ),
             statRow(
-              'Búfer de Repetición (30s)',
-              s.replayActive ? 'ACTIVO' : 'Inactivo',
+              tr('Búfer de Repetición (30s)'),
+              s.replayActive ? tr('ACTIVO') : tr('Inactivo'),
               valueColor: s.replayActive
                   ? const Color(0xFF22C55E)
                   : p.textMuted,
@@ -1458,14 +1469,14 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      'RAM usada del sistema',
+                      tr('RAM usada del sistema'),
                       style: TextStyle(fontSize: 12.5, color: p.textMuted),
                     ),
                   ),
                   Text(
                     s.systemRamTotalMb > 0
                         ? '${(100 * s.systemRamUsedMb / s.systemRamTotalMb).round()}% · ${s.systemRamUsedMb}/${s.systemRamTotalMb} MB'
-                        : 'Sin dato',
+                        : tr('Sin dato'),
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w800,
@@ -1492,22 +1503,28 @@ class _LiveStatsSheetBodyState extends State<_LiveStatsSheetBody>
               ),
               const SizedBox(height: 5),
               statRow(
-                'OBS · memoria PSS del proceso',
+                tr('OBS · memoria PSS del proceso'),
                 '${s.ramMb} MB',
                 valueColor: s.lowMemory ? p.liveRed : p.text,
               ),
               statRow(
-                'Heap Java · RAM libre del sistema',
+                tr('Heap Java · RAM libre del sistema'),
                 '${s.javaHeapUsedMb}/${s.javaHeapMaxMb} MB · ${s.systemRamAvailableMb} MB',
                 valueColor: s.lowMemory ? p.liveRed : p.textMuted,
               ),
             ],
             if (s.tempC > 0 || s.battery >= 0) ...[
               const Divider(height: 14),
-              statRow(
-                'Dispositivo',
-                '${s.tempC > 0 ? "${s.tempC.toStringAsFixed(1)}°C · " : ""}'
-                    '${s.battery >= 0 ? "Bat ${s.battery}%" : ""}',
+              Builder(
+                builder: (_) {
+                  final tempPart = s.tempC > 0
+                      ? '${s.tempC.toStringAsFixed(1)}°C · '
+                      : '';
+                  final batPart = s.battery >= 0
+                      ? tr('Bat {pct}%', {'pct': s.battery})
+                      : '';
+                  return statRow(tr('Dispositivo'), '$tempPart$batPart');
+                },
               ),
             ],
           ],
@@ -1572,7 +1589,7 @@ Future<void> showCollectionsSheet({
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Colecciones de escenas',
+                        tr('Colecciones de escenas'),
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w800,
@@ -1589,13 +1606,17 @@ Future<void> showCollectionsSheet({
                         minimumSize: const Size(0, 30),
                       ),
                       onPressed: creating ? null : () async {
-                        const empty = (id: '', name: 'Colección vacía', description: '');
+                        final empty = (
+                          id: '',
+                          name: tr('Colección vacía'),
+                          description: '',
+                        );
                         final chosen = data.templates.isEmpty
                             ? empty
                             : await showDialog<ObsSceneTemplate>(
                                 context: ctx,
                                 builder: (dialog) => SimpleDialog(
-                                  title: const Text('Elegir plantilla'),
+                                  title: Text(tr('Elegir plantilla')),
                                   children: [
                                     for (final option in [empty, ...data.templates])
                                       SimpleDialogOption(
@@ -1603,9 +1624,15 @@ Future<void> showCollectionsSheet({
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: [
-                                            Text(option.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                                            Text(
+                                              trDynamic(option.name),
+                                              style: const TextStyle(fontWeight: FontWeight.w600),
+                                            ),
                                             if (option.description.isNotEmpty)
-                                              Text(option.description, style: Theme.of(dialog).textTheme.bodySmall),
+                                              Text(
+                                                trDynamic(option.description),
+                                                style: Theme.of(dialog).textTheme.bodySmall,
+                                              ),
                                           ],
                                         ),
                                       ),
@@ -1616,10 +1643,10 @@ Future<void> showCollectionsSheet({
                         final input = await showDialog<String>(
                           context: ctx,
                           builder: (_) => ObsTextPromptDialog(
-                            title: 'Nueva colección de escenas',
-                            labelText: 'Nombre de la colección',
+                            title: tr('Nueva colección de escenas'),
+                            labelText: tr('Nombre de la colección'),
                             initialValue: chosen.id.isEmpty ? '' : chosen.name,
-                            confirmLabel: 'Crear',
+                            confirmLabel: tr('Crear'),
                           ),
                         );
                         final created = input?.trim() ?? '';
@@ -1633,19 +1660,24 @@ Future<void> showCollectionsSheet({
                         if (res['ok'] == true) {
                           await onSwitched();
                           if (ctx.mounted) Navigator.pop(ctx);
-                          onSnack('Colección "$created" creada');
+                          onSnack(
+                            tr('Colección "{name}" creada', {'name': created}),
+                          );
                         } else {
                           if (ctx.mounted) setSheet(() => creating = false);
+                          final err = res['error'] as String?;
                           onSnack(
-                            (res['error'] as String?) ?? 'No se pudo crear',
+                            err != null
+                                ? trDynamic(err)
+                                : tr('No se pudo crear'),
                             isError: true,
                           );
                         }
                       },
                       icon: const Icon(Icons.add_rounded, size: 15),
-                      label: const Text(
-                        'Nueva',
-                        style: TextStyle(fontSize: 11.5),
+                      label: Text(
+                        tr('Nueva'),
+                        style: const TextStyle(fontSize: 11.5),
                       ),
                     ),
                     IconButton(
@@ -1691,7 +1723,7 @@ Future<void> showCollectionsSheet({
                       ),
                       trailing: IconButton(
                         visualDensity: VisualDensity.compact,
-                        tooltip: 'Renombrar colección',
+                        tooltip: tr('Renombrar colección'),
                         icon: Icon(
                           Icons.drive_file_rename_outline_rounded,
                           size: 18,
@@ -1701,10 +1733,10 @@ Future<void> showCollectionsSheet({
                           final renamed = await showDialog<String>(
                             context: ctx,
                             builder: (_) => ObsTextPromptDialog(
-                              title: 'Renombrar colección',
-                              labelText: 'Nombre de la colección',
+                              title: tr('Renombrar colección'),
+                              labelText: tr('Nombre de la colección'),
                               initialValue: col.name,
-                              confirmLabel: 'Guardar',
+                              confirmLabel: tr('Guardar'),
                             ),
                           );
                           if (renamed == null || renamed.trim().isEmpty) return;
@@ -1717,11 +1749,17 @@ Future<void> showCollectionsSheet({
                             data = await bridge.getCollections();
                             await onSwitched();
                             if (ctx.mounted) setSheet(() {});
-                            onSnack('Colección renombrada a "$renamed"');
-                          } else {
                             onSnack(
-                              (res['error'] as String?) ??
-                                  'No se pudo renombrar la colección',
+                              tr('Colección renombrada a "{name}"', {
+                                'name': renamed,
+                              }),
+                            );
+                          } else {
+                            final err = res['error'] as String?;
+                            onSnack(
+                              err != null
+                                  ? trDynamic(err)
+                                  : tr('No se pudo renombrar la colección'),
                               isError: true,
                             );
                           }
@@ -1737,11 +1775,17 @@ Future<void> showCollectionsSheet({
                               if (res['ok'] == true) {
                                 await onSwitched();
                                 if (ctx.mounted) Navigator.pop(ctx);
-                                onSnack('Colección activa: ${col.name}');
-                              } else {
                                 onSnack(
-                                  (res['error'] as String?) ??
-                                      'Error al cambiar colección',
+                                  tr('Colección activa: {name}', {
+                                    'name': col.name,
+                                  }),
+                                );
+                              } else {
+                                final err = res['error'] as String?;
+                                onSnack(
+                                  err != null
+                                      ? trDynamic(err)
+                                      : tr('Error al cambiar colección'),
                                   isError: true,
                                 );
                               }
@@ -1778,8 +1822,10 @@ class _BitrateSparklineCard extends StatelessWidget {
         ? palette.liveRed
         : (healthLevel == 1 ? palette.recAmber : const Color(0xFF22C55E));
     final healthLabel = healthLevel >= 2
-        ? 'Red crítica'
-        : (healthLevel == 1 ? 'Red inestable' : 'Conexión estable');
+        ? tr('Red crítica')
+        : (healthLevel == 1
+              ? tr('Red inestable')
+              : tr('Conexión estable'));
     return Container(
       key: const ValueKey('stats-bitrate-sparkline'),
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
@@ -1794,7 +1840,7 @@ class _BitrateSparklineCard extends StatelessWidget {
           Row(
             children: [
               Text(
-                'Bitrate en vivo (30s)',
+                tr('Bitrate en vivo (30s)'),
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
@@ -1803,7 +1849,10 @@ class _BitrateSparklineCard extends StatelessWidget {
               ),
               const Spacer(),
               Text(
-                '$healthLabel · Congestión ${(congestion * 100).round()}%',
+                tr('{status} · Congestión {pct}%', {
+                  'status': healthLabel,
+                  'pct': (congestion * 100).round(),
+                }),
                 style: TextStyle(
                   fontSize: 10.5,
                   fontWeight: FontWeight.w800,
@@ -1827,7 +1876,7 @@ class _BitrateSparklineCard extends StatelessWidget {
           if (targetKbps > 0) ...[
             const SizedBox(height: 4),
             Text(
-              'Objetivo AIMD: $targetKbps kbps',
+              tr('Objetivo AIMD: {kbps} kbps', {'kbps': targetKbps}),
               style: TextStyle(fontSize: 10, color: palette.textMuted),
             ),
           ],

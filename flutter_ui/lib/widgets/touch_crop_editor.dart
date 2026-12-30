@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/obs_theme.dart';
 
@@ -62,7 +63,12 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
   bool dirty = false, pendingSave = false, closing = false, allowPop = false;
   String? error;
   Future<void>? drain;
-  static const labels = ['Izquierda', 'Derecha', 'Arriba', 'Abajo'];
+  List<String> get labels => [
+    tr('Izquierda'),
+    tr('Derecha'),
+    tr('Arriba'),
+    tr('Abajo'),
+  ];
   List<int> get initial => [
     widget.source.cropLeft,
     widget.source.cropRight,
@@ -117,7 +123,9 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
       setState(
         () => error = result['ok'] == true
             ? null
-            : 'No se pudo aplicar. Comprueba que la fuente siga disponible y desbloqueada.',
+            : tr(
+                'No se pudo aplicar. Comprueba que la fuente siga disponible y desbloqueada.',
+              ),
       );
     }
   }
@@ -151,7 +159,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
           widget.preview ??
           Center(
             child: Text(
-              'Vista previa de ${widget.source.name}',
+              tr('Vista previa de {name}', {'name': widget.source.name}),
               textAlign: TextAlign.center,
               style: const TextStyle(color: Colors.white70),
             ),
@@ -174,7 +182,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Recortar · ${widget.source.name}',
+                      tr('Recortar · {name}', {'name': widget.source.name}),
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: p.text,
@@ -184,7 +192,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                   ),
                   TextButton(
                     onPressed: closing ? null : close,
-                    child: const Text('Listo'),
+                    child: Text(tr('Listo')),
                   ),
                   const SizedBox(width: 8),
                 ],
@@ -224,6 +232,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
 
   Widget _controls() {
     final p = widget.palette;
+    final edgeLabels = labels;
     final max = limit(edge), value = crop[edge].clamp(0, limit(edge));
     return Container(
       key: const Key('cropControls'),
@@ -241,8 +250,10 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                       padding: const EdgeInsets.all(8),
                       child: Text(
                         widget.source.locked
-                            ? 'Desbloquea la fuente para recortarla.'
-                            : 'La fuente no entrega video. Actívala desde Fuentes. Para Pantalla, autoriza la captura.',
+                            ? tr('Desbloquea la fuente para recortarla.')
+                            : tr(
+                                'La fuente no entrega video. Actívala desde Fuentes. Para Pantalla, autoriza la captura.',
+                              ),
                         style: TextStyle(color: p.textMuted),
                       ),
                     ),
@@ -253,9 +264,9 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                           child: DropdownButtonFormField<int>(
                             isExpanded: true,
                             initialValue: edge,
-                            decoration: const InputDecoration(
-                              labelText: 'Borde',
-                              contentPadding: EdgeInsets.symmetric(
+                            decoration: InputDecoration(
+                              labelText: tr('Borde'),
+                              contentPadding: const EdgeInsets.symmetric(
                                 horizontal: 12,
                               ),
                             ),
@@ -263,7 +274,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                               for (int i = 0; i < 4; i++)
                                 DropdownMenuItem(
                                   value: i,
-                                  child: Text(labels[i]),
+                                  child: Text(edgeLabels[i]),
                                 ),
                             ],
                             onChanged: closing
@@ -281,13 +292,16 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                           style: TextButton.styleFrom(
                             minimumSize: const Size(48, 48),
                           ),
-                          child: Text('Paso: $step px'),
+                          child: Text(tr('Paso: {step} px', {'step': step})),
                         ),
                       ],
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      '${labels[edge]}: ${crop[edge]} px',
+                      tr('{edge}: {px} px', {
+                        'edge': edgeLabels[edge],
+                        'px': crop[edge],
+                      }),
                       style: TextStyle(
                         color: p.text,
                         fontWeight: FontWeight.bold,
@@ -296,7 +310,9 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                     Row(
                       children: [
                         IconButton(
-                          tooltip: 'Reducir ${labels[edge]}',
+                          tooltip: tr('Reducir {edge}', {
+                            'edge': edgeLabels[edge],
+                          }),
                           constraints: const BoxConstraints(
                             minWidth: 48,
                             minHeight: 48,
@@ -318,7 +334,9 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                           ),
                         ),
                         IconButton(
-                          tooltip: 'Aumentar ${labels[edge]}',
+                          tooltip: tr('Aumentar {edge}', {
+                            'edge': edgeLabels[edge],
+                          }),
                           constraints: const BoxConstraints(
                             minWidth: 48,
                             minHeight: 48,
@@ -335,7 +353,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                       style: TextStyle(color: p.textMuted, fontSize: 12),
                     ),
                     ExpansionTile(
-                      title: const Text('Rotación'),
+                      title: Text(tr('Rotación')),
                       tilePadding: EdgeInsets.zero,
                       children: [
                         Slider(
@@ -373,8 +391,8 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                             setState(() => crop = [0, 0, 0, 0]);
                             unawaited(push(save: true));
                           },
-                    child: const Text(
-                      'Quitar recorte',
+                    child: Text(
+                      tr('Quitar recorte'),
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -391,8 +409,8 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
                             });
                             unawaited(push(save: true));
                           },
-                    child: const Text(
-                      'Volver al inicial',
+                    child: Text(
+                      tr('Volver al inicial'),
                       textAlign: TextAlign.center,
                     ),
                   ),
@@ -402,7 +420,7 @@ class _TouchCropEditorState extends State<TouchCropEditor> {
           if (error != null)
             TextButton(
               onPressed: closing ? null : () => Navigator.pop(context),
-              child: const Text('Cerrar'),
+              child: Text(tr('Cerrar')),
             ),
         ],
       ),

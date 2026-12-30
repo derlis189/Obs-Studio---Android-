@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-vocal-filter.h"
+#include "android-native-i18n.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
 #endif
@@ -24,7 +25,7 @@ struct VocalChainFilter {
 };
 
 const char *vocal_name(void *) {
-    return "Voz Pro (Rust NEON)";
+    return NTR("Voz Pro (Rust NEON)", "Voz Pro (Rust NEON)", "Pro Voice (Rust NEON)");
 }
 
 void vocal_defaults(obs_data_t *settings) {

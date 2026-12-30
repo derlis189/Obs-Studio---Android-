@@ -128,6 +128,7 @@ final class NativeBridge {
     static native String flutterExecuteAction(String actionJson);
     static native String flutterGetSettings();
     static native String flutterSaveSettings(String settingsJson);
+    static native boolean flutterSetLanguage(String language);
     static native boolean enableCapture(int kind, boolean enabled);
     static native void setCameraRoutes(String routes);
     static native String queryCameraRequests();

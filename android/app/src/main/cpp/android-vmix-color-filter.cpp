@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-vmix-color-filter.h"
+#include "android-native-i18n.h"
 #include <obs-module.h>
 #include <graphics/vec3.h>
 #include <algorithm>
@@ -117,7 +118,7 @@ struct VmixColorFilter {
 
 const char *vmix_color_get_name(void *)
 {
-	return "Corrección de color (Ruedas LGG)";
+	return NTR("Corrección de color (Ruedas LGG)", "Correção de cor (Rodas LGG)", "Color Correction (LGG Wheels)");
 }
 
 void vmix_color_update(void *data, obs_data_t *settings)

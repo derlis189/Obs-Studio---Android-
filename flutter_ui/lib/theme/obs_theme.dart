@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/app_l10n.dart';
+
 /// Exact color tokens extracted from OBS Studio's official Yami.obt & Yami_*.ovt themes.
 class ObsThemePalette {
   final String id;
@@ -39,6 +41,8 @@ class ObsThemePalette {
     this.recAmber = const Color(0xFFB88A16),
     this.activeGreen = const Color(0xFF1E8528),
   });
+
+  String get localizedLabel => tr(label);
 
   ThemeData toMaterialTheme() {
     final brightness = isDark ? Brightness.dark : Brightness.light;

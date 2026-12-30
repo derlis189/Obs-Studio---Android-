@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'package:flutter/material.dart';
+import '../l10n/app_l10n.dart';
 import 'obs_theme.dart';
 
 /// Theme identifiers selectable from General Settings (ported from TC Studio).
@@ -16,6 +17,8 @@ enum TcThemeId {
 
   final String id;
   final String label;
+
+  String get localizedLabel => tr(label);
 
   static TcThemeId fromId(String? id) {
     if (id == null) return TcThemeId.dark;
@@ -338,7 +341,7 @@ class TcThemeController extends ValueNotifier<TcThemeId> {
   TcPalette get palette => tcPalettes[value] ?? paletteDark;
 
   ObsThemePalette get obsPalette =>
-      palette.toObsThemePalette('tc.${value.id}', value.label);
+      palette.toObsThemePalette('tc.${value.id}', value.localizedLabel);
 
   bool get isLight => value == TcThemeId.light;
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-move-transition.h"
+#include "android-native-i18n.h"
 #include "move-motion.h"
 #include <obs-module.h>
 #include <obs.hpp>
@@ -576,7 +577,7 @@ void move_render_callback(void *data, gs_texture_t *a, gs_texture_t *b, float t,
 
 const char *move_get_name(void *)
 {
-	return "Mover (Move Transition)";
+	return NTR("Mover (Move Transition)", "Mover (Move Transition)", "Move Transition");
 }
 
 void move_get_defaults(obs_data_t *s)

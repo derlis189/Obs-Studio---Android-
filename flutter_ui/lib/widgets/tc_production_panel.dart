@@ -2,6 +2,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/obs_theme.dart';
 import '../theme/tc_theme.dart';
@@ -253,7 +254,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Producción',
+                          tr('Producción'),
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
@@ -261,7 +262,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                           ),
                         ),
                         Text(
-                          'Escenas, fuentes, paneles y mezcla',
+                          tr('Escenas, fuentes, paneles y mezcla'),
                           style: TextStyle(
                             color: palette.textSecondary,
                             fontSize: 12,
@@ -271,7 +272,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Cerrar',
+                    tooltip: tr('Cerrar'),
                     onPressed: widget.onClose,
                     icon: const Icon(Icons.close_rounded),
                   ),
@@ -287,8 +288,12 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                 children: [
                   Text(
                     widget.state.studioMode
-                        ? 'Destino: Preview · aplica con TAKE'
-                        : 'Destino: Program (${widget.state.activeScene.isEmpty ? "OBS" : widget.state.activeScene})',
+                        ? tr('Destino: Preview · aplica con TAKE')
+                        : tr('Destino: Program ({scene})', {
+                            'scene': widget.state.activeScene.isEmpty
+                                ? 'OBS'
+                                : widget.state.activeScene,
+                          }),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -304,32 +309,38 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                           child: Row(
                             children: [
                               _quickTab(
-                                'Paneles',
+                                'paneles',
+                                tr('Paneles'),
                                 Icons.language_rounded,
                                 TcProductionPanel.tabPanels,
                               ),
                               _quickTab(
-                                'Vertical',
+                                'vertical',
+                                tr('Vertical'),
                                 Icons.stay_current_portrait_rounded,
                                 TcProductionPanel.tabVertical,
                               ),
                               _quickTab(
-                                'Moscas',
+                                'moscas',
+                                tr('Moscas'),
                                 Icons.layers_rounded,
                                 TcProductionPanel.tabBugs,
                               ),
                               _quickTab(
-                                'Biblia',
+                                'biblia',
+                                tr('Biblia'),
                                 Icons.menu_book_rounded,
                                 TcProductionPanel.tabBible,
                               ),
                               _quickTab(
-                                'Títulos',
+                                'títulos',
+                                tr('Títulos'),
                                 Icons.auto_awesome_rounded,
                                 TcProductionPanel.tabTitles,
                               ),
                               _quickTab(
-                                'Plugins',
+                                'plugins',
+                                tr('Plugins'),
                                 Icons.extension_outlined,
                                 TcProductionPanel.tabPlugins,
                               ),
@@ -339,7 +350,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                       ),
                       if (compact)
                         IconButton(
-                          tooltip: 'Cerrar',
+                          tooltip: tr('Cerrar'),
                           onPressed: widget.onClose,
                           icon: const Icon(Icons.close_rounded, size: 20),
                         ),
@@ -375,13 +386,28 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                   fontWeight: FontWeight.w600,
                 ),
                 tabs: [
-                  for (final tab in TcProductionPanel.tabLabels)
+                  for (final label in [
+                    tr('Escenas'),
+                    tr('Fuentes'),
+                    tr('Audio'),
+                    tr('Paneles'),
+                    tr('Vertical'),
+                    tr('Moscas'),
+                    tr('VTuber'),
+                    tr('Biblia'),
+                    tr('Marcador'),
+                    tr('Cronómetro'),
+                    tr('Lower Third'),
+                    tr('Títulos'),
+                    tr('Plugins'),
+                    tr('Herramientas'),
+                  ])
                     Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
                         vertical: 6,
                       ),
-                      child: Text(tab),
+                      child: Text(label),
                     ),
                 ],
               ),
@@ -438,17 +464,18 @@ class _TcProductionPanelState extends State<TcProductionPanel>
     };
   }
 
-  Widget _quickTab(String label, IconData icon, int index) => TextButton.icon(
-    key: ValueKey('production-quick-${label.toLowerCase()}'),
-    style: TextButton.styleFrom(
-      visualDensity: VisualDensity.compact,
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-      minimumSize: const Size(0, 30),
-    ),
-    icon: Icon(icon, size: 15),
-    label: Text(label, style: const TextStyle(fontSize: 11.5)),
-    onPressed: () => _tabController.animateTo(index),
-  );
+  Widget _quickTab(String keyId, String label, IconData icon, int index) =>
+      TextButton.icon(
+        key: ValueKey('production-quick-$keyId'),
+        style: TextButton.styleFrom(
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+          minimumSize: const Size(0, 30),
+        ),
+        icon: Icon(icon, size: 15),
+        label: Text(label, style: const TextStyle(fontSize: 11.5)),
+        onPressed: () => _tabController.animateTo(index),
+      );
 
   // ---------------------------------------------------------------------------
   // TAB 0: ESCENAS (TC Studio style cards + OBS Scene Collections & Templates)
@@ -468,7 +495,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
             children: [
               Flexible(
                 child: Text(
-                  'Escenas (${allScenes.length})',
+                  tr('Escenas ({count})', {'count': allScenes.length}),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -507,7 +534,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          'Multiview',
+                          tr('Multiview'),
                           style: TextStyle(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w800,
@@ -521,7 +548,9 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                 const SizedBox(width: 4),
               ],
               IconButton(
-                tooltip: _searchScenes ? 'Cerrar búsqueda' : 'Buscar escenas',
+                tooltip: _searchScenes
+                    ? tr('Cerrar búsqueda')
+                    : tr('Buscar escenas'),
                 visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints.tightFor(width: 30, height: 30),
@@ -539,7 +568,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
               ),
               const SizedBox(width: 4),
               Tooltip(
-                message: 'Nueva escena o plantilla',
+                message: tr('Nueva escena o plantilla'),
                 child: InkWell(
                   onTap: widget.state.connected ? widget.onCreateScene : null,
                   borderRadius: BorderRadius.circular(99),
@@ -572,7 +601,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
               onChanged: (value) => setState(() => _sceneQuery = value),
               style: TextStyle(fontSize: 12, color: palette.textPrimary),
               decoration: InputDecoration(
-                hintText: 'Buscar escena por nombre',
+                hintText: tr('Buscar escena por nombre'),
                 isDense: true,
                 prefixIcon: const Icon(Icons.search_rounded, size: 18),
                 suffixIcon: query.isEmpty
@@ -592,8 +621,8 @@ class _TcProductionPanelState extends State<TcProductionPanel>
               ? Center(
                   child: Text(
                     allScenes.isEmpty
-                        ? 'Cargando colección de escenas...'
-                        : 'No hay escenas con ese nombre',
+                        ? tr('Cargando colección de escenas...')
+                        : tr('No hay escenas con ese nombre'),
                     style: TextStyle(color: palette.textSecondary),
                   ),
                 )
@@ -633,8 +662,10 @@ class _TcProductionPanelState extends State<TcProductionPanel>
               Expanded(
                 child: TcDarkButton(
                   label: widget.state.sceneCollection.isNotEmpty
-                      ? 'Colección: ${widget.state.sceneCollection}'
-                      : 'Colecciones y plantillas',
+                      ? tr('Colección: {name}', {
+                          'name': widget.state.sceneCollection,
+                        })
+                      : tr('Colecciones y plantillas'),
                   icon: Icons.folder_special_rounded,
                   onPressed: widget.state.connected
                       ? widget.onOpenCollections
@@ -676,7 +707,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
             children: [
               Expanded(
                 child: Text(
-                  'Fuentes ($totalCount)',
+                  tr('Fuentes ({count})', {'count': totalCount}),
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
@@ -688,7 +719,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                 Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: Tooltip(
-                    message: 'Crear grupo de fuentes',
+                    message: tr('Crear grupo de fuentes'),
                     child: InkWell(
                       key: const ValueKey('btn-create-source-group'),
                       onTap: widget.state.connected
@@ -714,7 +745,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                   ),
                 ),
               Tooltip(
-                message: 'Agregar fuente a la escena',
+                message: tr('Agregar fuente a la escena'),
                 child: InkWell(
                   onTap: widget.state.connected ? widget.onAddSource : null,
                   borderRadius: BorderRadius.circular(99),
@@ -745,12 +776,12 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        'No hay fuentes en esta escena',
+                        tr('No hay fuentes en esta escena'),
                         style: TextStyle(color: palette.textSecondary),
                       ),
                       const SizedBox(height: 10),
                       TcDarkButton(
-                        label: 'Agregar fuente',
+                        label: tr('Agregar fuente'),
                         icon: Icons.add_rounded,
                         onPressed:
                             widget.state.connected ? widget.onAddSource : null,
@@ -842,7 +873,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Mezcla principal',
+                      tr('Mezcla principal'),
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w800,
@@ -878,7 +909,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
             padding: const EdgeInsets.symmetric(vertical: 20),
             child: Center(
               child: Text(
-                'No hay pistas de audio activas',
+                tr('No hay pistas de audio activas'),
                 style: TextStyle(color: palette.textSecondary),
               ),
             ),
@@ -963,7 +994,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                                   ),
                                   const SizedBox(width: 3),
                                   Text(
-                                    'VOZ PRO',
+                                    tr('VOZ PRO'),
                                     style: TextStyle(
                                       fontSize: 9,
                                       fontWeight: FontWeight.w900,
@@ -1017,8 +1048,10 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                                   const SizedBox(width: 3),
                                   Text(
                                     ch.ducking && ch.duckingSource.isNotEmpty
-                                        ? 'DUCKING · ${ch.duckingSource}'
-                                        : 'DUCKING',
+                                        ? tr('DUCKING · {source}', {
+                                            'source': ch.duckingSource,
+                                          })
+                                        : tr('DUCKING'),
                                     style: TextStyle(
                                       fontSize: 9,
                                       fontWeight: FontWeight.w900,
@@ -1052,8 +1085,11 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                             ),
                             child: Text(
                               ch.syncOffsetMs == 0
-                                  ? 'Sync 0ms'
-                                  : 'Sync ${ch.syncOffsetMs > 0 ? '+' : ''}${ch.syncOffsetMs}ms',
+                                  ? tr('Sync 0ms')
+                                  : tr('Sync {offset}ms', {
+                                      'offset':
+                                          '${ch.syncOffsetMs > 0 ? '+' : ''}${ch.syncOffsetMs}',
+                                    }),
                               style: TextStyle(
                                 fontSize: 9,
                                 fontWeight: FontWeight.w800,
@@ -1071,7 +1107,9 @@ class _TcProductionPanelState extends State<TcProductionPanel>
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                tooltip: 'Audio avanzado (Monitor / Sync / Balance / Pistas)',
+                tooltip: tr(
+                  'Audio avanzado (Monitor / Sync / Balance / Pistas)',
+                ),
                 onPressed: () => widget.onOpenAdvancedAudio(ch),
                 icon: Icon(
                   Icons.tune_rounded,
@@ -1081,7 +1119,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
               ),
               IconButton(
                 visualDensity: VisualDensity.compact,
-                tooltip: 'Filtros de audio',
+                tooltip: tr('Filtros de audio'),
                 onPressed: () => widget.onOpenAudioFilters(ch),
                 icon: Icon(
                   Icons.auto_fix_high_rounded,
@@ -1118,7 +1156,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                       ),
                       const SizedBox(width: 3),
                       Text(
-                        ch.muted ? 'MUTE' : '${(vol * 100).round()}%',
+                        ch.muted ? tr('MUTE') : '${(vol * 100).round()}%',
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w900,
@@ -1183,7 +1221,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
               index: i,
               assigned: false,
               visible: false,
-              label: 'Sin asignar',
+              label: tr('Sin asignar'),
               uuid: '',
               sourceName: '',
               filePath: '',
@@ -1198,10 +1236,12 @@ class _TcProductionPanelState extends State<TcProductionPanel>
       padding: const EdgeInsets.all(10),
       children: [
         TcSettingsSection(
-          title: 'Moscas globales (Downstream Keyer)',
+          title: tr('Moscas globales (Downstream Keyer)'),
           children: [
             Text(
-              'Se muestran siempre encima de cualquier escena y se sincronizan con Escritorio.',
+              tr(
+                'Se muestran siempre encima de cualquier escena y se sincronizan con Escritorio.',
+              ),
               style: TextStyle(fontSize: 11.5, color: palette.textSecondary),
             ),
             const SizedBox(height: 10),
@@ -1253,7 +1293,11 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            slot.assigned ? slot.label : 'Mosca ${slot.index + 1} · Vacía',
+                            slot.assigned
+                                ? slot.label
+                                : tr('Mosca {index} · Vacía', {
+                                    'index': slot.index + 1,
+                                  }),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -1264,8 +1308,12 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                           ),
                           Text(
                             slot.assigned
-                                ? (slot.visible ? 'En Programa' : 'Oculta')
-                                : 'Toca Configurar para asignar imagen, video o fuente',
+                                ? (slot.visible
+                                      ? tr('En Programa')
+                                      : tr('Oculta'))
+                                : tr(
+                                    'Toca Configurar para asignar imagen, video o fuente',
+                                  ),
                             style: TextStyle(
                               fontSize: 10.5,
                               color: slot.visible
@@ -1284,7 +1332,9 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                             : null,
                       ),
                     IconButton(
-                      tooltip: 'Configurar Mosca ${slot.index + 1}',
+                      tooltip: tr('Configurar Mosca {index}', {
+                        'index': slot.index + 1,
+                      }),
                       onPressed: widget.state.connected
                           ? () => widget.onConfigureBug(slot)
                           : null,
@@ -1296,7 +1346,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
           ],
         ),
         TcSettingsSection(
-          title: 'Transición de escena activa',
+          title: tr('Transición de escena activa'),
           children: [
             Row(
               children: [
@@ -1309,8 +1359,11 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                 Expanded(
                   child: Text(
                     widget.state.transitionId == 'cut_transition'
-                        ? widget.state.transitionName
-                        : '${widget.state.transitionName} · ${widget.state.transitionDuration} ms',
+                        ? tr(widget.state.transitionName)
+                        : tr('{name} · {duration} ms', {
+                            'name': tr(widget.state.transitionName),
+                            'duration': widget.state.transitionDuration,
+                          }),
                     style: TextStyle(
                       fontWeight: FontWeight.w700,
                       color: palette.textPrimary,
@@ -1321,7 +1374,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
             ),
             const SizedBox(height: 8),
             TcDarkButton(
-              label: 'Cambiar transición (Fundido, Move, Stinger...)',
+              label: tr('Cambiar transición (Fundido, Move, Stinger...)'),
               icon: Icons.swap_horiz_rounded,
               onPressed: widget.state.connected
                   ? widget.onOpenTransitions
@@ -1337,32 +1390,32 @@ class _TcProductionPanelState extends State<TcProductionPanel>
   // TAB 6: VTUBER PRO v2
   // ---------------------------------------------------------------------------
   Widget _buildVtuberTab(TcPalette palette) {
-    const gestures = [
-      ('wave', 'Saludar', Icons.waving_hand_rounded),
-      ('happy', 'Feliz', Icons.sentiment_very_satisfied_rounded),
-      ('peace', 'Victoria', Icons.emoji_emotions_rounded),
-      ('clap', 'Aplaudir', Icons.celebration_rounded),
-      ('think', 'Pensar', Icons.psychology_rounded),
-      ('dance', 'Bailar', Icons.music_note_rounded),
+    final gestures = [
+      ('wave', tr('Saludar'), Icons.waving_hand_rounded),
+      ('happy', tr('Feliz'), Icons.sentiment_very_satisfied_rounded),
+      ('peace', tr('Victoria'), Icons.emoji_emotions_rounded),
+      ('clap', tr('Aplaudir'), Icons.celebration_rounded),
+      ('think', tr('Pensar'), Icons.psychology_rounded),
+      ('dance', tr('Bailar'), Icons.music_note_rounded),
     ];
-    const exprs = [
-      ('happy', 'Brillos'),
-      ('star', 'Estrellas'),
-      ('gloom', 'Gloom'),
-      ('cry', 'Lágrimas'),
-      ('coat', 'Capa'),
+    final exprs = [
+      ('happy', tr('Brillos')),
+      ('star', tr('Estrellas')),
+      ('gloom', tr('Gloom')),
+      ('cry', tr('Lágrimas')),
+      ('coat', tr('Capa')),
     ];
-    const framings = [
-      ('full', 'Completo'),
-      ('bust', 'Busto'),
-      ('closeup', 'Primer Plano'),
+    final framings = [
+      ('full', tr('Completo')),
+      ('bust', tr('Busto')),
+      ('closeup', tr('Primer Plano')),
     ];
 
     return ListView(
       padding: const EdgeInsets.all(10),
       children: [
         TcSettingsSection(
-          title: 'Gestos rápidos (1 toque)',
+          title: tr('Gestos rápidos (1 toque)'),
           children: [
             Wrap(
               spacing: 6,
@@ -1386,7 +1439,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
           ],
         ),
         TcSettingsSection(
-          title: 'Expresiones Live2D (Toggle)',
+          title: tr('Expresiones Live2D (Toggle)'),
           children: [
             Wrap(
               spacing: 6,
@@ -1400,7 +1453,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
                   ),
                 ActionChip(
                   avatar: const Icon(Icons.refresh_rounded, size: 15),
-                  label: const Text('Neutral'),
+                  label: Text(tr('Neutral')),
                   onPressed: widget.onResetVtuber,
                 ),
               ],
@@ -1408,7 +1461,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
           ],
         ),
         TcSettingsSection(
-          title: 'Encuadre de cámara VTuber',
+          title: tr('Encuadre de cámara VTuber'),
           children: [
             Row(
               children: [
@@ -1431,7 +1484,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
             ),
             const SizedBox(height: 10),
             TcDarkButton(
-              label: 'Importar Live2D Cubism Core (.js)',
+              label: tr('Importar Live2D Cubism Core (.js)'),
               icon: Icons.upload_file_rounded,
               onPressed: widget.onPickCubismCore,
             ),
@@ -1453,7 +1506,7 @@ class _TcProductionPanelState extends State<TcProductionPanel>
             children: [
               Expanded(
                 child: TcDarkButton(
-                  label: 'Rendimiento y perfilador',
+                  label: tr('Rendimiento y perfilador'),
                   icon: Icons.speed_rounded,
                   onPressed: widget.onOpenPerformance,
                 ),
@@ -1502,14 +1555,14 @@ class _ObsSceneCard extends StatelessWidget {
 
   static String _shortTransitionLabel(ObsSceneTransitionOverride ov) {
     final label = switch (ov.id) {
-      'cut_transition' => 'Corte',
-      'fade_transition' => 'Fundido',
-      'android_move_transition' => 'Move',
-      'obs_stinger_transition' => 'Stinger',
-      'swipe_transition' => 'Deslizar',
-      'slide_transition' => 'Diapositiva',
-      'fade_to_color_transition' => 'Color',
-      'wipe_transition' => 'Wipe',
+      'cut_transition' => tr('Corte'),
+      'fade_transition' => tr('Fundido'),
+      'android_move_transition' => tr('Move'),
+      'obs_stinger_transition' => tr('Stinger'),
+      'swipe_transition' => tr('Deslizar'),
+      'slide_transition' => tr('Diapositiva'),
+      'fade_to_color_transition' => tr('Color'),
+      'wipe_transition' => tr('Wipe'),
       _ => ov.id,
     };
     return ov.id == 'cut_transition' ? label : '$label ${ov.duration}ms';
@@ -1589,7 +1642,7 @@ class _ObsSceneCard extends StatelessWidget {
                         children: [
                           if (isPreview)
                             Text(
-                              'PREVIEW',
+                              tr('PREVIEW'),
                               style: TextStyle(
                                 fontSize: 9,
                                 fontWeight: FontWeight.w800,
@@ -1610,7 +1663,7 @@ class _ObsSceneCard extends StatelessWidget {
                                 ),
                                 const SizedBox(width: 4),
                                 Text(
-                                  'PROGRAM',
+                                  tr('PROGRAM'),
                                   style: TextStyle(
                                     fontSize: 9,
                                     fontWeight: FontWeight.w800,
@@ -1657,7 +1710,7 @@ class _ObsSceneCard extends StatelessWidget {
                               !isPreview &&
                               transitionOverride == null)
                             Text(
-                              'Toca para activar',
+                              tr('Toca para activar'),
                               style: TextStyle(
                                 fontSize: 10,
                                 color: palette.textSecondary,
@@ -1670,7 +1723,7 @@ class _ObsSceneCard extends StatelessWidget {
                 ),
                 PopupMenuButton<String>(
                   key: ValueKey('scene-menu-$name'),
-                  tooltip: 'Opciones de escena',
+                  tooltip: tr('Opciones de escena'),
                   icon: const Icon(Icons.more_vert_rounded, size: 18),
                   onSelected: (cmd) {
                     if (cmd == 'transition') onConfigureTransition?.call();
@@ -1689,19 +1742,19 @@ class _ObsSceneCard extends StatelessWidget {
                               color: palette.accent,
                             ),
                             const SizedBox(width: 8),
-                            const Text('Transición de esta escena'),
+                            Text(tr('Transición de esta escena')),
                           ],
                         ),
                       ),
-                    const PopupMenuItem(
+                    PopupMenuItem(
                       value: 'rename',
-                      child: Text('Renombrar'),
+                      child: Text(tr('Renombrar')),
                     ),
                     if (canDelete)
                       PopupMenuItem(
                         value: 'delete',
                         child: Text(
-                          'Eliminar',
+                          tr('Eliminar'),
                           style: TextStyle(color: palette.liveRed),
                         ),
                       ),
@@ -1878,8 +1931,8 @@ class _ObsSourceRow extends StatelessWidget {
                                 if (isGroup)
                                   Text(
                                     source.groupCollapsed
-                                        ? 'Grupo · contraído'
-                                        : 'Grupo',
+                                        ? tr('Grupo · contraído')
+                                        : tr('Grupo'),
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
@@ -1909,19 +1962,19 @@ class _ObsSourceRow extends StatelessWidget {
                 ),
                 if (!isGroup)
                   _miniIcon(
-                    tooltip: 'Propiedades',
+                    tooltip: tr('Propiedades'),
                     icon: Icons.tune_rounded,
                     color: palette.accent,
                     onTap: onProperties,
                   ),
                 _miniIcon(
-                  tooltip: 'Filtros',
+                  tooltip: tr('Filtros'),
                   icon: Icons.auto_fix_high_rounded,
                   color: palette.accent,
                   onTap: onFilters,
                 ),
                 _miniIcon(
-                  tooltip: source.visible ? 'Ocultar' : 'Mostrar',
+                  tooltip: source.visible ? tr('Ocultar') : tr('Mostrar'),
                   icon: source.visible
                       ? Icons.visibility_rounded
                       : Icons.visibility_off_rounded,
@@ -1931,7 +1984,7 @@ class _ObsSourceRow extends StatelessWidget {
                   onTap: onToggleVisible,
                 ),
                 PopupMenuButton<String>(
-                    tooltip: 'Más acciones',
+                    tooltip: tr('Más acciones'),
                     padding: EdgeInsets.zero,
                     icon: Icon(
                       source.locked
@@ -1972,64 +2025,70 @@ class _ObsSourceRow extends StatelessWidget {
                     },
                     itemBuilder: (_) => [
                       if (canManageGroups && isGroup && onAddToThisGroup != null)
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'add_to_this_group',
-                          child: Text('Meter fuentes en este grupo…'),
+                          child: Text(tr('Meter fuentes en este grupo…')),
                         ),
                       if (canManageGroups && !isGroup && !isChild && onGroupSingle != null)
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'group_single',
-                          child: Text('Agrupar en nuevo grupo…'),
+                          child: Text(tr('Agrupar en nuevo grupo…')),
                         ),
                       if (canManageGroups && !isGroup && hasAnyGroup && onMoveToGroup != null)
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'move_to_group',
-                          child: Text('Mover a grupo…'),
+                          child: Text(tr('Mover a grupo…')),
                         ),
                       if (canManageGroups && isChild && onRemoveFromGroup != null)
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'remove_from_group',
-                          child: Text('Sacar del grupo'),
+                          child: Text(tr('Sacar del grupo')),
                         ),
                       if (canManageGroups && isGroup && onUngroup != null)
                         PopupMenuItem(
                           value: 'ungroup',
                           child: Text(
-                            'Desagrupar',
+                            tr('Desagrupar'),
                             style: TextStyle(color: palette.accent),
                           ),
                         ),
                       if (canManageGroups && onRename != null)
                         PopupMenuItem(
                           value: 'rename',
-                          child: Text(isGroup ? 'Renombrar grupo' : 'Renombrar'),
+                          child: Text(
+                            isGroup ? tr('Renombrar grupo') : tr('Renombrar'),
+                          ),
                         ),
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'transform',
-                        child: Text('Transformar / Recortar'),
+                        child: Text(tr('Transformar / Recortar')),
                       ),
                       PopupMenuItem(
                         value: 'lock',
                         child: Text(
-                          source.locked ? 'Desbloquear' : 'Bloquear posición',
+                          source.locked
+                              ? tr('Desbloquear')
+                              : tr('Bloquear posición'),
                         ),
                       ),
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'up',
-                        child: Text('Subir capa'),
+                        child: Text(tr('Subir capa')),
                       ),
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'down',
-                        child: Text('Bajar capa'),
+                        child: Text(tr('Bajar capa')),
                       ),
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'fit',
-                        child: Text('Ajustar a la pantalla'),
+                        child: Text(tr('Ajustar a la pantalla')),
                       ),
                       PopupMenuItem(
                         value: 'remove',
                         child: Text(
-                          isGroup ? 'Eliminar grupo' : 'Quitar de la escena',
+                          isGroup
+                              ? tr('Eliminar grupo')
+                              : tr('Quitar de la escena'),
                           style: TextStyle(color: palette.liveRed),
                         ),
                       ),

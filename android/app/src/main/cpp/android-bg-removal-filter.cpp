@@ -1,4 +1,5 @@
 #include "android-session-gate.h"
+#include "android-native-i18n.h"
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-bg-removal-filter.h"
 #include <obs-module.h>
@@ -364,7 +365,7 @@ void destroy_java_instance(int64_t id)
 
 const char *bg_get_name(void *)
 {
-	return "Quitar Fondo / Bokeh IA (GPU)";
+	return NTR("Quitar Fondo / Bokeh IA (GPU)", "Remover Fundo / Bokeh IA (GPU)", "AI Background Removal / Bokeh (GPU)");
 }
 
 void bg_get_defaults(obs_data_t *s)

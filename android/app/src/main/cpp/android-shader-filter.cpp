@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-shader-filter.h"
+#include "android-native-i18n.h"
 #include <obs-module.h>
 #include <graphics/vec2.h>
 #include <algorithm>
@@ -188,7 +189,7 @@ struct ShaderFilter {
 };
 
 const char *shader_name(void *) {
-    return "Filtro Shader GPU (Efectos)";
+    return NTR("Filtro Shader GPU (Efectos)", "Filtro Shader GPU (Efeitos)", "GPU Shader Filter (Effects)");
 }
 
 void shader_defaults(obs_data_t *settings) {

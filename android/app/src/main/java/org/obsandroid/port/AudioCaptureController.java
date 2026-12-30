@@ -33,6 +33,9 @@ final class AudioCaptureController {
     private final String baseDeviceSpec;
     private final int requestedMode;     // 0=auto, 1=MIC, 2=UNPROCESSED, 3=VOICE_COMM, 4=CAMCORDER
     private final int requestedChannels; // 0=auto, 1=mono, 2=stereo
+    private final int playbackUsageMask; // bit0=MEDIA, bit1=GAME, bit2=UNKNOWN
+    private final boolean playbackMono;
+    private final boolean playbackExcludeSelf;
     private final Runnable failure;
     private volatile boolean running;
     private AudioRecord recorder;
@@ -50,12 +53,81 @@ final class AudioCaptureController {
     private static volatile boolean sPlaybackCaptureActive = false;
     private static volatile boolean sPlaybackCaptureSilenced = false;
     private static volatile String sPlaybackBlockedSource = "";
+    private static volatile boolean sPlaybackMissingRecordAudio = false;
+    private static volatile int sPlaybackSampleRate = 0;
+    private static volatile int sPlaybackOutChannels = 0;
+    private static volatile int sPlaybackUsageMask = 7;
 
     static boolean isPlaybackCaptureActive() { return sPlaybackCaptureActive; }
     static boolean isPlaybackCaptureSilenced() { return sPlaybackCaptureActive && sPlaybackCaptureSilenced; }
     static String playbackBlockedSource() { return isPlaybackCaptureSilenced() ? sPlaybackBlockedSource : ""; }
+    static boolean isPlaybackMissingRecordAudio() { return sPlaybackMissingRecordAudio; }
+
+    static String normalizePlaybackSpec(String spec) {
+        int mask = parsePlaybackUsageMask(spec);
+        boolean mono = parsePlaybackMono(spec);
+        boolean excludeSelf = parsePlaybackExcludeSelf(spec);
+        return mask + ":" + (mono ? "1" : "0") + ":" + (excludeSelf ? "1" : "0");
+    }
+
+    static int parsePlaybackUsageMask(String spec) {
+        if (spec == null || spec.isEmpty() || "default".equals(spec)) return 7;
+        String[] parts = spec.split(":", 3);
+        try {
+            int mask = Integer.parseInt(parts[0].trim()) & 7;
+            return mask != 0 ? mask : 7;
+        } catch (NumberFormatException ignored) {
+            return 7;
+        }
+    }
+
+    static boolean parsePlaybackMono(String spec) {
+        if (spec == null || spec.isEmpty() || "default".equals(spec)) return false;
+        String[] parts = spec.split(":", 3);
+        return parts.length >= 2 && "1".equals(parts[1].trim());
+    }
+
+    static boolean parsePlaybackExcludeSelf(String spec) {
+        if (spec == null || spec.isEmpty() || "default".equals(spec)) return true;
+        String[] parts = spec.split(":", 3);
+        return parts.length < 3 || !"0".equals(parts[2].trim());
+    }
+
+    private static String playbackUsageLabel(Context ctx, int mask) {
+        if (mask == 1) {
+            return ObsLanguage.t(ctx, "Solo multimedia", "Somente mídia", "Media only");
+        }
+        if ((mask & 1) == 0 && (mask & 2) != 0) {
+            return ObsLanguage.t(ctx, "Solo juegos", "Somente jogos", "Games only");
+        }
+        return ObsLanguage.t(ctx, "Multimedia + Juegos", "Mídia + Jogos", "Media + Games");
+    }
+
+    static String playbackActiveSummary(Context ctx) {
+        if (!sPlaybackCaptureActive) return "";
+        if (sPlaybackCaptureSilenced) {
+            String src = sPlaybackBlockedSource != null ? sPlaybackBlockedSource.trim() : "";
+            if (!src.isEmpty()) {
+                return ObsLanguage.t(ctx,
+                    "Silenciado por Android (" + src + ") · La app bloquea captura de audio interno.",
+                    "Silenciado pelo Android (" + src + ") · O app bloqueia captura de áudio interno.",
+                    "Silenced by Android (" + src + ") · App blocks internal audio capture.");
+            }
+            return ObsLanguage.t(ctx,
+                "Silenciado por Android · La app abierta bloquea captura de audio interno.",
+                "Silenciado pelo Android · O app aberto bloqueia captura de áudio interno.",
+                "Silenced by Android · Active app blocks internal audio capture.");
+        }
+        int sr = sPlaybackSampleRate > 0 ? sPlaybackSampleRate : 48000;
+        String ch = sPlaybackOutChannels == 1
+            ? ObsLanguage.t(ctx, "Mono", "Mono", "Mono")
+            : ObsLanguage.t(ctx, "Estéreo", "Estéreo", "Stereo");
+        return ObsLanguage.t(ctx, "Activo", "Ativo", "Active")
+            + " · " + sr + " Hz · " + ch + " · " + playbackUsageLabel(ctx, sPlaybackUsageMask);
+    }
 
     static String statusDescription(String spec) {
+        Context ctx = ObsHost.getAppContext();
         String key = (spec == null || spec.isEmpty()) ? "default" : spec;
         String live = ACTIVE_MIC_STATUS.get(key);
         if (live != null && !live.isEmpty()) return live;
@@ -66,8 +138,14 @@ final class AudioCaptureController {
             }
         }
         return CaptureService.microphoneActive
-            ? "Micrófono inactivo para esta configuración · Verifica dispositivo o pulsa Reconectar."
-            : "Detenido · Activa 'Captura activa' o verifica el permiso de micrófono.";
+            ? ObsLanguage.t(ctx,
+                "Micrófono inactivo para esta configuración · Verifica dispositivo o pulsa Reconectar.",
+                "Microfone inativo para esta configuração · Verifique o dispositivo ou toque em Reconectar.",
+                "Microphone inactive for this setup · Check device or tap Reconnect.")
+            : ObsLanguage.t(ctx,
+                "Detenido · Activa 'Captura activa' o verifica el permiso de micrófono.",
+                "Parado · Ative 'Captura ativa' ou verifique a permissão de microfone.",
+                "Stopped · Enable 'Capture active' or check microphone permission.");
     }
 
     static String stripSpecSuffix(String spec) {
@@ -96,17 +174,17 @@ final class AudioCaptureController {
         catch (NumberFormatException ignored) { return 0; }
     }
 
-    private static String modeLabel(int mode) {
+    private static String modeLabel(Context ctx, int mode) {
         switch (mode) {
-            case 1: return "Estándar";
-            case 2: return "Sin procesar";
-            case 3: return "Voz/AEC";
-            case 4: return "Ambiente";
+            case 1: return ObsLanguage.t(ctx, "Estándar", "Padrão", "Standard");
+            case 2: return ObsLanguage.t(ctx, "Sin procesar", "Sem processamento", "Raw");
+            case 3: return ObsLanguage.t(ctx, "Voz/AEC", "Voz/AEC", "Voice/AEC");
+            case 4: return ObsLanguage.t(ctx, "Ambiente", "Ambiente", "Ambient");
             default: return "Auto";
         }
     }
 
-    private String detectBlockedPlaybackSource() {
+    private String detectBlockedPlaybackSource(int activeUsageMask) {
         Context ctx = context != null ? context : ObsHost.getAppContext();
         if (ctx == null) return "";
         try {
@@ -124,20 +202,23 @@ final class AudioCaptureController {
                     String label;
                     switch (usage) {
                         case AudioAttributes.USAGE_GAME:
-                            label = "el juego abierto";
+                            if ((activeUsageMask & 2) == 0) continue;
+                            label = ObsLanguage.t(ctx, "el juego abierto", "o jogo aberto", "the active game");
                             break;
                         case AudioAttributes.USAGE_MEDIA:
-                            label = "la app multimedia activa";
+                            if ((activeUsageMask & 1) == 0) continue;
+                            label = ObsLanguage.t(ctx, "la app multimedia activa", "o app multimídia ativo", "the active media app");
                             break;
                         case AudioAttributes.USAGE_VOICE_COMMUNICATION:
                         case AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING:
-                            label = "la llamada o chat de voz";
+                            label = ObsLanguage.t(ctx, "la llamada o chat de voz", "a chamada ou chat de voz", "the voice call or chat");
                             break;
                         case AudioAttributes.USAGE_ASSISTANT:
-                            label = "el asistente de voz";
+                            label = ObsLanguage.t(ctx, "el asistente de voz", "o assistente de voz", "the voice assistant");
                             break;
                         case AudioAttributes.USAGE_UNKNOWN:
-                            label = "la app que reproduce audio";
+                            if ((activeUsageMask & 4) == 0) continue;
+                            label = ObsLanguage.t(ctx, "la app que reproduce audio", "o app que reproduz áudio", "the audio playback app");
                             break;
                         default:
                             continue;
@@ -155,7 +236,9 @@ final class AudioCaptureController {
                 }
             }
             if (explicitBlock || !bestLabel.isEmpty()) return bestLabel;
-            if (am.isMusicActive()) return "la app que reproduce audio";
+            if ((activeUsageMask & 1) != 0 && am.isMusicActive()) {
+                return ObsLanguage.t(ctx, "la app que reproduce audio", "o app que reproduz áudio", "the audio playback app");
+            }
         } catch (Throwable ignored) {}
         return "";
     }
@@ -176,6 +259,9 @@ final class AudioCaptureController {
         this.requestedMode = parseModeFromSpec(this.preferredDeviceSpec);
         this.requestedChannels = parseChannelsFromSpec(this.preferredDeviceSpec);
         this.kind = projection == null ? 1 : 3;
+        this.playbackUsageMask = this.kind == 3 ? parsePlaybackUsageMask(this.preferredDeviceSpec) : 7;
+        this.playbackMono = this.kind == 3 && parsePlaybackMono(this.preferredDeviceSpec);
+        this.playbackExcludeSelf = this.kind != 3 || parsePlaybackExcludeSelf(this.preferredDeviceSpec);
         this.failure = failure;
     }
 
@@ -551,11 +637,65 @@ final class AudioCaptureController {
 
     private void publishMicStatus(AudioDeviceInfo routed, int sampleRate, int outChannels) {
         if (kind != 1) return;
-        String devName = routed != null ? normalizeName(routed.getProductName()) : "Micrófono";
-        if (devName.isEmpty()) devName = "Micrófono";
-        String chLabel = outChannels == 1 ? "Mono" : "Estéreo";
+        Context ctx = context != null ? context : ObsHost.getAppContext();
+        String devName = routed != null ? normalizeName(routed.getProductName()) : "";
+        if (devName.isEmpty()) devName = ObsLanguage.t(ctx, "Micrófono", "Microfone", "Microphone");
+        String chLabel = outChannels == 1 ? "Mono" : ObsLanguage.t(ctx, "Estéreo", "Estéreo", "Stereo");
         ACTIVE_MIC_STATUS.put(preferredDeviceSpec,
-            "Activo · " + devName + " · " + sampleRate + " Hz · " + chLabel + " · " + modeLabel(requestedMode));
+            ObsLanguage.t(ctx, "Activo", "Ativo", "Active")
+                + " · " + devName + " · " + sampleRate + " Hz · " + chLabel + " · " + modeLabel(ctx, requestedMode));
+    }
+
+    private List<Integer> candidatePlaybackSampleRates() {
+        Set<Integer> rates = new LinkedHashSet<>();
+        try {
+            AudioManager am = context != null ? context.getSystemService(AudioManager.class) : null;
+            if (am != null) {
+                String nativeSr = am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE);
+                if (nativeSr != null && !nativeSr.isEmpty()) {
+                    int parsed = Integer.parseInt(nativeSr.trim());
+                    if (parsed == 48000 || parsed == 44100) rates.add(parsed);
+                }
+            }
+        } catch (Throwable ignored) {}
+        rates.add(48000);
+        rates.add(44100);
+        return new ArrayList<>(rates);
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private AudioRecord buildPlaybackRecorder(int sampleRate) {
+        int channelMask = AudioFormat.CHANNEL_IN_STEREO;
+        int minBuf = AudioRecord.getMinBufferSize(sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT);
+        if (minBuf <= 0) minBuf = sampleRate * 4 / 10;
+        int buffer = Math.max(minBuf * 2, 16384);
+        try {
+            AudioPlaybackCaptureConfiguration.Builder cfg = new AudioPlaybackCaptureConfiguration.Builder(projection);
+            int mask = playbackUsageMask != 0 ? playbackUsageMask : 7;
+            if ((mask & 1) != 0) cfg.addMatchingUsage(AudioAttributes.USAGE_MEDIA);
+            if ((mask & 2) != 0) cfg.addMatchingUsage(AudioAttributes.USAGE_GAME);
+            if ((mask & 4) != 0) cfg.addMatchingUsage(AudioAttributes.USAGE_UNKNOWN);
+            if (playbackExcludeSelf) {
+                cfg.excludeUid(android.os.Process.myUid());
+            }
+            AudioRecord rec = new AudioRecord.Builder()
+                .setAudioFormat(new AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(channelMask)
+                    .build())
+                .setBufferSizeInBytes(buffer)
+                .setAudioPlaybackCaptureConfig(cfg.build())
+                .build();
+            if (rec.getState() != AudioRecord.STATE_INITIALIZED) {
+                rec.release();
+                return null;
+            }
+            return rec;
+        } catch (Throwable t) {
+            Log.w("ObsAudio", "buildPlaybackRecorder failed sr=" + sampleRate + " mask=" + playbackUsageMask + ": " + t.getMessage());
+            return null;
+        }
     }
 
     @SuppressWarnings("MissingPermission") void start() {
@@ -656,24 +796,33 @@ final class AudioCaptureController {
                             } catch (Throwable ignored) {}
                         }
                     } else {
-                        int channelMask = AudioFormat.CHANNEL_IN_STEREO;
-                        int buffer = Math.max(AudioRecord.getMinBufferSize(48000, channelMask, AudioFormat.ENCODING_PCM_16BIT), 16384);
-                        recorder = new AudioRecord.Builder()
-                            .setAudioFormat(new AudioFormat.Builder()
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .setSampleRate(48000)
-                                .setChannelMask(channelMask)
-                                .build())
-                            .setBufferSizeInBytes(buffer)
-                            .setAudioPlaybackCaptureConfig(new AudioPlaybackCaptureConfiguration.Builder(projection)
-                                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                                .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                                .excludeUid(android.os.Process.myUid())
-                                .build())
-                            .build();
-                        sampleRate = recorder.getSampleRate();
-                        recorder.startRecording();
+                        if (Build.VERSION.SDK_INT < 29) {
+                            throw new IllegalStateException("AudioPlaybackCapture requires Android 10+");
+                        }
+                        Context permCtx = context != null ? context : ObsHost.getAppContext();
+                        if (permCtx != null && permCtx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            sPlaybackMissingRecordAudio = true;
+                            throw new SecurityException("RECORD_AUDIO permission required for AudioPlaybackCapture");
+                        }
+                        sPlaybackMissingRecordAudio = false;
+                        for (int sr : candidatePlaybackSampleRates()) {
+                            if (!running) break;
+                            AudioRecord cand = buildPlaybackRecorder(sr);
+                            if (cand == null) continue;
+                            try {
+                                cand.startRecording();
+                                recorder = cand;
+                                int actualCh = cand.getChannelCount();
+                                channels = actualCh > 0 ? actualCh : 2;
+                                sampleRate = cand.getSampleRate() > 0 ? cand.getSampleRate() : sr;
+                                break;
+                            } catch (Throwable t) {
+                                Log.w("ObsAudio", "Playback startRecording failed sr=" + sr + ": " + t.getMessage());
+                                try { cand.stop(); } catch (Throwable ignored) {}
+                                cand.release();
+                            }
+                        }
                     }
                     if (recorder == null || recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                         throw new IllegalStateException("AudioRecord not initialized");
@@ -682,16 +831,27 @@ final class AudioCaptureController {
                     int finalChannels = channels;
                     int finalSr = sampleRate > 0 ? sampleRate : 48000;
                     AudioDeviceInfo routed = recorder.getRoutedDevice();
-                    if (kind == 1) publishMicStatus(routed, finalSr, (requestedChannels == 1) ? 1 : finalChannels);
+                    if (kind == 1) {
+                        publishMicStatus(routed, finalSr, (requestedChannels == 1) ? 1 : finalChannels);
+                    } else {
+                        sPlaybackSampleRate = finalSr;
+                        sPlaybackOutChannels = (playbackMono && finalChannels == 2) ? 1 : finalChannels;
+                        sPlaybackUsageMask = playbackUsageMask;
+                    }
                     thread = new Thread(() -> capture(active, finalChannels, finalSr),
                         kind == 1 ? ("OBS-Mic-" + preferredDeviceSpec) : "OBS-PlaybackAudio");
                     thread.start();
                     Log.i("ObsAudio", "AudioRecord started kind=" + kind + " preferredSpec=" + preferredDeviceSpec
                         + " routed=" + (routed != null ? (routed.getProductName() + " id=" + routed.getId() + " type=" + routed.getType()) : "null")
                         + " sampleRate=" + finalSr + " channels=" + finalChannels
-                        + (kind == 1 && requestedChannels == 1 && finalChannels == 2 ? " (downmix->mono)" : ""));
+                        + (((kind == 1 && requestedChannels == 1) || (kind == 3 && playbackMono)) && finalChannels == 2 ? " (downmix->mono)" : ""));
                 } catch (Exception error) {
                     if (kind == 1) ACTIVE_MIC_STATUS.remove(preferredDeviceSpec);
+                    if (kind == 3) {
+                        sPlaybackCaptureActive = false;
+                        sPlaybackCaptureSilenced = false;
+                        sPlaybackBlockedSource = "";
+                    }
                     if (bluetoothRoute != null) { bluetoothRoute.close(); bluetoothRoute = null; }
                     Log.e("ObsAudio", "Audio capture start failed", error);
                     failure.run();
@@ -705,7 +865,7 @@ final class AudioCaptureController {
         // Align capture reads to exact 20 ms HAL burst (960 frames @ 48 kHz, 882 @ 44.1 kHz, 320 @ 16 kHz BT SCO).
         int chunkFrames = Math.max(160, Math.min(2048, sampleRate / 50));
         ByteBuffer buffer = ByteBuffer.allocateDirect(chunkFrames * channels * 2).order(ByteOrder.nativeOrder());
-        boolean downmixMono = (kind == 1 && requestedChannels == 1 && channels == 2);
+        boolean downmixMono = ((kind == 1 && requestedChannels == 1) || (kind == 3 && playbackMono)) && channels == 2;
         ByteBuffer monoBuffer = downmixMono ? ByteBuffer.allocateDirect(chunkFrames * 2).order(ByteOrder.nativeOrder()) : null;
         AudioTimestamp timestamp = new AudioTimestamp();
         long framesRead = 0;
@@ -717,6 +877,10 @@ final class AudioCaptureController {
             sPlaybackCaptureActive = true;
             sPlaybackCaptureSilenced = false;
             sPlaybackBlockedSource = "";
+            sPlaybackMissingRecordAudio = false;
+            sPlaybackSampleRate = sampleRate;
+            sPlaybackOutChannels = downmixMono ? 1 : channels;
+            sPlaybackUsageMask = playbackUsageMask;
         }
         try {
             while (running) {
@@ -726,7 +890,7 @@ final class AudioCaptureController {
                 int frames = bytes / (2 * channels);
                 long wallStart = System.nanoTime() - frames * 1_000_000_000L / sampleRate;
                 long start = wallStart;
-                if (kind == 1 && active.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS
+                if (active.getTimestamp(timestamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS
                         && timestamp.nanoTime > 0) {
                     long halStart = timestamp.nanoTime + (framesRead - timestamp.framePosition) * 1_000_000_000L / sampleRate;
                     // Guard against 32-bit HAL framePosition wrap or stale post-routing timestamps (>250 ms drift).
@@ -752,10 +916,10 @@ final class AudioCaptureController {
                     }
                     CaptureService.inputSubmitted(false);
                 } else {
-                    // Low-overhead silence probe (16 sample points) to detect apps blocking AudioPlaybackCapture
+                    // Low-overhead silence probe (32 sample points) to detect apps blocking AudioPlaybackCapture
                     boolean anySignal = false;
                     int sampleCount = bytes / 2;
-                    int stride = Math.max(1, sampleCount / 16);
+                    int stride = Math.max(1, sampleCount / 32);
                     for (int i = 0; i < sampleCount; i += stride) {
                         if (buffer.getShort(i * 2) != 0) { anySignal = true; break; }
                     }
@@ -770,7 +934,7 @@ final class AudioCaptureController {
                             long nowMs = android.os.SystemClock.elapsedRealtime();
                             if (nowMs - lastSilenceCheckMs >= 1500L) {
                                 lastSilenceCheckMs = nowMs;
-                                String blockedSource = detectBlockedPlaybackSource();
+                                String blockedSource = detectBlockedPlaybackSource(playbackUsageMask);
                                 if (!blockedSource.isEmpty()) {
                                     sPlaybackBlockedSource = blockedSource;
                                     sPlaybackCaptureSilenced = true;
@@ -785,7 +949,17 @@ final class AudioCaptureController {
                             }
                         }
                     }
-                    NativeBridge.audioFrame(kind, buffer, bytes, channels, sampleRate, start);
+                    if (downmixMono && monoBuffer != null) {
+                        monoBuffer.clear();
+                        for (int i = 0; i < frames; ++i) {
+                            int l = buffer.getShort(i * 4);
+                            int r = buffer.getShort(i * 4 + 2);
+                            monoBuffer.putShort(i * 2, (short) ((l + r) >> 1));
+                        }
+                        NativeBridge.audioFrame(kind, monoBuffer, frames * 2, 1, sampleRate, start);
+                    } else {
+                        NativeBridge.audioFrame(kind, buffer, bytes, channels, sampleRate, start);
+                    }
                 }
                 framesRead += frames;
             }
@@ -796,6 +970,8 @@ final class AudioCaptureController {
                 sPlaybackCaptureActive = false;
                 sPlaybackCaptureSilenced = false;
                 sPlaybackBlockedSource = "";
+                sPlaybackSampleRate = 0;
+                sPlaybackOutChannels = 0;
             }
             synchronized (lifecycle) {
                 // stop() may time out while a blocking AudioRecord read is unwinding.

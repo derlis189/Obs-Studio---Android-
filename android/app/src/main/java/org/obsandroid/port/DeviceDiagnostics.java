@@ -199,9 +199,15 @@ public final class DeviceDiagnostics {
             audio.put("playbackCaptureActive", pbActive);
             audio.put("playbackSilenced", pbSilenced);
             audio.put("playbackBlockedSource", pbSource);
+            audio.put("playbackStatus", ScreenCaptureController.playbackStatusDescription(ctx));
             audio.put("playbackWarning", pbSilenced
-                ? ("Audio interno bloqueado por " + (pbSource.isEmpty() ? "la app abierta" : pbSource)
-                    + ": no permite captura interna por políticas de Android/DRM.")
+                ? ObsLanguage.t(ctx,
+                    "Audio interno bloqueado por " + (pbSource.isEmpty() ? "la app abierta" : pbSource)
+                        + ": no permite captura interna por políticas de Android/DRM.",
+                    "Áudio interno bloqueado por " + (pbSource.isEmpty() ? "o app aberto" : pbSource)
+                        + ": não permite captura interna por políticas do Android/DRM.",
+                    "Internal audio blocked by " + (pbSource.isEmpty() ? "the active app" : pbSource)
+                        + ": disallows internal capture due to Android/DRM policy.")
                 : "");
             root.put("audio", audio);
 

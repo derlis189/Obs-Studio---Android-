@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/obs_theme.dart';
 import 'studio_pro_widgets.dart';
@@ -186,7 +187,13 @@ class _VerticalEditorState extends State<VerticalEditor>
       ...data,
     });
     if (mounted && result['ok'] != true) {
-      _snack(result['error'] ?? 'No se pudo editar la capa vertical.', error: true);
+      final rawErr = result['error'] as String?;
+      _snack(
+        rawErr != null
+            ? trDynamic(rawErr)
+            : tr('No se pudo editar la capa vertical.'),
+        error: true,
+      );
     }
     return result;
   }
@@ -207,10 +214,10 @@ class _VerticalEditorState extends State<VerticalEditor>
       if (!result.ok || action == 'clip_vertical') {
         _snack(
           result.ok
-              ? 'Se solicitó guardar el clip vertical 9:16.'
+              ? tr('Se solicitó guardar el clip vertical 9:16.')
               : result.error.isEmpty
-              ? 'No se pudo completar la operación vertical.'
-              : result.error,
+              ? tr('No se pudo completar la operación vertical.')
+              : trDynamic(result.error),
           error: !result.ok,
         );
       }
@@ -283,7 +290,7 @@ class _VerticalEditorState extends State<VerticalEditor>
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: const Text('Usar fuente existente'),
+        title: Text(tr('Usar fuente existente')),
         children: [
           for (final name in _inputs)
             SimpleDialogOption(
@@ -302,15 +309,17 @@ class _VerticalEditorState extends State<VerticalEditor>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('¿Quitar ${item.name} de este diseño 9:16?'),
+        title: Text(
+          tr('¿Quitar {name} de este diseño 9:16?', {'name': item.name}),
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
+            child: Text(tr('Cancelar')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Quitar'),
+            child: Text(tr('Quitar')),
           ),
         ],
       ),
@@ -331,15 +340,15 @@ class _VerticalEditorState extends State<VerticalEditor>
         context: context,
         builder: (_) => ObsTextPromptDialog(
           title: fromProgram
-              ? 'Copiar Programa a 9:16'
+              ? tr('Copiar Programa a 9:16')
               : sourceScene.isEmpty
-              ? 'Nueva escena vertical 9:16'
-              : 'Duplicar escena 9:16',
-          labelText: 'Nombre de la escena 9:16',
+              ? tr('Nueva escena vertical 9:16')
+              : tr('Duplicar escena 9:16'),
+          labelText: tr('Nombre de la escena 9:16'),
           initialValue: sourceScene.isEmpty
               ? ''
-              : '${_verticalLabel(sourceScene)} copia',
-          confirmLabel: 'Crear',
+              : tr('{name} copia', {'name': _verticalLabel(sourceScene)}),
+          confirmLabel: tr('Crear'),
         ),
       );
     }
@@ -361,10 +370,10 @@ class _VerticalEditorState extends State<VerticalEditor>
     final name = await showDialog<String>(
       context: context,
       builder: (_) => ObsTextPromptDialog(
-        title: 'Renombrar escena vertical',
-        labelText: 'Nuevo nombre',
+        title: tr('Renombrar escena vertical'),
+        labelText: tr('Nuevo nombre'),
         initialValue: _verticalLabel(scene),
-        confirmLabel: 'Guardar',
+        confirmLabel: tr('Guardar'),
       ),
     );
     if (name == null || name.trim().isEmpty) return;
@@ -384,18 +393,20 @@ class _VerticalEditorState extends State<VerticalEditor>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('¿Eliminar ${_verticalLabel(scene)}?'),
-        content: const Text(
-          'También se quitarán sus vínculos. Las fuentes compartidas seguirán intactas en el resto de escenas.',
+        title: Text(tr('¿Eliminar {name}?', {'name': _verticalLabel(scene)})),
+        content: Text(
+          tr(
+            'También se quitarán sus vínculos. Las fuentes compartidas seguirán intactas en el resto de escenas.',
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
+            child: Text(tr('Cancelar')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Eliminar'),
+            child: Text(tr('Eliminar')),
           ),
         ],
       ),
@@ -427,10 +438,10 @@ class _VerticalEditorState extends State<VerticalEditor>
       final data = await _callLayer('vertical_perspective', {'id': item.id});
       if (!mounted || data['ok'] != true) return;
       fields.addAll({
-        'pitch': ('Inclinación X', -65, 65),
-        'yaw': ('Giro Y', -65, 65),
-        'roll': ('Rotación Z', -180, 180),
-        'zoom': ('Escala %', 25, 175),
+        'pitch': (tr('Inclinación X'), -65, 65),
+        'yaw': (tr('Giro Y'), -65, 65),
+        'roll': (tr('Rotación Z'), -180, 180),
+        'zoom': (tr('Escala %'), 25, 175),
       });
       for (final key in fields.keys) {
         values[key] = (data[key] as num).toDouble();
@@ -438,21 +449,21 @@ class _VerticalEditorState extends State<VerticalEditor>
       enabled = data['enabled'] == true;
     } else {
       fields.addAll({
-        'posX': ('Posición X', -3840, 3840),
-        'posY': ('Posición Y', -4320, 4320),
-        'rot': ('Rotación', -360, 360),
+        'posX': (tr('Posición X'), -3840, 3840),
+        'posY': (tr('Posición Y'), -4320, 4320),
+        'rot': (tr('Rotación'), -360, 360),
       });
       values.addAll({'posX': item.posX, 'posY': item.posY, 'rot': item.rot});
       if (item.boundsType != 0) {
         fields.addAll({
-          'boundsW': ('Ancho', 16, 7680),
-          'boundsH': ('Alto', 16, 4320),
+          'boundsW': (tr('Ancho'), 16, 7680),
+          'boundsH': (tr('Alto'), 16, 4320),
         });
         values.addAll({'boundsW': item.boundsW, 'boundsH': item.boundsH});
       } else {
         fields.addAll({
-          'scaleX': ('Escala X', -20, 20),
-          'scaleY': ('Escala Y', -20, 20),
+          'scaleX': (tr('Escala X'), -20, 20),
+          'scaleY': (tr('Escala Y'), -20, 20),
         });
         values.addAll({'scaleX': item.scaleX, 'scaleY': item.scaleY});
       }
@@ -462,14 +473,16 @@ class _VerticalEditorState extends State<VerticalEditor>
       builder: (ctx) => StatefulBuilder(
         builder: (_, update) => AlertDialog(
           scrollable: true,
-          title: Text(perspective ? 'Perspectiva 3D' : 'Encuadre numérico'),
+          title: Text(
+            perspective ? tr('Perspectiva 3D') : tr('Encuadre numérico'),
+          ),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (perspective)
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Activar'),
+                  title: Text(tr('Activar')),
                   value: enabled,
                   onChanged: (v) => update(() => enabled = v),
                 ),
@@ -499,11 +512,11 @@ class _VerticalEditorState extends State<VerticalEditor>
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancelar'),
+              child: Text(tr('Cancelar')),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Aplicar'),
+              child: Text(tr('Aplicar')),
             ),
           ],
         ),
@@ -527,8 +540,14 @@ class _VerticalEditorState extends State<VerticalEditor>
     final isLiveOutput =
         _scene.isEmpty || (v != null && v.resolved == _scene);
     final bannerLabel = _scene.isEmpty
-        ? 'SALIDA 9:16 · ${v == null || v.resolved.isEmpty ? 'Programa' : _verticalLabel(v.resolved)}'
-        : '${isLiveOutput ? 'EN SALIDA' : 'VISTA PREVIA'} · ${_verticalLabel(_scene)}';
+        ? tr('SALIDA 9:16 · {name}', {
+            'name': v == null || v.resolved.isEmpty
+                ? tr('Programa')
+                : _verticalLabel(v.resolved),
+          })
+        : isLiveOutput
+        ? tr('EN SALIDA · {name}', {'name': _verticalLabel(_scene)})
+        : tr('VISTA PREVIA · {name}', {'name': _verticalLabel(_scene)});
 
     return Padding(
       padding: const EdgeInsets.all(6),
@@ -565,7 +584,7 @@ class _VerticalEditorState extends State<VerticalEditor>
                       child: TextButton.icon(
                         onPressed: _attach,
                         icon: const Icon(Icons.refresh_rounded, size: 18),
-                        label: const Text('Reintentar vista previa'),
+                        label: Text(tr('Reintentar vista previa')),
                       ),
                     ),
                   if (_guideMode >= 1)
@@ -629,11 +648,16 @@ class _VerticalEditorState extends State<VerticalEditor>
                           ),
                           if (streaming)
                             _overlayPill(
-                              v.reconnecting ? 'RECONECTANDO' : '● EN VIVO',
+                              v.reconnecting
+                                  ? tr('RECONECTANDO')
+                                  : tr('● EN VIVO'),
                               widget.palette.liveRed,
                             ),
                           if (v?.recording == true)
-                            _overlayPill('● REC', const Color(0xFFF59E0B)),
+                            _overlayPill(
+                              tr('● REC'),
+                              const Color(0xFFF59E0B),
+                            ),
                           if (v?.backtrack == true)
                             _overlayPill(
                               '↺ ${v!.stats["backtrack_buffered"] ?? 0}s',
@@ -731,7 +755,7 @@ class _VerticalEditorState extends State<VerticalEditor>
         if (!item.locked) ...[
           ActionChip(
             avatar: const Icon(Icons.crop_rounded, size: 15),
-            label: const Text('Recortar'),
+            label: Text(tr('Recortar')),
             onPressed: () => showTouchCropEditor(
               context: context,
               bridge: widget.bridge,
@@ -745,17 +769,17 @@ class _VerticalEditorState extends State<VerticalEditor>
           ),
           ActionChip(
             avatar: const Icon(Icons.straighten_rounded, size: 15),
-            label: const Text('Encuadre'),
+            label: Text(tr('Encuadre')),
             onPressed: () => _numbersDialog(item, false),
           ),
-          for (final preset in const [
-            ('center', 'Centrar'),
-            ('fit', 'Ajustar'),
-            ('stretch', 'Estirar'),
-            ('rot90', 'Girar 90°'),
-            ('flip_h', 'Espejo H'),
-            ('flip_v', 'Espejo V'),
-            ('reset', 'Restablecer'),
+          for (final preset in [
+            ('center', tr('Centrar')),
+            ('fit', tr('Ajustar')),
+            ('stretch', tr('Estirar')),
+            ('rot90', tr('Girar 90°')),
+            ('flip_h', tr('Espejo H')),
+            ('flip_v', tr('Espejo V')),
+            ('reset', tr('Restablecer')),
           ])
             ActionChip(
               label: Text(preset.$2),
@@ -766,11 +790,11 @@ class _VerticalEditorState extends State<VerticalEditor>
             ),
           ActionChip(
             avatar: const Icon(Icons.view_in_ar_rounded, size: 15),
-            label: const Text('Perspectiva 3D'),
+            label: Text(tr('Perspectiva 3D')),
             onPressed: () => _numbersDialog(item, true),
           ),
         ],
-        for (final dir in const [('up', 'Subir'), ('down', 'Bajar')])
+        for (final dir in [('up', tr('Subir')), ('down', tr('Bajar'))])
           ActionChip(
             label: Text(dir.$2),
             onPressed: () => _changeLayer('move_source_order', {
@@ -780,12 +804,12 @@ class _VerticalEditorState extends State<VerticalEditor>
           ),
         ActionChip(
           avatar: const Icon(Icons.tune_rounded, size: 15),
-          label: const Text('Propiedades'),
+          label: Text(tr('Propiedades')),
           onPressed: () => _properties(item.name),
         ),
         ActionChip(
           avatar: const Icon(Icons.auto_fix_high_rounded, size: 15),
-          label: const Text('Filtros'),
+          label: Text(tr('Filtros')),
           onPressed: () => showSourceFiltersSheet(
             context: context,
             bridge: widget.bridge,
@@ -799,7 +823,7 @@ class _VerticalEditorState extends State<VerticalEditor>
             size: 15,
             color: widget.palette.liveRed,
           ),
-          label: const Text('Quitar'),
+          label: Text(tr('Quitar')),
           onPressed: () => _removeLayer(item),
         ),
       ],
@@ -818,13 +842,18 @@ class _VerticalEditorState extends State<VerticalEditor>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Estás viendo la salida automática 9:16',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13.5),
+                  Text(
+                    tr('Estás viendo la salida automática 9:16'),
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13.5,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    'Para agregar, mover, recortar o aplicar Perspectiva 3D a fuentes independientes 9:16, elegí una escena vertical o creá una nueva copia desde Programa.',
+                    tr(
+                      'Para agregar, mover, recortar o aplicar Perspectiva 3D a fuentes independientes 9:16, elegí una escena vertical o creá una nueva copia desde Programa.',
+                    ),
                     style: TextStyle(fontSize: 12, color: widget.palette.textMuted),
                   ),
                   const SizedBox(height: 10),
@@ -835,12 +864,12 @@ class _VerticalEditorState extends State<VerticalEditor>
                       FilledButton.icon(
                         onPressed: () => _createScene(fromProgram: true),
                         icon: const Icon(Icons.copy_rounded, size: 16),
-                        label: const Text('Copiar Programa a 9:16'),
+                        label: Text(tr('Copiar Programa a 9:16')),
                       ),
                       OutlinedButton.icon(
                         onPressed: () => _createScene(),
                         icon: const Icon(Icons.add_rounded, size: 16),
-                        label: const Text('Nueva escena vacía'),
+                        label: Text(tr('Nueva escena vacía')),
                       ),
                     ],
                   ),
@@ -850,9 +879,9 @@ class _VerticalEditorState extends State<VerticalEditor>
           ),
           if (v != null && v.independent.isNotEmpty) ...[
             const SizedBox(height: 10),
-            const Text(
-              'O tocá una escena vertical para editar sus fuentes:',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            Text(
+              tr('O tocá una escena vertical para editar sus fuentes:'),
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),
             for (final sc in v.independent)
@@ -880,20 +909,24 @@ class _VerticalEditorState extends State<VerticalEditor>
               key: const ValueKey('vertical-add-source'),
               onPressed: _addSource,
               icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('Nueva fuente'),
+              label: Text(tr('Nueva fuente')),
             ),
             OutlinedButton.icon(
               key: const ValueKey('vertical-reuse-source'),
               onPressed: _inputs.isEmpty ? null : _reuseSource,
               icon: const Icon(Icons.link_rounded, size: 16),
-              label: const Text('Usar existente'),
+              label: Text(tr('Usar existente')),
             ),
           ],
         ),
         if (_layers.isEmpty)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 12),
-            child: Text('Agregá una fuente (cámara, VLC, texto, imagen…) para empezar.'),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Text(
+              tr(
+                'Agregá una fuente (cámara, VLC, texto, imagen…) para empezar.',
+              ),
+            ),
           ),
         for (final layer in _layers.reversed)
           ListTile(
@@ -904,7 +937,7 @@ class _VerticalEditorState extends State<VerticalEditor>
             onTap: () => setState(() => _selected = layer.id),
             title: Text(layer.name, overflow: TextOverflow.ellipsis),
             leading: IconButton(
-              tooltip: layer.visible ? 'Ocultar' : 'Mostrar',
+              tooltip: layer.visible ? tr('Ocultar') : tr('Mostrar'),
               onPressed: () => _changeLayer('set_source_visible', {
                 'id': layer.id,
                 'visible': !layer.visible,
@@ -915,7 +948,7 @@ class _VerticalEditorState extends State<VerticalEditor>
               ),
             ),
             trailing: IconButton(
-              tooltip: layer.locked ? 'Desbloquear' : 'Bloquear',
+              tooltip: layer.locked ? tr('Desbloquear') : tr('Bloquear'),
               onPressed: () => _changeLayer('set_source_locked', {
                 'id': layer.id,
                 'locked': !layer.locked,
@@ -929,7 +962,7 @@ class _VerticalEditorState extends State<VerticalEditor>
             Row(
               children: [
                 IconButton(
-                  tooltip: 'Reducir',
+                  tooltip: tr('Reducir'),
                   onPressed: () => _changeLayer('transform_delta', {
                     'id': item.id,
                     'scaleFactor': .9,
@@ -939,13 +972,15 @@ class _VerticalEditorState extends State<VerticalEditor>
                 ),
                 Expanded(
                   child: Text(
-                    'Ancho ${(item.w / 7.2).round()} % · Arrastrá sobre el 9:16',
+                    tr('Ancho {pct} % · Arrastrá sobre el 9:16', {
+                      'pct': (item.w / 7.2).round(),
+                    }),
                     textAlign: TextAlign.center,
                     style: const TextStyle(fontSize: 11.5),
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Ampliar',
+                  tooltip: tr('Ampliar'),
                   onPressed: () => _changeLayer('transform_delta', {
                     'id': item.id,
                     'scaleFactor': 1.1,
@@ -960,7 +995,9 @@ class _VerticalEditorState extends State<VerticalEditor>
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Text(
-            'El encuadre y visibilidad son independientes del lienzo horizontal. Si la cámara está bloqueada, podés pellizcar para zoom y tocar para enfocar.',
+            tr(
+              'El encuadre y visibilidad son independientes del lienzo horizontal. Si la cámara está bloqueada, podés pellizcar para zoom y tocar para enfocar.',
+            ),
             style: TextStyle(fontSize: 11.5, color: widget.palette.textMuted),
           ),
         ),
@@ -980,10 +1017,10 @@ class _VerticalEditorState extends State<VerticalEditor>
         TextField(
           key: const ValueKey('vertical-new-scene-field'),
           controller: _newSceneCtrl,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             isDense: true,
-            labelText: 'Nombre nueva escena vertical (ej. Cámara)',
-            border: OutlineInputBorder(),
+            labelText: tr('Nombre nueva escena vertical (ej. Cámara)'),
+            border: const OutlineInputBorder(),
           ),
         ),
         const SizedBox(height: 8),
@@ -995,7 +1032,7 @@ class _VerticalEditorState extends State<VerticalEditor>
               key: const ValueKey('vertical-create-empty'),
               onPressed: () => _createScene(prefilledName: _newSceneCtrl.text),
               icon: const Icon(Icons.add_rounded, size: 17),
-              label: const Text('Crear vacía'),
+              label: Text(tr('Crear vacía')),
             ),
             OutlinedButton.icon(
               key: const ValueKey('vertical-copy-program'),
@@ -1004,7 +1041,7 @@ class _VerticalEditorState extends State<VerticalEditor>
                 prefilledName: _newSceneCtrl.text,
               ),
               icon: const Icon(Icons.copy_rounded, size: 16),
-              label: const Text('Copiar Programa'),
+              label: Text(tr('Copiar Programa')),
             ),
           ],
         ),
@@ -1013,7 +1050,9 @@ class _VerticalEditorState extends State<VerticalEditor>
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Text(
-              'Aún no hay escenas 9:16. Creá una vacía o copiá las capas de Programa horizontal.',
+              tr(
+                'Aún no hay escenas 9:16. Creá una vacía o copiá las capas de Programa horizontal.',
+              ),
               style: TextStyle(fontSize: 12.5, color: widget.palette.textMuted),
             ),
           ),
@@ -1026,7 +1065,7 @@ class _VerticalEditorState extends State<VerticalEditor>
             await _switchScene('');
           },
           icon: const Icon(Icons.center_focus_strong_rounded, size: 17),
-          label: const Text('Usar Programa (sin escena 9:16 fija)'),
+          label: Text(tr('Usar Programa (sin escena 9:16 fija)')),
         ),
       ],
     );
@@ -1076,7 +1115,9 @@ class _VerticalEditorState extends State<VerticalEditor>
                   Expanded(
                     child: Text(
                       isOutput
-                          ? 'EN SALIDA · ${_verticalLabel(scene)}'
+                          ? tr('EN SALIDA · {name}', {
+                              'name': _verticalLabel(scene),
+                            })
                           : _verticalLabel(scene),
                       style: const TextStyle(
                         fontWeight: FontWeight.w800,
@@ -1086,7 +1127,9 @@ class _VerticalEditorState extends State<VerticalEditor>
                     ),
                   ),
                   PopupMenuButton<String>(
-                    tooltip: 'Opciones de ${_verticalLabel(scene)}',
+                    tooltip: tr('Opciones de {name}', {
+                      'name': _verticalLabel(scene),
+                    }),
                     onSelected: (action) async {
                       switch (action) {
                         case 'copy':
@@ -1104,20 +1147,20 @@ class _VerticalEditorState extends State<VerticalEditor>
                       }
                     },
                     itemBuilder: (_) => [
-                      const PopupMenuItem(value: 'copy', child: Text('Duplicar')),
+                      PopupMenuItem(value: 'copy', child: Text(tr('Duplicar'))),
                       if (editable)
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'rename',
-                          child: Text('Renombrar'),
+                          child: Text(tr('Renombrar')),
                         ),
                       if (scene != v.sceneChoices.first)
-                        const PopupMenuItem(value: 'up', child: Text('Subir')),
+                        PopupMenuItem(value: 'up', child: Text(tr('Subir'))),
                       if (scene != v.sceneChoices.last)
-                        const PopupMenuItem(value: 'down', child: Text('Bajar')),
+                        PopupMenuItem(value: 'down', child: Text(tr('Bajar'))),
                       if (editable)
-                        const PopupMenuItem(
+                        PopupMenuItem(
                           value: 'delete',
-                          child: Text('Eliminar'),
+                          child: Text(tr('Eliminar')),
                         ),
                     ],
                   ),
@@ -1130,14 +1173,17 @@ class _VerticalEditorState extends State<VerticalEditor>
                     TextButton.icon(
                       onPressed: () => _switchScene(scene, jumpToTab: 0),
                       icon: const Icon(Icons.edit_outlined, size: 15),
-                      label: const Text('Ajustar fuentes', style: TextStyle(fontSize: 11.5)),
+                      label: Text(
+                        tr('Ajustar fuentes'),
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
                     ),
                   TextButton(
                     onPressed: !v.linked && isOutput
                         ? null
                         : () => _runVertical('save_vertical', {'scene': scene}, _scene.isEmpty),
                     child: Text(
-                      !v.linked && isOutput ? 'Activa' : 'Activar',
+                      !v.linked && isOutput ? tr('Activa') : tr('Activar'),
                       style: const TextStyle(fontSize: 11.5),
                     ),
                   ),
@@ -1147,9 +1193,9 @@ class _VerticalEditorState extends State<VerticalEditor>
                         'main': v.program,
                         'scene': scene,
                       }),
-                      child: const Text(
-                        'Vincular a Programa',
-                        style: TextStyle(fontSize: 11.5),
+                      child: Text(
+                        tr('Vincular a Programa'),
+                        style: const TextStyle(fontSize: 11.5),
                       ),
                     ),
                 ],
@@ -1172,13 +1218,17 @@ class _VerticalEditorState extends State<VerticalEditor>
       children: [
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Seguir vínculos al cambiar Programa'),
-          subtitle: Text('Programa actual · ${v.program}'),
+          title: Text(tr('Seguir vínculos al cambiar Programa')),
+          subtitle: Text(
+            tr('Programa actual · {program}', {'program': v.program}),
+          ),
           value: v.linked,
           onChanged: (on) => _runVertical('save_vertical', {'fit': on ? 4 : 1}, _scene.isEmpty),
         ),
         Text(
-          'Al cambiar tu escena horizontal en Programa, la salida 9:16 cambia automáticamente al diseño asignado.',
+          tr(
+            'Al cambiar tu escena horizontal en Programa, la salida 9:16 cambia automáticamente al diseño asignado.',
+          ),
           style: TextStyle(fontSize: 12, color: widget.palette.textMuted),
         ),
         for (final main in v.mainScenes)
@@ -1198,13 +1248,13 @@ class _VerticalEditorState extends State<VerticalEditor>
                   ? v.links[main]
                   : '__FOLLOW__',
               items: [
-                const DropdownMenuItem(
+                DropdownMenuItem(
                   value: '__FOLLOW__',
-                  child: Text('Seguir Programa'),
+                  child: Text(tr('Seguir Programa')),
                 ),
-                const DropdownMenuItem(
+                DropdownMenuItem(
                   value: '__UNLINKED__',
-                  child: Text('Mantener la anterior'),
+                  child: Text(tr('Mantener la anterior')),
                 ),
                 for (final name in v.sceneChoices)
                   DropdownMenuItem(
@@ -1300,7 +1350,7 @@ class _VerticalEditorState extends State<VerticalEditor>
             TextButton.icon(
               onPressed: _editVerticalOutputSettings,
               icon: const Icon(Icons.tune_rounded, size: 16),
-              label: const Text('Configurar'),
+              label: Text(tr('Configurar')),
             ),
           ],
         ),
@@ -1326,10 +1376,10 @@ class _VerticalEditorState extends State<VerticalEditor>
               ),
               label: Text(
                 streaming
-                    ? 'Detener emisión 9:16'
+                    ? tr('Detener emisión 9:16')
                     : v.configured
-                    ? 'Transmitir 9:16'
-                    : 'Configurar emisión',
+                    ? tr('Transmitir 9:16')
+                    : tr('Configurar emisión'),
               ),
             ),
             OutlinedButton.icon(
@@ -1342,7 +1392,9 @@ class _VerticalEditorState extends State<VerticalEditor>
                 size: 16,
                 color: v.recording ? widget.palette.liveRed : null,
               ),
-              label: Text(v.recording ? 'Detener grabación' : 'Grabar 9:16'),
+              label: Text(
+                v.recording ? tr('Detener grabación') : tr('Grabar 9:16'),
+              ),
             ),
           ],
         ),
@@ -1351,8 +1403,11 @@ class _VerticalEditorState extends State<VerticalEditor>
             padding: const EdgeInsets.only(top: 6),
             child: Text(
               v.reconnecting
-                  ? 'Reconectando transmisión vertical…'
-                  : 'En vivo · ${v.stats["stream_frames"] ?? 0} cuadros · ${v.stats["stream_dropped"] ?? 0} perdidos',
+                  ? tr('Reconectando transmisión vertical…')
+                  : tr('En vivo · {frames} cuadros · {dropped} perdidos', {
+                      'frames': v.stats['stream_frames'] ?? 0,
+                      'dropped': v.stats['stream_dropped'] ?? 0,
+                    }),
               style: TextStyle(
                 fontSize: 12,
                 color: widget.palette.primaryLight,
@@ -1363,7 +1418,9 @@ class _VerticalEditorState extends State<VerticalEditor>
           Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
-              'Grabando 9:16 · ${v.stats["rec_frames"] ?? 0} cuadros',
+              tr('Grabando 9:16 · {frames} cuadros', {
+                'frames': v.stats['rec_frames'] ?? 0,
+              }),
               style: const TextStyle(fontSize: 12),
             ),
           ),
@@ -1380,7 +1437,7 @@ class _VerticalEditorState extends State<VerticalEditor>
                 ),
               ),
               child: Text(
-                v.lastError.trim(),
+                trDynamic(v.lastError.trim()),
                 style: TextStyle(fontSize: 11.5, color: widget.palette.liveRed),
               ),
             ),
@@ -1390,9 +1447,9 @@ class _VerticalEditorState extends State<VerticalEditor>
           key: ValueKey((fit, v.scene)),
           initialValue: fit,
           isExpanded: true,
-          decoration: const InputDecoration(
-            labelText: 'Diseño de salida 9:16',
-            border: OutlineInputBorder(),
+          decoration: InputDecoration(
+            labelText: tr('Diseño de salida 9:16'),
+            border: const OutlineInputBorder(),
             isDense: true,
           ),
           items: [
@@ -1400,17 +1457,19 @@ class _VerticalEditorState extends State<VerticalEditor>
               DropdownMenuItem(
                 value: -i - 1,
                 child: Text(
-                  'Escena · ${_verticalLabel(v.sceneChoices[i])}',
+                  tr('Escena · {name}', {
+                    'name': _verticalLabel(v.sceneChoices[i]),
+                  }),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-            const DropdownMenuItem(value: 1, child: Text('Programa recortado')),
-            const DropdownMenuItem(value: 2, child: Text('Programa + imagen')),
-            const DropdownMenuItem(
+            DropdownMenuItem(value: 1, child: Text(tr('Programa recortado'))),
+            DropdownMenuItem(value: 2, child: Text(tr('Programa + imagen'))),
+            DropdownMenuItem(
               value: 3,
-              child: Text('Programa + fondo borroso'),
+              child: Text(tr('Programa + fondo borroso')),
             ),
-            const DropdownMenuItem(value: 4, child: Text('Escenas vinculadas')),
+            DropdownMenuItem(value: 4, child: Text(tr('Escenas vinculadas'))),
           ],
           onChanged: (n) {
             if (n == null) return;
@@ -1426,7 +1485,7 @@ class _VerticalEditorState extends State<VerticalEditor>
           },
         ),
         if (fit == 1 || (fit == 4 && v.resolved.isEmpty))
-          _framingSlider(v, 'cropX', 'Recorte X', -100, 100),
+          _framingSlider(v, 'cropX', tr('Recorte X'), -100, 100),
         if (fit == 2 || fit == 3) ...[
           if (fit == 2)
             Row(
@@ -1448,7 +1507,7 @@ class _VerticalEditorState extends State<VerticalEditor>
                     icon: const Icon(Icons.image_outlined),
                     label: Text(
                       v.background.isEmpty
-                          ? 'Elegir imagen de fondo'
+                          ? tr('Elegir imagen de fondo')
                           : v.background.split('/').last,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -1456,7 +1515,7 @@ class _VerticalEditorState extends State<VerticalEditor>
                 ),
                 if (v.background.isNotEmpty)
                   IconButton(
-                    tooltip: 'Quitar fondo',
+                    tooltip: tr('Quitar fondo'),
                     onPressed: () => _runVertical(
                       'save_vertical',
                       {'background': ''},
@@ -1466,18 +1525,19 @@ class _VerticalEditorState extends State<VerticalEditor>
                   ),
               ],
             ),
-          if (fit == 3) _framingSlider(v, 'blur', 'Desenfoque', 15, 100, 65),
-          _framingSlider(v, 'posX', 'Posición X', -100, 100),
-          _framingSlider(v, 'posY', 'Posición Y', -100, 100),
-          _framingSlider(v, 'scale', 'Tamaño %', 25, 180, 100),
+          if (fit == 3)
+            _framingSlider(v, 'blur', tr('Desenfoque'), 15, 100, 65),
+          _framingSlider(v, 'posX', tr('Posición X'), -100, 100),
+          _framingSlider(v, 'posY', tr('Posición Y'), -100, 100),
+          _framingSlider(v, 'scale', tr('Tamaño %'), 25, 180, 100),
           Wrap(
             spacing: 4,
             children: [
-              for (final preset in const [
-                ('Arriba', -80, 100),
-                ('Centro', 0, 100),
-                ('Abajo', 80, 100),
-                ('Chico', 0, 65),
+              for (final preset in [
+                (tr('Arriba'), -80, 100),
+                (tr('Centro'), 0, 100),
+                (tr('Abajo'), 80, 100),
+                (tr('Chico'), 0, 65),
               ])
                 ActionChip(
                   label: Text(preset.$1),
@@ -1499,13 +1559,13 @@ class _VerticalEditorState extends State<VerticalEditor>
                 {'posX': 0, 'posY': 0, 'cropX': 0, 'scale': 100, 'blur': 65},
                 _scene.isEmpty,
               ),
-              child: const Text('Restablecer encuadre'),
+              child: Text(tr('Restablecer encuadre')),
             ),
           ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Gráficos globales (Moscas)'),
-          subtitle: const Text('Mostrar moscas sobre la salida 9:16'),
+          title: Text(tr('Gráficos globales (Moscas)')),
+          subtitle: Text(tr('Mostrar moscas sobre la salida 9:16')),
           value: v.showBugs,
           onChanged: (on) =>
               _runVertical('save_vertical', {'showBugs': on}, _scene.isEmpty),
@@ -1513,11 +1573,13 @@ class _VerticalEditorState extends State<VerticalEditor>
         const Divider(height: 16),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
-          title: const Text('Backtrack 9:16 (Clips instantáneos)'),
+          title: Text(tr('Backtrack 9:16 (Clips instantáneos)')),
           subtitle: Text(
             v.backtrack
-                ? '${v.stats["backtrack_buffered"] ?? 0} s en memoria'
-                : 'Guarda los últimos segundos en vertical',
+                ? tr('{seconds} s en memoria', {
+                    'seconds': v.stats['backtrack_buffered'] ?? 0,
+                  })
+                : tr('Guarda los últimos segundos en vertical'),
           ),
           value: v.backtrack,
           onChanged: (on) => _runVertical(
@@ -1525,13 +1587,13 @@ class _VerticalEditorState extends State<VerticalEditor>
           ),
         ),
         if (!v.backtrack)
-          _framingSlider(v, 'backtrackSecs', 'Duración (s)', 15, 120, 30),
+          _framingSlider(v, 'backtrackSecs', tr('Duración (s)'), 15, 120, 30),
         if (v.backtrack)
           FilledButton.tonalIcon(
             key: const ValueKey('vertical-studio-clip-btn'),
             onPressed: () => _runVertical('clip_vertical'),
             icon: const Icon(Icons.save_alt_rounded),
-            label: const Text('Guardar clip 9:16 ahora'),
+            label: Text(tr('Guardar clip 9:16 ahora')),
           ),
       ],
     );
@@ -1542,9 +1604,9 @@ class _VerticalEditorState extends State<VerticalEditor>
     final v = _vState;
     final streaming = v != null && (v.active || v.reconnecting);
     final guideTooltip = switch (_guideMode) {
-      1 => 'Guía: Zona segura 80% (toca para TikTok/Reels)',
-      2 => 'Guía: TikTok / Reels / Shorts (toca para ocultar)',
-      _ => 'Mostrar guías de zona segura',
+      1 => tr('Guía: Zona segura 80% (toca para TikTok/Reels)'),
+      2 => tr('Guía: TikTok / Reels / Shorts (toca para ocultar)'),
+      _ => tr('Mostrar guías de zona segura'),
     };
 
     return Scaffold(
@@ -1564,10 +1626,10 @@ class _VerticalEditorState extends State<VerticalEditor>
               fontWeight: FontWeight.w800,
             ),
             items: [
-              const DropdownMenuItem(
+              DropdownMenuItem(
                 value: '',
                 child: Text(
-                  'Salida en vivo 9:16',
+                  tr('Salida en vivo 9:16'),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -1589,13 +1651,15 @@ class _VerticalEditorState extends State<VerticalEditor>
         actions: [
           if (v?.backtrack == true)
             IconButton(
-              tooltip: 'Guardar clip vertical 9:16',
+              tooltip: tr('Guardar clip vertical 9:16'),
               onPressed: () => _runVertical('clip_vertical'),
               icon: const Icon(Icons.save_alt_rounded, color: Color(0xFF22C55E)),
             ),
           IconButton(
             key: const ValueKey('vertical-appbar-stream-toggle'),
-            tooltip: streaming ? 'Detener emisión 9:16' : 'Transmitir 9:16',
+            tooltip: streaming
+                ? tr('Detener emisión 9:16')
+                : tr('Transmitir 9:16'),
             onPressed: v == null
                 ? null
                 : (streaming || v.configured
@@ -1622,7 +1686,7 @@ class _VerticalEditorState extends State<VerticalEditor>
             ),
           ),
           IconButton(
-            tooltip: 'Configurar salida vertical 9:16',
+            tooltip: tr('Configurar salida vertical 9:16'),
             onPressed: _editVerticalOutputSettings,
             icon: const Icon(Icons.tune_rounded),
           ),
@@ -1644,11 +1708,11 @@ class _VerticalEditorState extends State<VerticalEditor>
                       fontSize: 11.5,
                       fontWeight: FontWeight.w800,
                     ),
-                    tabs: const [
-                      Tab(text: 'Fuentes'),
-                      Tab(text: 'Escenas'),
-                      Tab(text: 'Vínculos'),
-                      Tab(text: 'Salida'),
+                    tabs: [
+                      Tab(text: tr('Fuentes')),
+                      Tab(text: tr('Escenas')),
+                      Tab(text: tr('Vínculos')),
+                      Tab(text: tr('Salida')),
                     ],
                   ),
                   Expanded(

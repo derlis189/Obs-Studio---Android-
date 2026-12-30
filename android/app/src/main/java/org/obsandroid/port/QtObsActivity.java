@@ -79,6 +79,12 @@ public final class QtObsActivity extends QtActivity {
         if (act == null || act.isFinishing() || act.isDestroyed()) return;
         act.runOnUiThread(act::openFlutterStudioUi);
     }
+
+    public static void restartQtFromNative() {
+        QtObsActivity act = sInstance;
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        act.runOnUiThread(act::restartQtUi);
+    }
     private AlertDialog mActiveTextDialog;
     private AlertDialog mActiveQrDialog;
     private long pendingDirReqId = 0;
@@ -324,6 +330,14 @@ public final class QtObsActivity extends QtActivity {
 
     public static String getMicrophoneStatus(String spec) {
         return AudioCaptureController.statusDescription(spec);
+    }
+
+    public static void requestPlaybackCaptureFromSource(String spec) {
+        ScreenCaptureController.requestPlaybackFromSource(sInstance, spec);
+    }
+
+    public static String getPlaybackAudioStatus() {
+        return ScreenCaptureController.playbackStatusDescription(sAppCtx != null ? sAppCtx : sInstance);
     }
 
     public static void pickNdiLibrary() { ObsHost.pickNdiLibrary(); }
@@ -682,7 +696,8 @@ public final class QtObsActivity extends QtActivity {
                         if (parsed >= 720 && parsed <= 2560) pendingScreenMaxDim = parsed;
                     } catch (NumberFormatException ignored) {}
                 }
-                ScreenCaptureController.configure(this, kind, enabled, exposure, pendingScreenMaxDim);
+                ScreenCaptureController.configure(this, kind, enabled, exposure, pendingScreenMaxDim,
+                    kind == 3 ? deviceId : null);
             } else if (kind == 4) {
                 if (!enabled && !CaptureService.isCapturing()) return;
                 Intent uvcIntent = new Intent(this, CaptureService.class)
@@ -700,7 +715,12 @@ public final class QtObsActivity extends QtActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (grantResults == null || grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
+        boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (requestCode == ScreenCaptureController.REQUEST_CODE_RECORD_AUDIO) {
+            ScreenCaptureController.onRecordAudioPermissionResult(this, granted);
+            return;
+        }
+        if (!granted) {
             return;
         }
         if (requestCode == 200) {
@@ -811,6 +831,7 @@ public final class QtObsActivity extends QtActivity {
     public void onCreate(Bundle savedInstanceState) {
         sInstance = this;
         ObsHost.setActiveActivity(this);
+        ObsLanguage.get(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         try {
             WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -895,9 +916,36 @@ public final class QtObsActivity extends QtActivity {
         switchToMobileMode("flutter");
     }
 
+    public void restartQtUi() {
+        if (!ObsHost.reserveUiSwitch()) {
+            Toast.makeText(this, ObsLanguage.t(this,
+                "Esperá a que terminen las grabaciones o exportaciones antes de reiniciar OBS.",
+                "Aguarde a conclusão das gravações ou exportações antes de reiniciar o OBS.",
+                "Wait for recordings or exports to finish before restarting OBS."), Toast.LENGTH_LONG).show();
+            return;
+        }
+        new Thread(() -> {
+            boolean ready = false;
+            try { ready = NativeBridge.beginUiSwitch(); }
+            catch (Throwable error) { Log.e("QtObsActivity", "Qt restart preflight failed", error); }
+            if (!ready) {
+                ObsHost.cancelUiSwitch();
+                runOnUiThread(() -> Toast.makeText(this, ObsLanguage.t(this,
+                    "Detené las salidas activas antes de reiniciar OBS.",
+                    "Interrompa as saídas ativas antes de reiniciar o OBS.",
+                    "Stop active outputs before restarting OBS."), Toast.LENGTH_LONG).show());
+                return;
+            }
+            runOnUiThread(() -> completeProcessSwitch("qt"));
+        }, "obs-qt-restart").start();
+    }
+
     private void switchToMobileMode(String targetMode) {
         if (!ObsHost.reserveUiSwitch()) {
-            Toast.makeText(this, "Esperá a que terminen las grabaciones o exportaciones antes de cambiar de interfaz.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, ObsLanguage.t(this,
+                "Esperá a que terminen las grabaciones o exportaciones antes de cambiar de interfaz.",
+                "Aguarde a conclusão das gravações ou exportações antes de mudar a interface.",
+                "Wait for recordings or exports to finish before switching interfaces."), Toast.LENGTH_LONG).show();
             return;
         }
         new Thread(() -> {
@@ -906,8 +954,10 @@ public final class QtObsActivity extends QtActivity {
             catch (Throwable error) { Log.e("QtObsActivity", "UI switch preflight failed", error); }
             if (!ready) {
                 ObsHost.cancelUiSwitch();
-                runOnUiThread(() -> Toast.makeText(this,
-                    "Detené las salidas y esperá las operaciones pendientes antes de cambiar de interfaz.", Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> Toast.makeText(this, ObsLanguage.t(this,
+                    "Detené las salidas y esperá las operaciones pendientes antes de cambiar de interfaz.",
+                    "Interrompa as saídas e aguarde as operações pendentes antes de mudar a interface.",
+                    "Stop active outputs and wait for pending operations before switching interfaces."), Toast.LENGTH_LONG).show());
                 return;
             }
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_UI_MODE, targetMode).commit();
@@ -917,7 +967,10 @@ public final class QtObsActivity extends QtActivity {
 
     void applyGraphicsDriverAndRestart(String driverChoice) {
         if (!ObsHost.reserveUiSwitch()) {
-            Toast.makeText(this, "Esperá a que terminen las grabaciones o exportaciones antes de cambiar el controlador gráfico.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, ObsLanguage.t(this,
+                "Esperá a que terminen las grabaciones o exportaciones antes de cambiar el controlador gráfico.",
+                "Aguarde a conclusão das gravações ou exportações antes de alterar o driver gráfico.",
+                "Wait for recordings or exports to finish before changing the graphics driver."), Toast.LENGTH_LONG).show();
             return;
         }
         new Thread(() -> {
@@ -926,18 +979,26 @@ public final class QtObsActivity extends QtActivity {
             catch (Throwable error) { Log.e("QtObsActivity", "Driver restart preflight failed", error); }
             if (!ready) {
                 ObsHost.cancelUiSwitch();
-                runOnUiThread(() -> Toast.makeText(this,
-                    "Detené las salidas y esperá las operaciones pendientes antes de cambiar el controlador gráfico.", Toast.LENGTH_LONG).show());
+                runOnUiThread(() -> Toast.makeText(this, ObsLanguage.t(this,
+                    "Detené las salidas y esperá las operaciones pendientes antes de cambiar el controlador gráfico.",
+                    "Interrompa as saídas e aguarde as operações pendentes antes de alterar o driver gráfico.",
+                    "Stop active outputs and wait for pending operations before changing the graphics driver."), Toast.LENGTH_LONG).show());
                 return;
             }
             String previousChoice = GraphicsDriverSelector.currentChoice(getApplicationContext());
-            String applyError = previousChoice == null ? "No se pudo leer el controlador anterior."
+            String applyError = previousChoice == null ? ObsLanguage.t(this,
+                    "No se pudo leer el controlador anterior.",
+                    "Não foi possível ler o driver anterior.",
+                    "Could not read the previous driver.")
                 : GraphicsDriverSelector.applyChoice(getApplicationContext(), driverChoice);
             if (applyError == null) {
                 applyError = GraphicsDiagnostics.validateBlocking(getApplicationContext(), driverChoice);
                 if (applyError != null) {
                     String rollback = GraphicsDriverSelector.applyChoice(getApplicationContext(), previousChoice);
-                    if (rollback != null) applyError += " No se pudo restaurar la selección anterior: " + rollback;
+                    if (rollback != null) applyError += " " + ObsLanguage.t(this,
+                        "No se pudo restaurar la selección anterior: ",
+                        "Não foi possível restaurar a seleção anterior: ",
+                        "Could not restore the previous selection: ") + rollback;
                 }
             }
             final String applyFailure = applyError;
@@ -978,7 +1039,10 @@ public final class QtObsActivity extends QtActivity {
         } catch (Throwable t) {
             ObsHost.cancelUiSwitch();
             Log.e("QtObsActivity", "Failed to restart into " + targetMode, t);
-            Toast.makeText(this, "No se pudo reiniciar OBS: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, ObsLanguage.t(this,
+                "No se pudo reiniciar OBS: ",
+                "Não foi possível reiniciar o OBS: ",
+                "Could not restart OBS: ") + t.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1164,7 +1228,8 @@ public final class QtObsActivity extends QtActivity {
                 if (qr != null) {
                     android.widget.ImageView iv = new android.widget.ImageView(act);
                     iv.setBackgroundColor(android.graphics.Color.WHITE);
-                    iv.setContentDescription("Código QR de invitación");
+                    iv.setContentDescription(ObsLanguage.t(act,
+                        "Código QR de invitación", "QR Code de convite", "Invitation QR code"));
                     iv.setImageBitmap(qr);
                     int sz = Math.round(200 * density);
                     box.addView(iv, new LinearLayout.LayoutParams(sz, sz));
@@ -1183,18 +1248,21 @@ public final class QtObsActivity extends QtActivity {
                     act.mActiveQrDialog = null;
                 }
                 AlertDialog dlg = new AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                    .setTitle(title != null && !title.isEmpty() ? title : "Código QR")
+                    .setTitle(title != null && !title.isEmpty() ? title : ObsLanguage.t(act, "Código QR", "QR Code", "QR Code"))
                     .setView(scroll)
-                    .setPositiveButton("WhatsApp / Enviar", (d, w) ->
-                        shareText(title, "¡Hola! Entra a la transmisión en vivo tocando este enlace (no necesitas instalar nada):\n" + url))
-                    .setNeutralButton("Copiar enlace", (d, w) -> {
+                    .setPositiveButton(ObsLanguage.t(act, "WhatsApp / Enviar", "WhatsApp / Enviar", "WhatsApp / Share"), (d, w) ->
+                        shareText(title, ObsLanguage.t(act,
+                            "¡Hola! Entra a la transmisión en vivo tocando este enlace (no necesitas instalar nada):\n",
+                            "Olá! Entre na transmissão ao vivo tocando neste link (não precisa instalar nada):\n",
+                            "Hi! Join the live stream by tapping this link (no app install needed):\n") + url))
+                    .setNeutralButton(ObsLanguage.t(act, "Copiar enlace", "Copiar link", "Copy link"), (d, w) -> {
                         ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
                         if (cm != null) {
-                            cm.setPrimaryClip(ClipData.newPlainText("Llamada", url));
-                            Toast.makeText(act, "Enlace copiado", Toast.LENGTH_SHORT).show();
+                            cm.setPrimaryClip(ClipData.newPlainText("OBS", url));
+                            Toast.makeText(act, ObsLanguage.t(act, "Enlace copiado", "Link copiado", "Link copied"), Toast.LENGTH_SHORT).show();
                         }
                     })
-                    .setNegativeButton("Cerrar", null)
+                    .setNegativeButton(ObsLanguage.t(act, "Cerrar", "Fechar", "Close"), null)
                     .create();
                 dlg.setOnDismissListener(d -> {
                     if (act.mActiveQrDialog == dlg) act.mActiveQrDialog = null;

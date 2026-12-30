@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'package:flutter/material.dart';
 
+import '../l10n/app_l10n.dart';
 import '../main.dart' show kObsTransitions, normalizePreviewMaxEdge;
 import '../services/obs_bridge.dart';
 import '../services/stream_platforms.dart';
@@ -151,7 +152,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
       _installingModuleId = null;
       _onDemandModules = refreshed;
     });
-    widget.onSnack(res.message, isError: !res.ok);
+    widget.onSnack(tr(res.message), isError: !res.ok);
   }
 
   Future<void> _runRemux() async {
@@ -161,8 +162,12 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
       final res = await widget.bridge.remuxRecording();
       if (!mounted) return;
       final ok = res['ok'] == true;
-      final msg = (res['message'] as String?) ??
-          (ok ? 'Remux MP4 completado.' : 'No se pudo completar el Remux.');
+      final rawMsg = res['message'] as String?;
+      final msg = rawMsg != null
+          ? tr(rawMsg)
+          : (ok
+                ? tr('Remux MP4 completado.')
+                : tr('No se pudo completar el Remux.'));
       widget.onSnack(msg, isError: !ok);
     } finally {
       if (mounted) setState(() => _remuxBusy = false);
@@ -228,6 +233,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     _cfg.key = _keyCtrl.text.trim();
     _cfg.setProfile(_cfg.platform, server: _cfg.server, key: _cfg.key);
     _cfg.recPath = _recPathCtrl.text.trim();
+    _cfg.language = AppLanguageController.instance.value.code;
     final ok = await widget.bridge.saveSettings(_cfg);
     await widget.bridge.setDefaultUiMode(_uiMode);
     widget.onUiModeChanged(_uiMode);
@@ -253,7 +259,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     if (!mounted) return;
     setState(() => _saving = false);
     widget.onSnack(
-      ok ? 'Ajustes guardados en el perfil OBS' : 'Error al guardar ajustes',
+      ok
+          ? tr('Ajustes guardados en el perfil OBS')
+          : tr('Error al guardar ajustes'),
       isError: !ok,
     );
     if (ok) widget.onClose();
@@ -268,7 +276,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     final result = await widget.bridge.installNdiRuntime(file.path);
     if (!mounted) return;
     setState(() => _ndiBusy = false);
-    widget.onSnack(result.message, isError: !result.ok);
+    widget.onSnack(tr(result.message), isError: !result.ok);
   }
 
   Future<void> _exportBackup() async {
@@ -279,14 +287,14 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     );
     if (!mounted) return;
     setState(() => _backupBusy = false);
-    widget.onSnack(res.message, isError: !res.ok);
+    widget.onSnack(tr(res.message), isError: !res.ok);
   }
 
   Future<void> _importBackup() async {
     if (_backupBusy) return;
     if (widget.state.streaming || widget.state.recording) {
       widget.onSnack(
-        'Detené la transmisión o grabación antes de restaurar un backup.',
+        tr('Detené la transmisión o grabación antes de restaurar un backup.'),
         isError: true,
       );
       return;
@@ -294,18 +302,20 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Restaurar backup del estudio'),
-        content: const Text(
-          'Se reemplazarán tus escenas, fuentes, perfiles y moscas actuales con el contenido del archivo .zip seleccionado. Tus claves de stream se conservarán si el backup no las incluye.',
+        title: Text(tr('Restaurar backup del estudio')),
+        content: Text(
+          tr(
+            'Se reemplazarán tus escenas, fuentes, perfiles y moscas actuales con el contenido del archivo .zip seleccionado. Tus claves de stream se conservarán si el backup no las incluye.',
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancelar'),
+            child: Text(tr('Cancelar')),
           ),
           FilledButton(
             onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Elegir archivo .zip'),
+            child: Text(tr('Elegir archivo .zip')),
           ),
         ],
       ),
@@ -318,7 +328,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     }
     if (!mounted) return;
     setState(() => _backupBusy = false);
-    widget.onSnack(res.message, isError: !res.ok);
+    widget.onSnack(tr(res.message), isError: !res.ok);
   }
 
   @override
@@ -327,7 +337,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
     final locked = widget.state.streaming || widget.state.recording;
     final renderer = _cfg.graphicsRenderer.trim();
 
-    return ColoredBox(
+    return ListenableBuilder(
+      listenable: AppLanguageController.instance,
+      builder: (context, _) => ColoredBox(
       key: const ValueKey('general-settings-screen'),
       color: palette.matteBlack,
       child: SafeArea(
@@ -341,8 +353,10 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                   Expanded(
                     child: TcPanelTitle(
                       title: widget.state.pcRemoteMode
-                          ? 'Ajustes generales · OBS PC (${widget.state.pcRemoteHost})'
-                          : 'Ajustes generales',
+                          ? tr('Ajustes generales · OBS PC ({host})', {
+                              'host': widget.state.pcRemoteHost,
+                            })
+                          : tr('Ajustes generales'),
                       icon: Icons.settings_rounded,
                     ),
                   ),
@@ -350,12 +364,12 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                     key: const ValueKey('settings-apply-button'),
                     onPressed: _saving ? null : _saveAll,
                     icon: const Icon(Icons.save_rounded, size: 16),
-                    label: Text(_saving ? 'Guardando...' : 'Aplicar'),
+                    label: Text(_saving ? tr('Guardando...') : tr('Aplicar')),
                   ),
                   const SizedBox(width: 6),
                   IconButton(
                     key: const ValueKey('settings-close-button'),
-                    tooltip: 'Cerrar ajustes',
+                    tooltip: tr('Cerrar ajustes'),
                     onPressed: widget.onClose,
                     icon: const Icon(Icons.close_rounded),
                   ),
@@ -372,10 +386,12 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                     // 1. INTERFAZ DE USUARIO (MÓVIL / ESCRITORIO)
                     TcSettingsSection(
                       key: const ValueKey('settings-qt-interface-section'),
-                      title: 'Interfaz de usuario',
+                      title: tr('Interfaz de usuario'),
                       children: [
                         Text(
-                          'Elige qué interfaz abre OBS al iniciar o cambia en este momento al modo Escritorio.',
+                          tr(
+                            'Elige qué interfaz abre OBS al iniciar o cambia en este momento al modo Escritorio.',
+                          ),
                           style: TextStyle(
                             fontSize: 12,
                             color: palette.textSecondary,
@@ -384,19 +400,22 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         const SizedBox(height: 10),
                         SegmentedButton<String>(
                           key: const ValueKey('settings-default-ui-mode'),
-                          segments: const [
+                          segments: [
                             ButtonSegment(
                               value: 'flutter',
-                              icon: Icon(Icons.phone_android_rounded, size: 16),
-                              label: Text('Móvil'),
+                              icon: const Icon(
+                                Icons.phone_android_rounded,
+                                size: 16,
+                              ),
+                              label: Text(tr('Móvil')),
                             ),
                             ButtonSegment(
                               value: 'qt',
-                              icon: Icon(
+                              icon: const Icon(
                                 Icons.desktop_windows_rounded,
                                 size: 16,
                               ),
-                              label: Text('Escritorio'),
+                              label: Text(tr('Escritorio')),
                             ),
                           ],
                           selected: {_uiMode == 'qt' ? 'qt' : 'flutter'},
@@ -419,28 +438,80 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               Icons.desktop_windows_rounded,
                               size: 18,
                             ),
-                            label: const Text('Cambiar ahora a Escritorio'),
+                            label: Text(tr('Cambiar ahora a Escritorio')),
                           ),
                         ],
                       ],
                     ),
 
+                    // 1B. IDIOMA (ESPAÑOL / PORTUGUÊS BRASIL / ENGLISH)
+                    TcSettingsSection(
+                      key: const ValueKey('settings-language-section'),
+                      title: tr('Idioma'),
+                      children: [
+                        Text(
+                          tr(
+                            'Elige el idioma de la interfaz. Se aplica de inmediato en todos los apartados y se conserva al cambiar entre Móvil y Escritorio.',
+                          ),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.textSecondary,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: SegmentedButton<AppLanguage>(
+                            key: const ValueKey('settings-language-selector'),
+                            showSelectedIcon: false,
+                            segments: [
+                              for (final lang in AppLanguage.values)
+                                ButtonSegment<AppLanguage>(
+                                  value: lang,
+                                  label: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      lang.nativeName,
+                                      maxLines: 1,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                            selected: {AppLanguageController.instance.value},
+                            onSelectionChanged: (selection) async {
+                              final next = selection.first;
+                              setState(() => _cfg.language = next.code);
+                              final hasHostHook =
+                                  AppLanguageController
+                                      .instance
+                                      .onLanguageChanged !=
+                                  null;
+                              AppLanguageController.instance.setLanguage(next);
+                              if (!hasHostHook) {
+                                await widget.bridge.setLanguage(next.code);
+                              }
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+
                     // 2. VISTA FLOTANTE Y OVERLAYS
                     TcSettingsSection(
-                      title: 'Vista flotante y controles rápidos',
+                      title: tr('Vista flotante y controles rápidos'),
                       children: [
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
                           children: [
                             TcDarkButton(
-                              label: 'Vista flotante de Program (PiP)',
+                              label: tr('Vista flotante de Program (PiP)'),
                               icon: Icons.picture_in_picture_alt_rounded,
                               onPressed: () =>
                                   widget.bridge.openPictureInPicture(mode: 0),
                             ),
                             TcDarkButton(
-                              label: 'Modo Directo Seguro (OLED)',
+                              label: tr('Modo Directo Seguro (OLED)'),
                               icon: Icons.lock_outline_rounded,
                               onPressed: () async {
                                 widget.onClose();
@@ -448,17 +519,17 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               },
                             ),
                             TcDarkButton(
-                              label: 'Overlay flotante',
+                              label: tr('Overlay flotante'),
                               icon: Icons.layers_outlined,
                               onPressed: widget.bridge.toggleFloatingOverlay,
                             ),
                             TcDarkButton(
-                              label: 'Chat flotante (Gaming)',
+                              label: tr('Chat flotante (Gaming)'),
                               icon: Icons.chat_bubble_outline_rounded,
                               onPressed: widget.bridge.openFloatingChat,
                             ),
                             TcDarkButton(
-                              label: 'Rendimiento y perfilador',
+                              label: tr('Rendimiento y perfilador'),
                               icon: Icons.speed_rounded,
                               onPressed: () async {
                                 widget.onClose();
@@ -473,10 +544,12 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                     // 3. TEMA (TC STUDIO PALETTES + OBS QT SYNCED THEME)
                     TcSettingsSection(
                       key: const ValueKey('settings-theme-section'),
-                      title: 'Tema de la interfaz',
+                      title: tr('Tema de la interfaz'),
                       children: [
                         Text(
-                          'Elige la paleta visual del estudio móvil (TC Studio).',
+                          tr(
+                            'Elige la paleta visual del estudio móvil (TC Studio).',
+                          ),
                           style: TextStyle(
                             fontSize: 12,
                             color: palette.textSecondary,
@@ -501,7 +574,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          'Tema sincronizado para Escritorio (Qt user.ini):',
+                          tr('Tema sincronizado para Escritorio (Qt user.ini):'),
                           style: TextStyle(
                             fontSize: 11.5,
                             color: palette.textSecondary,
@@ -514,7 +587,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           children: [
                             for (final th in kObsThemes)
                               ChoiceChip(
-                                label: Text(th.label),
+                                label: Text(tr(th.label)),
                                 selected:
                                     obsThemeForId(_cfg.theme).id == th.id,
                                 onSelected: (_) async {
@@ -533,16 +606,18 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                     // 4. DOCK DE OPERAR Y ERGONOMÍA
                     TcSettingsSection(
                       key: const ValueKey('settings-operator-dock-section'),
-                      title: 'Dock de operar y ergonomía',
+                      title: tr('Dock de operar y ergonomía'),
                       children: [
                         SwitchListTile(
                           key: const ValueKey('settings-operator-dock-toggle'),
                           contentPadding: EdgeInsets.zero,
-                          title: const Text('Mostrar dock de operar'),
+                          title: Text(tr('Mostrar dock de operar')),
                           subtitle: Text(
                             _operatorDock
-                                ? 'Barra inferior rápida con Operar y escenas visible'
-                                : 'Oculto para vista limpia del lienzo',
+                                ? tr(
+                                    'Barra inferior rápida con Operar y escenas visible',
+                                  )
+                                : tr('Oculto para vista limpia del lienzo'),
                           ),
                           value: _operatorDock,
                           onChanged: (v) {
@@ -552,9 +627,11 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
-                          title: const Text('Modo de una mano'),
-                          subtitle: const Text(
-                            'Mantiene accesos rápidos al alcance del pulgar en vertical',
+                          title: Text(tr('Modo de una mano')),
+                          subtitle: Text(
+                            tr(
+                              'Mantiene accesos rápidos al alcance del pulgar en vertical',
+                            ),
                           ),
                           value: _oneHand,
                           onChanged: (v) async {
@@ -568,14 +645,16 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                     // 4B. ATAJOS DE TECLADO BLUETOOTH / USB Y PEDALERA
                     TcSettingsSection(
                       key: const ValueKey('settings-hotkeys-section'),
-                      title: 'Teclado Bluetooth / USB y pedalera',
+                      title: tr('Teclado Bluetooth / USB y pedalera'),
                       children: [
                         SwitchListTile(
                           key: const ValueKey('settings-hotkeys-toggle'),
                           contentPadding: EdgeInsets.zero,
-                          title: const Text('Activar atajos de teclado físico'),
-                          subtitle: const Text(
-                            'Controla escenas, grabación y Multiview desde teclados externos o pedales HID',
+                          title: Text(tr('Activar atajos de teclado físico')),
+                          subtitle: Text(
+                            tr(
+                              'Controla escenas, grabación y Multiview desde teclados externos o pedales HID',
+                            ),
                           ),
                           value: _hotkeysEnabled,
                           onChanged: (v) {
@@ -588,17 +667,17 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           spacing: 6,
                           runSpacing: 6,
                           children: [
-                            for (final item in const [
-                              ('1–9', 'Escenas'),
-                              ('Espacio / Enter', 'Take'),
-                              ('C', 'Corte'),
-                              ('M', 'Mutear Mic'),
-                              ('R', 'Grabar'),
-                              ('P', 'Pausar Rec'),
-                              ('F10', 'Replay'),
-                              ('F11', 'Multiview'),
-                              ('F12', 'Estudio'),
-                              ('RePág / AvPág', 'Escena ant/sig'),
+                            for (final item in [
+                              ('1–9', tr('Escenas')),
+                              (tr('Espacio / Enter'), tr('Take')),
+                              ('C', tr('Corte')),
+                              ('M', tr('Mutear Mic')),
+                              ('R', tr('Grabar')),
+                              ('P', tr('Pausar Rec')),
+                              ('F10', tr('Replay')),
+                              ('F11', tr('Multiview')),
+                              ('F12', tr('Estudio')),
+                              (tr('RePág / AvPág'), tr('Escena ant/sig')),
                             ])
                               Container(
                                 padding: const EdgeInsets.symmetric(
@@ -636,14 +715,14 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
 
                     // 5. EMISIÓN Y PLATAFORMA
                     TcSettingsSection(
-                      title: 'Emisión y plataforma',
+                      title: tr('Emisión y plataforma'),
                       trailing: TextButton.icon(
                         onPressed: () async {
                           widget.onClose();
                           await widget.onOpenMultistream();
                         },
                         icon: const Icon(Icons.hub_rounded, size: 15),
-                        label: const Text('Multistream'),
+                        label: Text(tr('Multistream')),
                       ),
                       children: [
                         ListenableBuilder(
@@ -673,7 +752,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                                   ? palette.accent
                                                   : p.accent),
                                       ),
-                                      label: Text(p.label),
+                                      label: Text(tr(p.label)),
                                       selected: selected,
                                       onSelected: (_) =>
                                           _selectStreamPlatform(p),
@@ -685,7 +764,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Cada plataforma inicia vacía la primera vez y guarda su servidor y clave de forma independiente cuando los cargas.',
+                          tr(
+                            'Cada plataforma inicia vacía la primera vez y guarda su servidor y clave de forma independiente cuando los cargas.',
+                          ),
                           style: TextStyle(
                             fontSize: 11,
                             color: palette.textSecondary,
@@ -698,9 +779,10 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           autocorrect: false,
                           enableSuggestions: false,
                           decoration: InputDecoration(
-                            labelText:
-                                'Servidor (RTMP / RTMPS / SRT / RIST / WHIP)',
-                            hintText: presetForId(_cfg.platform).serverHint,
+                            labelText: tr(
+                              'Servidor (RTMP / RTMPS / SRT / RIST / WHIP)',
+                            ),
+                            hintText: tr(presetForId(_cfg.platform).serverHint),
                           ),
                         ),
                         ListenableBuilder(
@@ -738,7 +820,11 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                   },
                                   icon: const Icon(Icons.bolt_rounded, size: 15),
                                   label: Text(
-                                    'Usar servidor oficial de ${presetForId(_cfg.platform).label}',
+                                    tr('Usar servidor oficial de {platform}', {
+                                      'platform': tr(
+                                        presetForId(_cfg.platform).label,
+                                      ),
+                                    }),
                                     style: const TextStyle(fontSize: 11.5),
                                   ),
                                 ),
@@ -754,8 +840,8 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           autocorrect: false,
                           enableSuggestions: false,
                           decoration: InputDecoration(
-                            labelText: 'Clave de transmisión (Stream Key)',
-                            hintText: 'Pega aquí tu clave de emisión',
+                            labelText: tr('Clave de transmisión (Stream Key)'),
+                            hintText: tr('Pega aquí tu clave de emisión'),
                             suffixIcon: IconButton(
                               onPressed: () =>
                                   setState(() => _obscureKey = !_obscureKey),
@@ -795,7 +881,11 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                   size: 15,
                                 ),
                                 label: Text(
-                                  'Limpiar ${presetForId(_cfg.platform).label}',
+                                  tr('Limpiar {platform}', {
+                                    'platform': tr(
+                                      presetForId(_cfg.platform).label,
+                                    ),
+                                  }),
                                   style: const TextStyle(fontSize: 11.5),
                                 ),
                               ),
@@ -826,7 +916,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
-                                    'URL LAN en vivo (VLC/Safari): ${_hlsBaseUrl}live.m3u8',
+                                    tr('URL LAN en vivo (VLC/Safari): {url}', {
+                                      'url': '${_hlsBaseUrl}live.m3u8',
+                                    }),
                                     style: const TextStyle(fontSize: 11.5),
                                   ),
                                 ),
@@ -837,9 +929,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         const SizedBox(height: 6),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
-                          title: const Text('Reconexión automática'),
-                          subtitle: const Text(
-                            'Reintenta automáticamente si cae la red',
+                          title: Text(tr('Reconexión automática')),
+                          subtitle: Text(
+                            tr('Reintenta automáticamente si cae la red'),
                           ),
                           value: _cfg.reconnect,
                           onChanged: (v) => setState(() => _cfg.reconnect = v),
@@ -849,10 +941,10 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
 
                     // 6. SALIDA, CODIFICADOR Y GRABACIÓN
                     TcSettingsSection(
-                      title: 'Calidad de salida, codificador y grabación',
+                      title: tr('Calidad de salida, codificador y grabación'),
                       children: [
                         Text(
-                          'Codificador de video',
+                          tr('Codificador de video'),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -864,18 +956,18 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           spacing: 6,
                           runSpacing: 6,
                           children: [
-                            for (final opt in const [
+                            for (final opt in [
                               (
                                 'android_mediacodec_h264',
-                                'H.264 (MediaCodec GPU)',
+                                tr('H.264 (MediaCodec GPU)'),
                               ),
                               (
                                 'android_mediacodec_hevc',
-                                'HEVC / H.265 (GPU)',
+                                tr('HEVC / H.265 (GPU)'),
                               ),
-                              ('android_mediacodec_av1', 'AV1 (GPU)'),
-                              ('android_cpu_h264', 'H.264 (CPU Android)'),
-                              ('obs_x264', 'x264 (CPU PC)'),
+                              ('android_mediacodec_av1', tr('AV1 (GPU)')),
+                              ('android_cpu_h264', tr('H.264 (CPU Android)')),
+                              ('obs_x264', tr('x264 (CPU PC)')),
                             ])
                               ChoiceChip(
                                 label: Text(opt.$2),
@@ -906,10 +998,16 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                       final codec =
                                           (m['codec'] as String?) ?? '';
                                       final tag = hdr
-                                          ? '${entry.$2} 10-bit HDR (HW)'
+                                          ? tr('{codec} 10-bit HDR (HW)', {
+                                              'codec': entry.$2,
+                                            })
                                           : hw
-                                          ? '${entry.$2} HW'
-                                          : '${entry.$2} SW';
+                                          ? tr('{codec} HW', {
+                                              'codec': entry.$2,
+                                            })
+                                          : tr('{codec} SW', {
+                                              'codec': entry.$2,
+                                            });
                                       return Chip(
                                         visualDensity: VisualDensity.compact,
                                         avatar: Icon(
@@ -935,16 +1033,16 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                     },
                                   ),
                               if (_encoderCaps['singleAppCapture'] == true)
-                                const Chip(
+                                Chip(
                                   visualDensity: VisualDensity.compact,
-                                  avatar: Icon(
+                                  avatar: const Icon(
                                     Icons.app_shortcut_rounded,
                                     size: 14,
                                     color: Color(0xFF38BDF8),
                                   ),
                                   label: Text(
-                                    'Captura App Única (Android 14+)',
-                                    style: TextStyle(fontSize: 10.5),
+                                    tr('Captura App Única (Android 14+)'),
+                                    style: const TextStyle(fontSize: 10.5),
                                   ),
                                 ),
                             ],
@@ -968,11 +1066,18 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                 children: [
                                   SwitchListTile(
                                     contentPadding: EdgeInsets.zero,
-                                    title: const Text('HDR 10-bit (Main10 · BT.2020)'),
+                                    title: Text(
+                                      tr('HDR 10-bit (Main10 · BT.2020)'),
+                                    ),
                                     subtitle: Text(
                                       hdrSupported
-                                          ? 'Codificación 10-bit PQ/HLG en dispositivos compatibles (fallback automático a 8-bit SDR)'
-                                          : 'Este dispositivo no anuncia perfil 10-bit HDR hardware para ${capKey.toUpperCase()}',
+                                          ? tr(
+                                              'Codificación 10-bit PQ/HLG en dispositivos compatibles (fallback automático a 8-bit SDR)',
+                                            )
+                                          : tr(
+                                              'Este dispositivo no anuncia perfil 10-bit HDR hardware para {codec}',
+                                              {'codec': capKey.toUpperCase()},
+                                            ),
                                     ),
                                     value: hdrSupported ? _cfg.hdr10 : false,
                                     onChanged: hdrSupported
@@ -981,14 +1086,16 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                   ),
                                   if (hdrSupported && _cfg.hdr10)
                                     SegmentedButton<String>(
-                                      segments: const [
+                                      segments: [
                                         ButtonSegment(
                                           value: 'pq',
-                                          label: Text('Rec.2100 PQ (ST.2084)'),
+                                          label: Text(
+                                            tr('Rec.2100 PQ (ST.2084)'),
+                                          ),
                                         ),
                                         ButtonSegment(
                                           value: 'hlg',
-                                          label: Text('Rec.2100 HLG'),
+                                          label: Text(tr('Rec.2100 HLG')),
                                         ),
                                       ],
                                       selected: {
@@ -1006,11 +1113,16 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         const SizedBox(height: 8),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
-                          title: const Text('Video Multipista (Multitrack ABR)'),
+                          title: Text(tr('Video Multipista (Multitrack ABR)')),
                           subtitle: Text(
                             _hlsBaseUrl.isNotEmpty
-                                ? 'Genera pista secundaria 720p/sub + playlist adaptativa en ${_hlsBaseUrl}master.m3u8'
-                                : 'Genera pista secundaria adaptativa de respaldo simultánea (Enhanced Broadcasting)',
+                                ? tr(
+                                    'Genera pista secundaria 720p/sub + playlist adaptativa en {url}',
+                                    {'url': '${_hlsBaseUrl}master.m3u8'},
+                                  )
+                                : tr(
+                                    'Genera pista secundaria adaptativa de respaldo simultánea (Enhanced Broadcasting)',
+                                  ),
                           ),
                           value: _cfg.multitrackVideo,
                           onChanged: (v) =>
@@ -1019,8 +1131,10 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         if (_cfg.multitrackVideo) ...[
                           Row(
                             children: [
-                              const Expanded(
-                                child: Text('Bitrate pista secundaria (720p)'),
+                              Expanded(
+                                child: Text(
+                                  tr('Bitrate pista secundaria (720p)'),
+                                ),
                               ),
                               Text(
                                 '${_cfg.multitrackSubBitrate} kbps',
@@ -1047,7 +1161,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         const SizedBox(height: 12),
                         Row(
                           children: [
-                            const Expanded(child: Text('Bitrate de video')),
+                            Expanded(child: Text(tr('Bitrate de video'))),
                             Text(
                               '${_cfg.vBitrate} kbps',
                               style: TextStyle(
@@ -1068,7 +1182,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Bitrate de audio (AAC)',
+                          tr('Bitrate de audio (AAC)'),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1091,7 +1205,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 12),
                         Text(
-                          'Formato de grabación (Hybrid MP4/MOV resiste cortes de batería)',
+                          tr(
+                            'Formato de grabación (Hybrid MP4/MOV resiste cortes de batería)',
+                          ),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1113,7 +1229,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               ('hls', 'HLS (.m3u8)'),
                             ])
                               ChoiceChip(
-                                label: Text(fmt.$2),
+                                label: Text(tr(fmt.$2)),
                                 selected: _cfg.recFormat == fmt.$1,
                                 onSelected: (_) =>
                                     setState(() => _cfg.recFormat = fmt.$1),
@@ -1136,14 +1252,16 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                 : const Icon(Icons.movie_filter_rounded),
                             label: Text(
                               _remuxBusy
-                                  ? 'Remuxeando a MP4 en Movies/OBS...'
-                                  : 'Remuxear grabación (MKV/FLV/TS → MP4 en Movies/OBS)',
+                                  ? tr('Remuxeando a MP4 en Movies/OBS...')
+                                  : tr(
+                                      'Remuxear grabación (MKV/FLV/TS → MP4 en Movies/OBS)',
+                                    ),
                             ),
                           ),
                         ),
                         const SizedBox(height: 10),
                         Text(
-                          'Pistas de audio de grabación',
+                          tr('Pistas de audio de grabación'),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1158,7 +1276,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                             for (int i = 0; i < 6; i++)
                               FilterChip(
                                 visualDensity: VisualDensity.compact,
-                                label: Text('Pista ${i + 1}'),
+                                label: Text(tr('Pista {index}', {'index': i + 1})),
                                 selected: (_cfg.recTracks & (1 << i)) != 0,
                                 onSelected: _cfg.recFormat == 'flv' && i > 0
                                     ? null
@@ -1179,9 +1297,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         TextField(
                           controller: _recPathCtrl,
                           decoration: InputDecoration(
-                            labelText: 'Carpeta de grabaciones',
+                            labelText: tr('Carpeta de grabaciones'),
                             suffixIcon: IconButton(
-                              tooltip: 'Elegir carpeta',
+                              tooltip: tr('Elegir carpeta'),
                               icon: const Icon(Icons.folder_open_rounded),
                               onPressed: () async {
                                 final path = await widget.bridge
@@ -1200,7 +1318,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
 
                     // 7. VIDEO, LIENZO Y CONTROLADOR GRÁFICO
                     TcSettingsSection(
-                      title: 'Video, lienzo y FPS',
+                      title: tr('Video, lienzo y FPS'),
                       children: [
                         if (locked)
                           Container(
@@ -1212,7 +1330,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               border: Border.all(color: palette.statusWarn),
                             ),
                             child: Text(
-                              'Detén la emisión/grabación para aplicar cambios de resolución o FPS en vivo.',
+                              tr(
+                                'Detén la emisión/grabación para aplicar cambios de resolución o FPS en vivo.',
+                              ),
                               style: TextStyle(
                                 fontSize: 12,
                                 color: palette.statusWarn,
@@ -1220,7 +1340,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                             ),
                           ),
                         Text(
-                          'Resolución de lienzo (Base)',
+                          tr('Resolución de lienzo (Base)'),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1251,7 +1371,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 10),
                         Text(
-                          'Resolución de salida',
+                          tr('Resolución de salida'),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1292,7 +1412,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 14),
                         Text(
-                          'Resolución de vista previa (solo pantalla)',
+                          tr('Resolución de vista previa (solo pantalla)'),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -1301,7 +1421,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Reduce el uso de GPU, RAM gráfica y batería en la pantalla del celular. No afecta la calidad del directo ni la grabación y se puede cambiar incluso en vivo.',
+                          tr(
+                            'Reduce el uso de GPU, RAM gráfica y batería en la pantalla del celular. No afecta la calidad del directo ni la grabación y se puede cambiar incluso en vivo.',
+                          ),
                           style: TextStyle(
                             fontSize: 11.5,
                             color: palette.textSecondary,
@@ -1310,18 +1432,18 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         const SizedBox(height: 8),
                         SegmentedButton<int>(
                           key: const ValueKey('settings-preview-resolution'),
-                          segments: const [
-                            ButtonSegment(
+                          segments: [
+                            const ButtonSegment(
                               value: 1920,
                               label: Text('1080p'),
                             ),
                             ButtonSegment(
                               value: 1280,
-                              label: Text('720p · Ahorro'),
+                              label: Text(tr('720p · Ahorro')),
                             ),
                             ButtonSegment(
                               value: 960,
-                              label: Text('540p · Eco'),
+                              label: Text(tr('540p · Eco')),
                             ),
                           ],
                           selected: {_previewMaxEdge},
@@ -1335,7 +1457,11 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                             TargetPlatform.android) ...[
                           const SizedBox(height: 12),
                           Text(
-                            'Controlador gráfico: ${renderer.isEmpty ? "OpenGL ES 3.2 (EGL)" : renderer}',
+                            tr('Controlador gráfico: {renderer}', {
+                              'renderer': renderer.isEmpty
+                                  ? 'OpenGL ES 3.2 (EGL)'
+                                  : renderer,
+                            }),
                             style: TextStyle(
                               fontSize: 12,
                               color: palette.textSecondary,
@@ -1345,7 +1471,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           Align(
                             alignment: Alignment.centerLeft,
                             child: TcDarkButton(
-                              label: 'Cambiar controlador gráfico',
+                              label: tr('Cambiar controlador gráfico'),
                               icon: Icons.memory_rounded,
                               onPressed: locked
                                   ? null
@@ -1354,7 +1480,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                           .openGraphicsDriverSettings();
                                       if (!opened && mounted) {
                                         widget.onSnack(
-                                          'No se pudo abrir el selector de controlador gráfico.',
+                                          tr(
+                                            'No se pudo abrir el selector de controlador gráfico.',
+                                          ),
                                           isError: true,
                                         );
                                       }
@@ -1368,19 +1496,19 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                     // 8. TRANSICIONES DE ESCENA
                     TcSettingsSection(
                       key: const ValueKey('settings-transition-section'),
-                      title: 'Transiciones de escena',
+                      title: tr('Transiciones de escena'),
                       children: [
                         Wrap(
                           spacing: 6,
                           runSpacing: 6,
                           children: [
-                            for (final tr in kObsTransitions)
+                            for (final t in kObsTransitions)
                               ChoiceChip(
-                                avatar: Icon(tr.icon, size: 15),
-                                label: Text(tr.label),
-                                selected: _transitionId == tr.id,
+                                avatar: Icon(t.icon, size: 15),
+                                label: Text(tr(t.label)),
+                                selected: _transitionId == t.id,
                                 onSelected: (_) =>
-                                    setState(() => _transitionId = tr.id),
+                                    setState(() => _transitionId = t.id),
                               ),
                           ],
                         ),
@@ -1388,8 +1516,10 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           const SizedBox(height: 10),
                           TcDarkButton(
                             label: _stingerPath.isNotEmpty
-                                ? 'Stinger: ${_stingerPath.split('/').last}'
-                                : 'Elegir video Stinger (MP4 / WebM / MOV)',
+                                ? tr('Stinger: {file}', {
+                                    'file': _stingerPath.split('/').last,
+                                  })
+                                : tr('Elegir video Stinger (MP4 / WebM / MOV)'),
                             icon: Icons.movie_filter_outlined,
                             onPressed: () async {
                               final picked = await widget.bridge.pickBugMedia();
@@ -1401,8 +1531,8 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           const SizedBox(height: 6),
                           Row(
                             children: [
-                              const Expanded(
-                                child: Text('Punto de transición Stinger'),
+                              Expanded(
+                                child: Text(tr('Punto de transición Stinger')),
                               ),
                               Text('${_stingerPoint.round()} ms'),
                             ],
@@ -1418,7 +1548,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           const SizedBox(height: 10),
                           Row(
                             children: [
-                              const Expanded(child: Text('Duración')),
+                              Expanded(child: Text(tr('Duración'))),
                               Text(
                                 '${_transitionDuration.round()} ms',
                                 style: TextStyle(
@@ -1442,7 +1572,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
 
                     // 9. AUDIO
                     TcSettingsSection(
-                      title: 'Audio',
+                      title: tr('Audio'),
                       children: [
                         SegmentedButton<int>(
                           segments: const [
@@ -1460,12 +1590,15 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 8),
                         SegmentedButton<String>(
-                          segments: const [
+                          segments: [
                             ButtonSegment(
                               value: 'Stereo',
-                              label: Text('Estéreo'),
+                              label: Text(tr('Estéreo')),
                             ),
-                            ButtonSegment(value: 'Mono', label: Text('Mono')),
+                            ButtonSegment(
+                              value: 'Mono',
+                              label: Text(tr('Mono')),
+                            ),
                           ],
                           selected: {
                             _cfg.channels == 'Mono' ? 'Mono' : 'Stereo',
@@ -1478,12 +1611,12 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
 
                     // 10. CONTROL REMOTO, OBS PC Y PERFILES
                     TcSettingsSection(
-                      title: 'Control remoto, OBS PC y perfiles',
+                      title: tr('Control remoto, OBS PC y perfiles'),
                       children: [
                         if (widget.state.pcRemoteMode &&
                             _cfg.profiles.isNotEmpty) ...[
                           Text(
-                            'Perfil activo en OBS Studio de PC',
+                            tr('Perfil activo en OBS Studio de PC'),
                             style: TextStyle(
                               fontSize: 12,
                               color: palette.accent,
@@ -1512,8 +1645,10 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           children: [
                             TcDarkButton(
                               label: widget.state.pcRemoteMode
-                                  ? 'OBS PC (${widget.state.pcRemoteHost})'
-                                  : 'Conectar a OBS Studio de PC (Wi-Fi)',
+                                  ? tr('OBS PC ({host})', {
+                                      'host': widget.state.pcRemoteHost,
+                                    })
+                                  : tr('Conectar a OBS Studio de PC (Wi-Fi)'),
                               icon: Icons.desktop_windows_rounded,
                               active: widget.state.pcRemoteMode,
                               activeColor: palette.statusReady,
@@ -1523,7 +1658,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                               },
                             ),
                             TcDarkButton(
-                              label: 'Control Remoto Web (QR :4455)',
+                              label: tr('Control Remoto Web (QR :4455)'),
                               icon: Icons.qr_code_2_rounded,
                               onPressed: widget.bridge.openWebRemoteQr,
                             ),
@@ -1534,10 +1669,12 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
 
                     // 10B. COPIA DE SEGURIDAD DEL ESTUDIO (.ZIP)
                     TcSettingsSection(
-                      title: 'Copia de seguridad del estudio (.zip)',
+                      title: tr('Copia de seguridad del estudio (.zip)'),
                       children: [
                         Text(
-                          'Exporta o restaura tus escenas (horizontales y verticales), fuentes, moscas y perfiles en un archivo .zip.',
+                          tr(
+                            'Exporta o restaura tus escenas (horizontales y verticales), fuentes, moscas y perfiles en un archivo .zip.',
+                          ),
                           style: TextStyle(
                             fontSize: 12,
                             color: palette.textSecondary,
@@ -1548,12 +1685,14 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           key: const ValueKey('backup-include-keys-switch'),
                           contentPadding: EdgeInsets.zero,
                           dense: true,
-                          title: const Text(
-                            'Incluir claves de stream en el backup',
-                            style: TextStyle(fontSize: 12.5),
+                          title: Text(
+                            tr('Incluir claves de stream en el backup'),
+                            style: const TextStyle(fontSize: 12.5),
                           ),
                           subtitle: Text(
-                            'Desactivado por defecto para no exponer tus claves RTMP/SRT.',
+                            tr(
+                              'Desactivado por defecto para no exponer tus claves RTMP/SRT.',
+                            ),
                             style: TextStyle(
                               fontSize: 11,
                               color: palette.textSecondary,
@@ -1572,14 +1711,14 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                             TcDarkButton(
                               key: const ValueKey('backup-export-btn'),
                               label: _backupBusy
-                                  ? 'Procesando...'
-                                  : 'Exportar Backup (.zip)',
+                                  ? tr('Procesando...')
+                                  : tr('Exportar Backup (.zip)'),
                               icon: Icons.archive_rounded,
                               onPressed: _backupBusy ? null : _exportBackup,
                             ),
                             TcDarkButton(
                               key: const ValueKey('backup-import-btn'),
-                              label: 'Importar Backup (.zip)',
+                              label: tr('Importar Backup (.zip)'),
                               icon: Icons.unarchive_rounded,
                               onPressed: _backupBusy || locked
                                   ? null
@@ -1594,10 +1733,12 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                     if (_onDemandModules.isNotEmpty)
                       TcSettingsSection(
                         key: const ValueKey('settings-ondemand-modules-section'),
-                        title: 'Módulos opcionales (descarga bajo demanda)',
+                        title: tr('Módulos opcionales (descarga bajo demanda)'),
                         children: [
                           Text(
-                            'En compilaciones Google Play (AAB), Qt/Escritorio, VLC, modelos IA y NDI se descargan solo al usarlos. Firefox siempre permanece integrado para tus inicios de sesión.',
+                            tr(
+                              'En compilaciones Google Play (AAB), Qt/Escritorio, VLC, modelos IA y NDI se descargan solo al usarlos. Firefox siempre permanece integrado para tus inicios de sesión.',
+                            ),
                             style: TextStyle(
                               fontSize: 11.5,
                               color: palette.textSecondary,
@@ -1646,7 +1787,10 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                                 CrossAxisAlignment.start,
                                             children: [
                                               Text(
-                                                '$label (~$sizeMb MB)',
+                                                tr('{label} (~{size} MB)', {
+                                                  'label': tr(label),
+                                                  'size': sizeMb,
+                                                }),
                                                 style: const TextStyle(
                                                   fontSize: 12.5,
                                                   fontWeight: FontWeight.w700,
@@ -1654,7 +1798,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                               ),
                                               if (desc.isNotEmpty)
                                                 Text(
-                                                  desc,
+                                                  tr(desc),
                                                   style: TextStyle(
                                                     fontSize: 11,
                                                     color: palette.textSecondary,
@@ -1666,7 +1810,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                         const SizedBox(width: 8),
                                         if (installed)
                                           Text(
-                                            bundled ? 'Incluido' : 'Instalado',
+                                            bundled
+                                                ? tr('Incluido')
+                                                : tr('Instalado'),
                                             style: TextStyle(
                                               fontSize: 11.5,
                                               fontWeight: FontWeight.w700,
@@ -1679,7 +1825,9 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                                                 ? null
                                                 : () => _installModule(id),
                                             child: Text(
-                                              busy ? 'Descargando...' : 'Descargar',
+                                              busy
+                                                  ? tr('Descargando...')
+                                                  : tr('Descargar'),
                                               style: const TextStyle(fontSize: 11.5),
                                             ),
                                           ),
@@ -1694,10 +1842,12 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
 
                     // 11. RUNTIMES NDI & LIVE2D
                     TcSettingsSection(
-                      title: 'Runtimes y extensiones (NDI / Live2D)',
+                      title: tr('Runtimes y extensiones (NDI / Live2D)'),
                       children: [
                         Text(
-                          'Importa libndi.so (ARM64) o live2dcubismcore.min.js para activar NDI y modelos Live2D.',
+                          tr(
+                            'Importa libndi.so (ARM64) o live2dcubismcore.min.js para activar NDI y modelos Live2D.',
+                          ),
                           style: TextStyle(
                             fontSize: 12,
                             color: palette.textSecondary,
@@ -1710,13 +1860,13 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                           children: [
                             TcDarkButton(
                               label: _ndiBusy
-                                  ? 'Instalando NDI...'
-                                  : 'Instalar runtime NDI',
+                                  ? tr('Instalando NDI...')
+                                  : tr('Instalar runtime NDI'),
                               icon: Icons.install_mobile_rounded,
                               onPressed: _ndiBusy ? null : _installNdiRuntime,
                             ),
                             TcDarkButton(
-                              label: 'Importar Live2D Cubism Core',
+                              label: tr('Importar Live2D Cubism Core'),
                               icon: Icons.face_retouching_natural_rounded,
                               onPressed: widget.bridge.pickCubismCore,
                             ),
@@ -1727,17 +1877,19 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
 
                     // 12. ESTADO DEL MOTOR LIBOBS
                     TcSettingsSection(
-                      title: 'Estado del motor (libobs directo)',
+                      title: tr('Estado del motor (libobs directo)'),
                       trailing: TextButton(
                         onPressed: () async {
                           widget.onClose();
                           await widget.onOpenStats();
                         },
-                        child: const Text('Ver estadísticas'),
+                        child: Text(tr('Ver estadísticas')),
                       ),
                       children: [
                         Text(
-                          'Arquitectura: libobs directo (Qt6 apagado · 0 MB Qt)',
+                          tr(
+                            'Arquitectura: libobs directo (Qt6 apagado · 0 MB Qt)',
+                          ),
                           style: TextStyle(
                             fontSize: 12,
                             color: palette.textSecondary,
@@ -1745,7 +1897,10 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'FPS: ${widget.state.fps.toStringAsFixed(1)} · Render: ${widget.state.renderMs.toStringAsFixed(1)} ms',
+                          tr('FPS: {fps} · Render: {render} ms', {
+                            'fps': widget.state.fps.toStringAsFixed(1),
+                            'render': widget.state.renderMs.toStringAsFixed(1),
+                          }),
                           style: TextStyle(
                             fontSize: 12,
                             color: palette.textPrimary,
@@ -1753,7 +1908,14 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
                         ),
                         if (widget.state.tempC > 0 || widget.state.ramMb > 0)
                           Text(
-                            'Temp: ${widget.state.tempC.toStringAsFixed(1)} °C · Batería: ${widget.state.battery}% · RAM: ${widget.state.ramMb} MB',
+                            tr(
+                              'Temp: {temp} °C · Batería: {battery}% · RAM: {ram} MB',
+                              {
+                                'temp': widget.state.tempC.toStringAsFixed(1),
+                                'battery': widget.state.battery,
+                                'ram': widget.state.ramMb,
+                              },
+                            ),
                             style: TextStyle(
                               fontSize: 12,
                               color: palette.statusWarn,
@@ -1768,6 +1930,7 @@ class _TcGeneralSettingsScreenState extends State<TcGeneralSettingsScreen> {
           ],
         ),
       ),
+    ),
     );
   }
 }

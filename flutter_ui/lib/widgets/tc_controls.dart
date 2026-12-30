@@ -2,6 +2,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/tc_theme.dart';
 import 'studio_pro_widgets.dart';
@@ -336,7 +337,9 @@ class _TcProgramLoadingSkeletonState extends State<TcProgramLoadingSkeleton>
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        widget.message ?? 'Cargando motor libobs directo...',
+                        widget.message != null
+                            ? tr(widget.message!)
+                            : tr('Cargando motor libobs directo...'),
                         style: const TextStyle(
                           color: Color(0xFFB7B7B7),
                           fontSize: 12,
@@ -425,14 +428,16 @@ class TcStreamStatusOverlay extends StatelessWidget {
               ? palette.statusReady
               : (state.connected ? palette.accent : palette.statusWarn));
     final status = state.reconnecting
-        ? 'RECONECTANDO'
+        ? tr('RECONECTANDO')
         : anyLive
-        ? (totalLive > 1 ? 'EN VIVO ×$totalLive' : 'EN VIVO')
+        ? (totalLive > 1
+              ? tr('EN VIVO ×{count}', {'count': totalLive})
+              : tr('EN VIVO'))
         : state.pcRemoteMode
-        ? 'OBS PC · ${state.pcRemoteHost}'
+        ? tr('OBS PC · {host}', {'host': state.pcRemoteHost})
         : state.connected
         ? 'OBS STUDIO'
-        : 'INICIANDO LIBOBS...';
+        : tr('INICIANDO LIBOBS...');
     final resLabel = '${state.baseW}×${state.baseH}';
     final fpsLabel = '${state.fps.toStringAsFixed(0)} FPS';
 
@@ -572,8 +577,14 @@ class TcStreamStatusOverlay extends StatelessWidget {
                                   ),
                                   child: Text(
                                     state.droppedFrames > 0
-                                        ? '${state.droppedFrames} drop'
-                                        : 'Red ${(state.streamCongestion * 100).round()}%',
+                                        ? tr('{count} drop', {
+                                            'count': state.droppedFrames,
+                                          })
+                                        : tr('Red {percent}%', {
+                                            'percent':
+                                                (state.streamCongestion * 100)
+                                                    .round(),
+                                          }),
                                     style: TextStyle(
                                       color: state.streamHealth >= 2
                                           ? palette.liveRed
@@ -615,11 +626,19 @@ class TcStreamStatusOverlay extends StatelessWidget {
                                 child: Text(
                                   state.recordingPaused
                                       ? (state.recSec > 0
-                                            ? 'PAUSA ${formatDurationHms(state.recSec)}'
-                                            : 'PAUSA')
+                                            ? tr('PAUSA {time}', {
+                                                'time': formatDurationHms(
+                                                  state.recSec,
+                                                ),
+                                              })
+                                            : tr('PAUSA'))
                                       : (state.recSec > 0
-                                            ? 'REC ${formatDurationHms(state.recSec)}'
-                                            : 'REC'),
+                                            ? tr('REC {time}', {
+                                                'time': formatDurationHms(
+                                                  state.recSec,
+                                                ),
+                                              })
+                                            : tr('REC')),
                                   style: TextStyle(
                                     color: state.recordingPaused
                                         ? palette.statusWarn
@@ -644,7 +663,7 @@ class TcStreamStatusOverlay extends StatelessWidget {
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
-                                  'REPLAY',
+                                  tr('REPLAY'),
                                   style: TextStyle(
                                     color: palette.statusReady,
                                     fontSize: 8.5,
@@ -719,7 +738,9 @@ class TcStreamStatusOverlay extends StatelessWidget {
                             ),
                             const SizedBox(width: 4),
                             Text(
-                              'Zoom ${cameraZoom!.toStringAsFixed(1)}x',
+                              tr('Zoom {zoom}x', {
+                                'zoom': cameraZoom!.toStringAsFixed(1),
+                              }),
                               style: TextStyle(
                                 color: zoomAdjusting
                                     ? const Color(0xFFF8FAFC)
@@ -772,7 +793,7 @@ class TcStreamStatusOverlay extends StatelessWidget {
                               ),
                               const SizedBox(width: 3),
                               Text(
-                                'PRO',
+                                tr('PRO'),
                                 style: TextStyle(
                                   color: cameraProBarOpen
                                       ? palette.accent
@@ -855,7 +876,7 @@ class TcStreamStatusOverlay extends StatelessWidget {
                         _sep(palette),
                         _camChip(
                           palette,
-                          label: 'AE Lock',
+                          label: tr('AE Lock'),
                           active: activeCamera!.cameraAeLock,
                           activeColor: palette.statusWarn,
                           onTap: () => onCameraQuickControl!({
@@ -865,7 +886,7 @@ class TcStreamStatusOverlay extends StatelessWidget {
                         const SizedBox(width: 4),
                         _camChip(
                           palette,
-                          label: 'Estab',
+                          label: tr('Estab'),
                           active: activeCamera!.cameraStab,
                           activeColor: palette.statusReady,
                           onTap: () => onCameraQuickControl!({
@@ -875,7 +896,7 @@ class TcStreamStatusOverlay extends StatelessWidget {
                         const SizedBox(width: 4),
                         _camChip(
                           palette,
-                          label: 'Luz',
+                          label: tr('Luz'),
                           active: activeCamera!.cameraTorch,
                           activeColor: const Color(0xFFFACC15),
                           onTap: () => onCameraQuickControl!({
@@ -886,7 +907,7 @@ class TcStreamStatusOverlay extends StatelessWidget {
                           const SizedBox(width: 4),
                           _camChip(
                             palette,
-                            label: 'AF',
+                            label: tr('AF'),
                             active: false,
                             onTap: onResetAutoFocus!,
                           ),
@@ -987,7 +1008,7 @@ class ObsQuickSceneStrip extends StatelessWidget {
               key: const ValueKey('production-quick-operar'),
               onPressed: onOperate,
               icon: const Icon(Icons.bolt_rounded, size: 13),
-              label: const Text('Operar', style: TextStyle(fontSize: 10)),
+              label: Text(tr('Operar'), style: const TextStyle(fontSize: 10)),
               style: TextButton.styleFrom(
                 foregroundColor: palette.textSecondary,
                 minimumSize: const Size(0, 26),
@@ -1005,7 +1026,9 @@ class ObsQuickSceneStrip extends StatelessWidget {
               child: state.scenes.isEmpty
                   ? Center(
                       child: Text(
-                        state.connected ? 'Sin escenas' : 'Cargando escenas...',
+                        state.connected
+                            ? tr('Sin escenas')
+                            : tr('Cargando escenas...'),
                         style: TextStyle(
                           fontSize: 10,
                           color: palette.textSecondary,
@@ -1032,8 +1055,9 @@ class ObsQuickSceneStrip extends StatelessWidget {
                             ? palette.liveRed
                             : palette.borderGray;
                         return Tooltip(
-                          message:
-                              '$scene · ${state.studioMode ? 'Preview → TAKE' : 'Program'}',
+                          message: state.studioMode
+                              ? tr('{scene} · Preview → TAKE', {'scene': scene})
+                              : tr('{scene} · Program', {'scene': scene}),
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 112),
                             child: OutlinedButton(
@@ -1090,7 +1114,7 @@ class ObsQuickSceneStrip extends StatelessWidget {
             if (onAddScene != null)
               IconButton(
                 key: const ValueKey('studio-add-scene'),
-                tooltip: 'Nueva escena',
+                tooltip: tr('Nueva escena'),
                 onPressed: onAddScene,
                 icon: const Icon(Icons.add_rounded, size: 15),
                 color: palette.textSecondary,
@@ -1312,7 +1336,7 @@ class TcThemeOptionChip extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Text(
-                theme.label,
+                tr(theme.label),
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: selected ? FontWeight.bold : FontWeight.w600,
@@ -1463,8 +1487,8 @@ class _TcAudioLevelIndicatorState extends State<TcAudioLevelIndicator> {
         : palette.borderGray.withValues(alpha: 0.45);
 
     final tooltip = widget.muted
-        ? 'Audio silenciado · Toca para activar · Mantén para Mezclador'
-        : 'VU Estéreo · Toca para silenciar · Mantén para Mezclador';
+        ? tr('Audio silenciado · Toca para activar · Mantén para Mezclador')
+        : tr('VU Estéreo · Toca para silenciar · Mantén para Mezclador');
 
     return RepaintBoundary(
       child: Tooltip(
@@ -1497,10 +1521,10 @@ class _TcAudioLevelIndicatorState extends State<TcAudioLevelIndicator> {
                         if (!compact)
                           Text(
                             clipping
-                                ? 'CLIP'
+                                ? tr('CLIP')
                                 : (widget.muted
-                                      ? 'MUTE'
-                                      : (widget.hasInput ? 'IN' : '--')),
+                                      ? tr('MUTE')
+                                      : (widget.hasInput ? tr('IN') : '--')),
                             textScaler: TextScaler.noScaling,
                             style: TextStyle(
                               color: clipping || widget.muted
@@ -1869,7 +1893,7 @@ class _TcStudioStereoVuMeterState extends State<TcStudioStereoVuMeter> {
                     borderRadius: BorderRadius.circular(3),
                   ),
                   child: Text(
-                    widget.outputActive ? 'SALIDA' : 'MEZCLA',
+                    widget.outputActive ? tr('SALIDA') : tr('MEZCLA'),
                     style: TextStyle(
                       fontSize: 8,
                       fontWeight: FontWeight.w900,
@@ -1881,7 +1905,9 @@ class _TcStudioStereoVuMeterState extends State<TcStudioStereoVuMeter> {
                 ),
                 const Spacer(),
                 Text(
-                  widget.muted ? 'MUTE' : (isClip ? 'CLIP!' : '$db dB'),
+                  widget.muted
+                      ? tr('MUTE')
+                      : (isClip ? tr('CLIP!') : '$db dB'),
                   style: TextStyle(
                     fontSize: 8.5,
                     fontWeight: FontWeight.w800,

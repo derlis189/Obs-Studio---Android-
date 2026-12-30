@@ -2,6 +2,8 @@
 import 'dart:convert';
 import 'package:flutter/services.dart';
 
+import '../l10n/app_l10n.dart';
+
 class ObsSourceItem {
   final int id;
   final String name;
@@ -227,6 +229,7 @@ class ObsDirectSettings {
   int sampleRate;
   String channels;
   String theme;
+  String language;
   final String graphicsRenderer;
   String profile;
   final List<String> profiles;
@@ -255,6 +258,7 @@ class ObsDirectSettings {
     this.sampleRate = 48000,
     this.channels = 'Stereo',
     this.theme = 'com.obsproject.Yami.Default',
+    this.language = 'es-ES',
     this.graphicsRenderer = '',
     this.profile = '',
     this.profiles = const [],
@@ -333,6 +337,7 @@ class ObsDirectSettings {
       sampleRate: (j['sampleRate'] as num?)?.toInt() ?? 48000,
       channels: (j['channels'] as String?) ?? 'Stereo',
       theme: (j['theme'] as String?) ?? 'com.obsproject.Yami.Default',
+      language: (j['language'] as String?) ?? 'es-ES',
       graphicsRenderer: (j['graphicsRenderer'] as String?) ?? '',
       profile: (j['profile'] as String?) ?? '',
       profiles: ((j['profiles'] as List?) ?? const [])
@@ -369,6 +374,7 @@ class ObsDirectSettings {
     'sampleRate': sampleRate,
     'channels': channels,
     'theme': theme,
+    'language': language,
     if (profile.isNotEmpty) 'profile': profile,
   };
 }
@@ -406,7 +412,7 @@ class ObsBugSlot {
     index: (j['index'] as num?)?.toInt() ?? 0,
     assigned: (j['assigned'] as bool?) ?? false,
     visible: (j['visible'] as bool?) ?? false,
-    label: (j['label'] as String?) ?? 'Sin asignar',
+    label: (j['label'] as String?) ?? tr('Sin asignar'),
     uuid: (j['uuid'] as String?) ?? '',
     sourceName: (j['sourceName'] as String?) ?? '',
     filePath: (j['filePath'] as String?) ?? '',
@@ -768,7 +774,7 @@ class ObsStudioState {
           parseList('allVideoSources', ObsVideoSourceRef.fromJson),
       theme: (j['theme'] as String?) ?? 'com.obsproject.Yami.Default',
       transitionId: (j['transitionId'] as String?) ?? 'fade_transition',
-      transitionName: (j['transitionName'] as String?) ?? 'Fundido',
+      transitionName: (j['transitionName'] as String?) ?? tr('Fundido'),
       transitionDuration: (j['transitionDuration'] as num?)?.toInt() ?? 300,
       stingerPath: (j['stingerPath'] as String?) ?? '',
       stingerPointMs: (j['stingerPointMs'] as num?)?.toInt() ?? 300,
@@ -814,7 +820,7 @@ class ObsBrowserDock {
 
   factory ObsBrowserDock.fromJson(Map<String, dynamic> j) => ObsBrowserDock(
     uuid: (j['uuid'] as String?) ?? '${DateTime.now().microsecondsSinceEpoch}',
-    title: (j['title'] as String?) ?? 'Panel',
+    title: (j['title'] as String?) ?? tr('Panel'),
     url: (j['url'] as String?) ?? '',
     desktop: (j['desktop'] as bool?) ?? true,
     // Legacy Qt IDs are UUIDs. Flutter used a hexadecimal timestamp + "dock".
@@ -858,7 +864,7 @@ class ObsMultistreamTarget {
   factory ObsMultistreamTarget.fromJson(Map<String, dynamic> j) =>
       ObsMultistreamTarget(
         id: (j['id'] as String?) ?? '',
-        name: (j['name'] as String?) ?? 'Destino',
+        name: (j['name'] as String?) ?? tr('Destino'),
         server: (j['server'] as String?) ?? '',
         key: (j['key'] as String?) ?? '',
         bitrate: (j['bitrate'] as num?)?.toInt() ?? 4000,
@@ -1097,7 +1103,7 @@ class ObsBridge {
             (previous == null ||
                 next.sceneSelection != previous.sceneSelection) &&
             !decoded.containsKey('sources')) {
-          return getState(previous: previous);
+          return await getState(previous: previous);
         }
         return next;
       }
@@ -1123,7 +1129,7 @@ class ObsBridge {
     } catch (e) {
       return ObsActionResult(ok: false, error: e.toString());
     }
-    return const ObsActionResult(ok: false, error: 'Respuesta vacía del motor');
+    return ObsActionResult(ok: false, error: tr('Respuesta vacía del motor'));
   }
 
   Future<Map<String, dynamic>> getGraphicsState() async {
@@ -1151,7 +1157,7 @@ class ObsBridge {
     } catch (e) {
       return {'ok': false, 'message': e.toString()};
     }
-    return const {'ok': false, 'message': 'Sin respuesta de SRT'};
+    return {'ok': false, 'message': tr('Sin respuesta de SRT')};
   }
 
   Future<String?> pickGraphicsLogo() async {
@@ -1192,7 +1198,7 @@ class ObsBridge {
         );
       }
     } catch (_) {}
-    return (ok: false, message: 'No se pudo instalar el runtime NDI.');
+    return (ok: false, message: tr('No se pudo instalar el runtime NDI.'));
   }
 
   Future<List<String>> getGraphicsBibleBooks() async {
@@ -1327,12 +1333,31 @@ class ObsBridge {
     } catch (_) {}
   }
 
+  Future<String> getLanguage() async {
+    try {
+      final lang = await _channel.invokeMethod<String>('getLanguage');
+      if (lang != null && lang.isNotEmpty) return lang;
+    } catch (_) {}
+    return 'es-ES';
+  }
+
+  Future<String> setLanguage(String language) async {
+    try {
+      final res = await _channel.invokeMethod<String>('setLanguage', {
+        'language': language,
+      });
+      if (res != null && res.isNotEmpty) return res;
+    } catch (_) {}
+    return language;
+  }
+
   Future<
     ({
       String tcTheme,
       bool operatorDock,
       int previewMaxEdge,
       bool hotkeysEnabled,
+      String language,
     })
   >
   uiPrefs({
@@ -1340,6 +1365,7 @@ class ObsBridge {
     bool? operatorDock,
     int? previewMaxEdge,
     bool? hotkeysEnabled,
+    String? language,
   }) async {
     try {
       final raw = await _channel.invokeMapMethod<String, dynamic>('uiPrefs', {
@@ -1347,6 +1373,7 @@ class ObsBridge {
         'operatorDock': ?operatorDock,
         'previewMaxEdge': ?previewMaxEdge,
         'hotkeysEnabled': ?hotkeysEnabled,
+        'language': ?language,
       });
       if (raw != null) {
         final rawEdge = (raw['previewMaxEdge'] as num?)?.toInt();
@@ -1356,6 +1383,7 @@ class ObsBridge {
           previewMaxEdge: rawEdge ?? (previewMaxEdge ?? 1920),
           hotkeysEnabled:
               (raw['hotkeysEnabled'] as bool?) ?? (hotkeysEnabled ?? true),
+          language: (raw['language'] as String?) ?? (language ?? 'es-ES'),
         );
       }
     } catch (_) {}
@@ -1364,6 +1392,7 @@ class ObsBridge {
       operatorDock: operatorDock ?? true,
       previewMaxEdge: previewMaxEdge ?? 1920,
       hotkeysEnabled: hotkeysEnabled ?? true,
+      language: language ?? 'es-ES',
     );
   }
 
@@ -1396,13 +1425,16 @@ class ObsBridge {
       if (raw is Map) {
         return (
           ok: (raw['ok'] as bool?) ?? false,
-          message: (raw['message'] as String?) ?? 'Operación finalizada.',
+          message: (raw['message'] as String?) ?? tr('Operación finalizada.'),
         );
       }
     } catch (e) {
-      return (ok: false, message: 'Error al exportar backup: $e');
+      return (
+        ok: false,
+        message: tr('Error al exportar backup: {error}', {'error': e}),
+      );
     }
-    return (ok: false, message: 'No se pudo completar la exportación.');
+    return (ok: false, message: tr('No se pudo completar la exportación.'));
   }
 
   Future<({bool ok, String message})> importStudioBackup() async {
@@ -1411,13 +1443,16 @@ class ObsBridge {
       if (raw is Map) {
         return (
           ok: (raw['ok'] as bool?) ?? false,
-          message: (raw['message'] as String?) ?? 'Operación finalizada.',
+          message: (raw['message'] as String?) ?? tr('Operación finalizada.'),
         );
       }
     } catch (e) {
-      return (ok: false, message: 'Error al importar backup: $e');
+      return (
+        ok: false,
+        message: tr('Error al importar backup: {error}', {'error': e}),
+      );
     }
-    return (ok: false, message: 'No se pudo completar la importación.');
+    return (ok: false, message: tr('No se pudo completar la importación.'));
   }
 
   Future<List<Map<String, dynamic>>> getOnDemandModules() async {
@@ -1447,13 +1482,16 @@ class ObsBridge {
       if (raw is Map) {
         return (
           ok: (raw['ok'] as bool?) ?? false,
-          message: (raw['message'] as String?) ?? 'Operación completada.',
+          message: (raw['message'] as String?) ?? tr('Operación completada.'),
         );
       }
     } catch (e) {
-      return (ok: false, message: 'No se pudo descargar el módulo: $e');
+      return (
+        ok: false,
+        message: tr('No se pudo descargar el módulo: {error}', {'error': e}),
+      );
     }
-    return (ok: false, message: 'No se pudo descargar el módulo.');
+    return (ok: false, message: tr('No se pudo descargar el módulo.'));
   }
 
   Future<void> toggleFloatingOverlay() async {
@@ -1615,7 +1653,7 @@ class ObsBridge {
     } catch (e) {
       return ObsActionResult(ok: false, error: e.toString());
     }
-    return const ObsActionResult(ok: false, error: 'Respuesta vacía del motor');
+    return ObsActionResult(ok: false, error: tr('Respuesta vacía del motor'));
   }
 
   Future<({List<ObsTypeEntry> sources, List<ObsTypeEntry> filters})>
@@ -1920,7 +1958,7 @@ class ObsBridge {
     return {
       'ok': false,
       'connected': false,
-      'error': 'Sin respuesta del cliente PC',
+      'error': tr('Sin respuesta del cliente PC'),
     };
   }
 
@@ -2003,7 +2041,7 @@ class ObsBridge {
     } catch (e) {
       return {'ok': false, 'error': '$e'};
     }
-    return {'ok': false, 'error': 'Error de acción PC'};
+    return {'ok': false, 'error': tr('Error de acción PC')};
   }
 
   Future<Map<String, dynamic>> pcRemoteGetFilters(String sourceName) async {
@@ -2119,7 +2157,7 @@ class ObsBridge {
     } catch (e) {
       return {'ok': false, 'message': e.toString()};
     }
-    return const {'ok': false, 'message': 'Sin respuesta de SRT'};
+    return {'ok': false, 'message': tr('Sin respuesta de SRT')};
   }
 
   Future<Map<String, dynamic>> isoAction(
@@ -2140,7 +2178,7 @@ class ObsBridge {
     } catch (e) {
       return {'ok': false, 'message': e.toString()};
     }
-    return const {'ok': false, 'message': 'Sin respuesta de SRT'};
+    return {'ok': false, 'message': tr('Sin respuesta de SRT')};
   }
 
   Future<Map<String, dynamic>> srtAction(
@@ -2173,7 +2211,7 @@ class ObsBridge {
     } catch (e) {
       return {'ok': false, 'message': e.toString()};
     }
-    return const {'ok': false, 'message': 'Sin respuesta de SRT'};
+    return {'ok': false, 'message': tr('Sin respuesta de SRT')};
   }
 
   Future<Map<String, dynamic>> ndiAction(
@@ -2194,7 +2232,7 @@ class ObsBridge {
     } catch (e) {
       return {'ok': false, 'message': e.toString()};
     }
-    return const {'ok': false, 'message': 'Sin respuesta de SRT'};
+    return {'ok': false, 'message': tr('Sin respuesta de SRT')};
   }
 
   Future<Map<String, dynamic>> hdmiAction(
@@ -2239,7 +2277,7 @@ class ObsBridge {
     } catch (e) {
       return {'ok': false, 'message': e.toString()};
     }
-    return const {'ok': false, 'message': 'Sin respuesta de SRT'};
+    return {'ok': false, 'message': tr('Sin respuesta de SRT')};
   }
 
   Future<Map<String, dynamic>> remuxRecording() async {
@@ -2251,7 +2289,7 @@ class ObsBridge {
     } catch (e) {
       return {'ok': false, 'message': e.toString()};
     }
-    return const {'ok': false, 'message': 'No se pudo iniciar el Remux.'};
+    return {'ok': false, 'message': tr('No se pudo iniciar el Remux.')};
   }
 
   Future<Map<String, dynamic>> getEncoderCapabilities() async {

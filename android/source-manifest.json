@@ -34,7 +34,7 @@
     },
     {
       "path": "frontend/OBSApp.cpp",
-      "sha256Lf": "3f612f4fbef1bf8ac7f3661c1e54559ebfcca87e73e495824fabefe3b7b29b75"
+      "sha256Lf": "29443a0a8e52097f06b995f2105c5a9725da70704b4d0403cdab359dcfcc101f"
     },
     {
       "path": "frontend/cmake/feature-plugin-manager.cmake",
@@ -54,7 +54,7 @@
     },
     {
       "path": "frontend/cmake/os-android.cmake",
-      "sha256Lf": "772db183eeb86f9225984d5b3bb1c1bf42c4878ecf76dc69bb9d2abd50672b29"
+      "sha256Lf": "db784ff3e5b8f6082b89bb0cee9264dee4cbe787ae7789c1d09dfec2b3bab111"
     },
     {
       "path": "frontend/components/Multiview.cpp",
@@ -75,6 +75,10 @@
     {
       "path": "frontend/data/locale/es-ES.ini",
       "sha256Lf": "610f94b2890f954de1f995c316c4b18a7bcced12f6bcd0e06006cdbc88f3ff37"
+    },
+    {
+      "path": "frontend/data/locale/pt-BR.ini",
+      "sha256Lf": "3c3adbe95dcb0a523a6f36fe4446b3134814d9390cf237144f0e879f7508200c"
     },
     {
       "path": "frontend/dialogs/NameDialog.cpp",
@@ -122,7 +126,7 @@
     },
     {
       "path": "frontend/obs-main.cpp",
-      "sha256Lf": "8729e0ca0eb313e91b91d3a5f70994ebff7065b389876d80094b10191440ce1d"
+      "sha256Lf": "b7a88d56d6addec186c0ec23a2aaa69a31e036bd57eaeaa9c60bcf7d0367e04b"
     },
     {
       "path": "frontend/plugin-manager/InstalledPluginRow.cpp",
@@ -138,7 +142,7 @@
     },
     {
       "path": "frontend/settings/OBSBasicSettings.cpp",
-      "sha256Lf": "1bab2fb871e8eac5195287b92d134aae4c6a8b4d511b95fc12fd0a30ddb77995"
+      "sha256Lf": "0898194204bafc41ac2d294f7a9c1b6571557fed34daede5cff10ff6844159fe"
     },
     {
       "path": "frontend/settings/OBSBasicSettings.hpp",
@@ -146,7 +150,7 @@
     },
     {
       "path": "frontend/settings/OBSBasicSettings_Appearance.cpp",
-      "sha256Lf": "c2e44d164aa5b37c1287934099f0c1c3930f70cb15735ba556eca0bbe7a02704"
+      "sha256Lf": "d2561b4e584d1d83047fa1d7d18d3ee425fda035324efcefc6225230dc380da4"
     },
     {
       "path": "frontend/settings/OBSBasicSettings_Stream.cpp",
@@ -177,8 +181,16 @@
       "sha256Lf": "9559a539ce27cf47104aa49c6a8d509c6408619d0a6ceac61738e80b74f28362"
     },
     {
+      "path": "frontend/utility/android-i18n.cpp",
+      "sha256Lf": "209b57691984451339415c5578d3e9cf32b4269700b670d015d9aee80007a8e2"
+    },
+    {
+      "path": "frontend/utility/android-i18n.hpp",
+      "sha256Lf": "58220388d8be667e37dfbee4a63cd6d5b05bbec7d5d987640522c47df05a440c"
+    },
+    {
       "path": "frontend/utility/android-pc-remote.cpp",
-      "sha256Lf": "d2d8598dabb51704548e196ad2e907d8bd5412896d62450f74b0d795c1238996"
+      "sha256Lf": "dfa53631a1e907bfa1d7401d687bc60d93569b9524c37e3a23556cedeaa2cb2a"
     },
     {
       "path": "frontend/utility/android-pc-remote.hpp",
@@ -186,11 +198,11 @@
     },
     {
       "path": "frontend/utility/android-tools.cpp",
-      "sha256Lf": "f3a9628a8af75c0478c19545dd828a75582b2510d65b3b1df056d933716946a3"
+      "sha256Lf": "22ac8643c97a591dccf5abd4aeb9a5b31d822d1b57902ea24899611f5210b02d"
     },
     {
       "path": "frontend/utility/android-touch-crop.hpp",
-      "sha256Lf": "b90d332ef9c37e741c4b8666dd540eaaeda78cc3cc2353031a1c4612851d7c1d"
+      "sha256Lf": "88ef779ef19d2b730b56d417054815b96caff1604c4b8dcccb631d5183be6cbd"
     },
     {
       "path": "frontend/utility/audio-encoders.cpp",
@@ -202,7 +214,7 @@
     },
     {
       "path": "frontend/utility/platform-android.cpp",
-      "sha256Lf": "168727d94eeef08e6427dcf68894234f205d41001d7fb9e26c4288706179cf4d"
+      "sha256Lf": "33b52cdb851beb629739009d9d77d8d5cc7d7b9bc1578f7d50fc62e75557f419"
     },
     {
       "path": "frontend/utility/platform.hpp",
@@ -242,7 +254,7 @@
     },
     {
       "path": "frontend/widgets/OBSBasic_MainControls.cpp",
-      "sha256Lf": "e758f3e3539665f0e02fa2f5ee4a68ae6aca6806d094476e75038b23f471d39b"
+      "sha256Lf": "bc6c903dc5af488f34d11612d37e2986b258d3a029eaa7db7a3092e6dcf40006"
     },
     {
       "path": "frontend/widgets/OBSBasic_Preview.cpp",
@@ -310,7 +322,7 @@
     },
     {
       "path": "frontend/wizards/AutoConfigStartPage.cpp",
-      "sha256Lf": "bc64b4023bc9c2c4b043f1e2daef297eb9a7b9998a0a4f1f4592de6cda6cbe0d"
+      "sha256Lf": "661b5fbbd15fe41720292bddfabd24d52726806dedbcdae25fab8ce7b7d2d792"
     },
     {
       "path": "frontend/wizards/AutoConfigStartPage.hpp",
@@ -639,6 +651,10 @@
     {
       "path": "plugins/obs-transitions/data/locale/es-ES.ini",
       "sha256Lf": "f4b869e96fdabfee9aa6efa4282b9a56c8d50b4d60b82e971e837f7bc8a91758"
+    },
+    {
+      "path": "plugins/obs-transitions/data/locale/pt-BR.ini",
+      "sha256Lf": "c38ec214f78da7bd668f854af9d44ec15e2f36bbb6eff6f2d0d8ae82118f1fa8"
     },
     {
       "path": "plugins/obs-transitions/transition-stinger.c",

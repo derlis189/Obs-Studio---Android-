@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-freeze-filter.h"
+#include "android-native-i18n.h"
 #include <obs-module.h>
 #include <graphics/graphics.h>
 #include <algorithm>
@@ -21,7 +22,7 @@ struct FreezeFilter {
 };
 
 const char *freeze_name(void *) {
-    return "Congelar fotograma (Freeze Filter)";
+    return NTR("Congelar fotograma (Freeze Filter)", "Congelar quadro (Freeze Filter)", "Freeze Frame (Freeze Filter)");
 }
 
 void freeze_defaults(obs_data_t *settings) {

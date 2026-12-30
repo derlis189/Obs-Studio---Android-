@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-frame-style-filter.h"
+#include "android-native-i18n.h"
 #include <obs-module.h>
 #include <util/platform-android.h>
 #include <graphics/vec2.h>
@@ -231,7 +232,7 @@ int effective_padding(const FrameStyleFilter *f)
 
 const char *frame_get_name(void *)
 {
-	return "Marco, Esquinas, Sombra y Desenfoque (GPU)";
+	return NTR("Marco, Esquinas, Sombra y Desenfoque (GPU)", "Moldura, Cantos, Sombra e Desfoque (GPU)", "Frame, Corners, Shadow & Blur (GPU)");
 }
 
 void frame_get_defaults(obs_data_t *s)

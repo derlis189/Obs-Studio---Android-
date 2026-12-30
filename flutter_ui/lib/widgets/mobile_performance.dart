@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../l10n/app_l10n.dart';
 import '../main.dart' show normalizePreviewMaxEdge;
 import '../services/obs_bridge.dart';
 import '../theme/obs_theme.dart';
@@ -27,11 +28,11 @@ class MobilePerformanceSheet extends StatefulWidget {
 
 class _MobilePerformanceState extends State<MobilePerformanceSheet>
     with WidgetsBindingObserver {
-  static const names = {
-    'AUTO': 'Automático',
-    'ECO': 'Eco',
-    'BALANCED': 'Equilibrado',
-    'PRO': 'Pro',
+  Map<String, String> get names => {
+    'AUTO': tr('Automático'),
+    'ECO': tr('Eco'),
+    'BALANCED': tr('Equilibrado'),
+    'PRO': tr('Pro'),
   };
   late bool oneHand = widget.oneHand;
   late int previewMaxEdge = normalizePreviewMaxEdge(widget.previewMaxEdge);
@@ -74,7 +75,7 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
       });
     } catch (_) {
       if (mounted && generation == id) {
-        setState(() => error = 'No se pudo leer el motor local.');
+        setState(() => error = tr('No se pudo leer el motor local.'));
       }
     } finally {
       busy = false;
@@ -98,7 +99,7 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
       }
       error = null;
     } catch (_) {
-      error = 'No se pudo guardar el ajuste.';
+      error = tr('No se pudo guardar el ajuste.');
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -156,6 +157,7 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
 
   @override
   Widget build(BuildContext context) {
+    final profileNames = names;
     final effective = policy['effective'];
     final forecast = policy['forecast'] as num?;
     final hints = TextStyle(color: p.textMuted, fontSize: 13, height: 1.4);
@@ -173,9 +175,11 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
           children: [
             Row(
               children: [
-                Expanded(child: Text('Rendimiento del celular', style: title)),
+                Expanded(
+                  child: Text(tr('Rendimiento del celular'), style: title),
+                ),
                 IconButton(
-                  tooltip: 'Cerrar',
+                  tooltip: tr('Cerrar'),
                   onPressed: () => Navigator.pop(context),
                   icon: Icon(Icons.close, color: p.text),
                 ),
@@ -187,7 +191,11 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
               const LinearProgressIndicator(),
             if (policy.isNotEmpty) ...[
               Text(
-                "${policy['soc']} · ${policy['cores']} núcleos · ${((policy['ram'] as num) / 1024).toStringAsFixed(1)} GB",
+                tr('{soc} · {cores} núcleos · {ram} GB', {
+                  'soc': policy['soc'],
+                  'cores': policy['cores'],
+                  'ram': ((policy['ram'] as num) / 1024).toStringAsFixed(1),
+                }),
                 style: hints,
               ),
               const SizedBox(height: 10),
@@ -195,7 +203,7 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
                 spacing: 8,
                 runSpacing: 4,
                 children: [
-                  for (final item in names.entries)
+                  for (final item in profileNames.entries)
                     ChoiceChip(
                       label: Text(item.value),
                       selected: policy['selected'] == item.key,
@@ -207,20 +215,32 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
               ),
               const SizedBox(height: 10),
               Text(
-                "${names[effective]} · Vista previa hasta ${policy['preview']} FPS · Web hasta ${policy['browser']} FPS",
+                tr(
+                  '{profile} · Vista previa hasta {preview} FPS · Web hasta {browser} FPS',
+                  {
+                    'profile': profileNames[effective],
+                    'preview': policy['preview'],
+                    'browser': policy['browser'],
+                  },
+                ),
                 style: TextStyle(color: p.text, fontWeight: FontWeight.w600),
               ),
               const SizedBox(height: 5),
               Text(switch (effective) {
-                'ECO' =>
+                'ECO' => tr(
                   'Reduce el trabajo de cámara, pantalla, gráficos y fuentes web. La cámara puede requerir una reapertura al terminar el directo.',
-                'PRO' =>
+                ),
+                'PRO' => tr(
                   'Permite hasta 60 FPS en fuentes web si hay margen térmico.',
-                _ =>
+                ),
+                _ => tr(
                   'Limita la vista previa a 24 FPS y las fuentes web a 30 FPS.',
+                ),
               }, style: hints),
               Text(
-                'Se conservan los FPS configurados de salida. USB mantiene su propio límite de vista previa.',
+                tr(
+                  'Se conservan los FPS configurados de salida. USB mantiene su propio límite de vista previa.',
+                ),
                 style: hints,
               ),
               const SizedBox(height: 14),
@@ -235,8 +255,10 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
                   children: [
                     Text(
                       policy['guard'] == true
-                          ? 'Protección anticipada activa'
-                          : "Nivel térmico Android ${policy['thermal']}/6",
+                          ? tr('Protección anticipada activa')
+                          : tr('Nivel térmico Android {thermal}/6', {
+                              'thermal': policy['thermal'],
+                            }),
                       style: TextStyle(
                         color: policy['guard'] == true ? p.recAmber : p.text,
                         fontWeight: FontWeight.w600,
@@ -244,8 +266,11 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
                     ),
                     Text(
                       forecast == null
-                          ? 'Pronóstico térmico no disponible'
-                          : 'Pronóstico a 10 s · ${forecast.toStringAsFixed(2)} del umbral severo',
+                          ? tr('Pronóstico térmico no disponible')
+                          : tr(
+                              'Pronóstico a 10 s · {forecast} del umbral severo',
+                              {'forecast': forecast.toStringAsFixed(2)},
+                            ),
                       style: hints,
                     ),
                   ],
@@ -254,21 +279,23 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
             ],
             const SizedBox(height: 12),
             Text(
-              'Resolución de vista previa (solo pantalla)',
+              tr('Resolución de vista previa (solo pantalla)'),
               style: TextStyle(color: p.text, fontWeight: FontWeight.w600),
             ),
             const SizedBox(height: 4),
             Text(
-              'Reduce RAM gráfica y carga de GPU sin bajar la calidad de emisión ni grabación.',
+              tr(
+                'Reduce RAM gráfica y carga de GPU sin bajar la calidad de emisión ni grabación.',
+              ),
               style: hints,
             ),
             const SizedBox(height: 8),
             SegmentedButton<int>(
               key: const ValueKey('perf-preview-resolution'),
-              segments: const [
-                ButtonSegment(value: 1920, label: Text('1080p')),
-                ButtonSegment(value: 1280, label: Text('720p · Ahorro')),
-                ButtonSegment(value: 960, label: Text('540p · Eco')),
+              segments: [
+                ButtonSegment(value: 1920, label: Text(tr('1080p'))),
+                ButtonSegment(value: 1280, label: Text(tr('720p · Ahorro'))),
+                ButtonSegment(value: 960, label: Text(tr('540p · Eco'))),
               ],
               selected: {previewMaxEdge},
               onSelectionChanged: (s) {
@@ -281,17 +308,21 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
             SwitchListTile.adaptive(
               contentPadding: EdgeInsets.zero,
               value: oneHand,
-              title: Text('Modo de una mano', style: TextStyle(color: p.text)),
+              title: Text(tr('Modo de una mano'), style: TextStyle(color: p.text)),
               subtitle: Text(
-                'Accesos inferiores y controles de emisión al alcance del pulgar en vertical.',
+                tr(
+                  'Accesos inferiores y controles de emisión al alcance del pulgar en vertical.',
+                ),
                 style: hints,
               ),
               onChanged: saving ? null : (value) => save(layout: value),
             ),
             Divider(color: p.border),
-            Text('Fuentes y filtros', style: title),
+            Text(tr('Fuentes y filtros'), style: title),
             Text(
-              'Tiempo medio de actualización y dibujo por cuadro en OBS local. Las mediciones pueden solaparse. No indican el porcentaje de GPU.',
+              tr(
+                'Tiempo medio de actualización y dibujo por cuadro en OBS local. Las mediciones pueden solaparse. No indican el porcentaje de GPU.',
+              ),
               style: hints,
             ),
             const SizedBox(height: 10),
@@ -299,11 +330,13 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
               onPressed: toggle,
               icon: Icon(measuring ? Icons.stop : Icons.speed),
               label: Text(
-                measuring ? 'Detener medición' : 'Medir durante 20 segundos',
+                measuring
+                    ? tr('Detener medición')
+                    : tr('Medir durante 20 segundos'),
               ),
             ),
             if (measuring && rows.isEmpty)
-              Text('Esperando muestras de las fuentes…', style: hints),
+              Text(tr('Esperando muestras de las fuentes…'), style: hints),
             for (final r in rows)
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -317,7 +350,10 @@ class _MobilePerformanceState extends State<MobilePerformanceSheet>
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text(
-                  "Actualización ${(r['tickMs'] as num).toStringAsFixed(2)} · Dibujo ${(r['renderMs'] as num).toStringAsFixed(2)} ms",
+                  tr('Actualización {tick} · Dibujo {render} ms', {
+                    'tick': (r['tickMs'] as num).toStringAsFixed(2),
+                    'render': (r['renderMs'] as num).toStringAsFixed(2),
+                  }),
                   style: hints,
                 ),
                 trailing: Text(

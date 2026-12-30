@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-audio-monitor.h"
+#include "android-native-i18n.h"
 #include "audio-buffer-policy.h"
 #include "android-audio-simd.h"
 #ifdef OBS_RUST_CORE
@@ -315,7 +316,7 @@ struct AudioMonitorFilter {
 };
 
 const char *monitor_name(void *) {
-    return "Monitor de Audio (Auriculares AAudio)";
+    return NTR("Monitor de Audio (Auriculares AAudio)", "Monitor de Áudio (Fones AAudio)", "Audio Monitor (AAudio Headphones)");
 }
 
 void monitor_defaults(obs_data_t *settings) {

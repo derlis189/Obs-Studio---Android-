@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/obs_theme.dart';
 import 'studio_sheets.dart';
@@ -110,10 +111,10 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
           SnackBar(
             content: Text(
               result.ok
-                  ? 'Se solicitó guardar el clip vertical.'
+                  ? tr('Se solicitó guardar el clip vertical.')
                   : result.error.isEmpty
-                  ? 'No se pudo completar la operación.'
-                  : result.error,
+                  ? tr('No se pudo completar la operación.')
+                  : trDynamic(result.error),
             ),
           ),
         );
@@ -154,17 +155,19 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
       context: context,
       builder: (_) => ObsTextPromptDialog(
         title: rename
-            ? 'Renombrar escena'
+            ? tr('Renombrar escena')
             : program
-            ? 'Copiar Programa'
+            ? tr('Copiar Programa')
             : scene.isEmpty
-            ? 'Nueva escena vertical'
-            : 'Duplicar escena',
-        labelText: 'Nombre de la escena 9:16',
+            ? tr('Nueva escena vertical')
+            : tr('Duplicar escena'),
+        labelText: tr('Nombre de la escena 9:16'),
         initialValue: scene.isEmpty
             ? ''
-            : '${_label(scene)}${rename ? "" : " copia"}',
-        confirmLabel: rename ? 'Guardar' : 'Crear',
+            : rename
+            ? _label(scene)
+            : tr('{name} copia', {'name': _label(scene)}),
+        confirmLabel: rename ? tr('Guardar') : tr('Crear'),
       ),
     );
     if (name == null || name.trim().isEmpty) return;
@@ -179,18 +182,20 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('¿Eliminar ${_label(scene)}?'),
-        content: const Text(
-          'También se quitarán sus vínculos. Las fuentes compartidas seguirán en las otras escenas.',
+        title: Text(tr('¿Eliminar {name}?', {'name': _label(scene)})),
+        content: Text(
+          tr(
+            'También se quitarán sus vínculos. Las fuentes compartidas seguirán en las otras escenas.',
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancelar'),
+            child: Text(tr('Cancelar')),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Eliminar'),
+            child: Text(tr('Eliminar')),
           ),
         ],
       ),
@@ -224,7 +229,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
                   ),
                 ),
                 PopupMenuButton<String>(
-                  tooltip: 'Opciones de ${_label(scene)}',
+                  tooltip: tr('Opciones de {name}', {'name': _label(scene)}),
                   onSelected: (action) async {
                     switch (action) {
                       case 'copy':
@@ -242,29 +247,31 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
                     }
                   },
                   itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'copy', child: Text('Duplicar')),
+                    PopupMenuItem(value: 'copy', child: Text(tr('Duplicar'))),
                     if (editable)
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'rename',
-                        child: Text('Renombrar'),
+                        child: Text(tr('Renombrar')),
                       ),
                     if (scene != v.sceneChoices.first)
-                      const PopupMenuItem(value: 'up', child: Text('Subir')),
+                      PopupMenuItem(value: 'up', child: Text(tr('Subir'))),
                     if (scene != v.sceneChoices.last)
-                      const PopupMenuItem(value: 'down', child: Text('Bajar')),
+                      PopupMenuItem(value: 'down', child: Text(tr('Bajar'))),
                     if (editable)
-                      const PopupMenuItem(
+                      PopupMenuItem(
                         value: 'delete',
-                        child: Text('Eliminar'),
+                        child: Text(tr('Eliminar')),
                       ),
                   ],
                 ),
               ],
             ),
             if (!editable)
-              const Text(
-                'Duplicá esta escena anterior para editarla en el lienzo independiente.',
-                style: TextStyle(fontSize: 12),
+              Text(
+                tr(
+                  'Duplicá esta escena anterior para editarla en el lienzo independiente.',
+                ),
+                style: const TextStyle(fontSize: 12),
               ),
             Align(
               alignment: Alignment.centerLeft,
@@ -274,13 +281,15 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
                     TextButton.icon(
                       onPressed: () => _open(scene),
                       icon: const Icon(Icons.edit_outlined, size: 17),
-                      label: const Text('Editar fuentes'),
+                      label: Text(tr('Editar fuentes')),
                     ),
                   TextButton(
                     onPressed: !v.linked && current
                         ? null
                         : () => _save({'scene': scene}),
-                    child: Text(!v.linked && current ? 'Activa' : 'Activar'),
+                    child: Text(
+                      !v.linked && current ? tr('Activa') : tr('Activar'),
+                    ),
                   ),
                   if (v.program.isNotEmpty)
                     TextButton(
@@ -288,7 +297,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
                         'main': v.program,
                         'scene': scene,
                       }),
-                      child: const Text('Vincular a Programa'),
+                      child: Text(tr('Vincular a Programa')),
                     ),
                 ],
               ),
@@ -307,42 +316,46 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
         FilledButton.icon(
           onPressed: () => _name(),
           icon: const Icon(Icons.add, size: 18),
-          label: const Text('Nueva escena'),
+          label: Text(tr('Nueva escena')),
         ),
         OutlinedButton.icon(
           onPressed: () => _name(program: true),
           icon: const Icon(Icons.copy, size: 16),
-          label: const Text('Copiar Programa'),
+          label: Text(tr('Copiar Programa')),
         ),
       ],
     ),
     if (v.sceneChoices.isEmpty)
-      const Padding(
-        padding: EdgeInsets.symmetric(vertical: 10),
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
         child: Text(
-          'Creá un diseño 9:16 vacío o copiá las capas de Programa. Después podés editarlo y activarlo o vincularlo.',
-          style: TextStyle(fontSize: 13),
+          tr(
+            'Creá un diseño 9:16 vacío o copiá las capas de Programa. Después podés editarlo y activarlo o vincularlo.',
+          ),
+          style: const TextStyle(fontSize: 13),
         ),
       ),
     for (final name in v.sceneChoices) _layout(v, name),
     TextButton.icon(
       onPressed: () => _save({'fit': 1}),
       icon: const Icon(Icons.center_focus_strong, size: 18),
-      label: const Text('Seguir Programa'),
+      label: Text(tr('Seguir Programa')),
     ),
   ];
 
   List<Widget> _links(ObsVerticalStreamState v) => [
     SwitchListTile(
       contentPadding: EdgeInsets.zero,
-      title: const Text('Escenas vinculadas'),
-      subtitle: Text('Programa · ${v.program}'),
+      title: Text(tr('Escenas vinculadas')),
+      subtitle: Text(tr('Programa · {program}', {'program': v.program})),
       value: v.linked,
       onChanged: (on) => _save({'fit': on ? 4 : 1}),
     ),
-    const Text(
-      'Al cambiar Programa se aplica el diseño elegido. Mantener conserva la última escena vertical. Elegir un vínculo activa este modo.',
-      style: TextStyle(fontSize: 12),
+    Text(
+      tr(
+        'Al cambiar Programa se aplica el diseño elegido. Mantener conserva la última escena vertical. Elegir un vínculo activa este modo.',
+      ),
+      style: const TextStyle(fontSize: 12),
     ),
     for (final main in v.mainScenes)
       Padding(
@@ -361,13 +374,13 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
               ? v.links[main]
               : '__FOLLOW__',
           items: [
-            const DropdownMenuItem(
+            DropdownMenuItem(
               value: '__FOLLOW__',
-              child: Text('Seguir Programa'),
+              child: Text(tr('Seguir Programa')),
             ),
-            const DropdownMenuItem(
+            DropdownMenuItem(
               value: '__UNLINKED__',
-              child: Text('Mantener la anterior'),
+              child: Text(tr('Mantener la anterior')),
             ),
             for (final name in v.sceneChoices)
               DropdownMenuItem(
@@ -388,7 +401,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
     if (v.sceneChoices.isEmpty)
       TextButton(
         onPressed: () => _name(),
-        child: const Text('Nueva escena vertical'),
+        child: Text(tr('Nueva escena vertical')),
       ),
   ];
 
@@ -448,26 +461,26 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
         key: ValueKey((fit, v.scene)),
         initialValue: fit,
         isExpanded: true,
-        decoration: const InputDecoration(
-          labelText: 'Diseño de salida',
-          border: OutlineInputBorder(),
+        decoration: InputDecoration(
+          labelText: tr('Diseño de salida'),
+          border: const OutlineInputBorder(),
         ),
         items: [
           for (var i = 0; i < v.sceneChoices.length; i++)
             DropdownMenuItem(
               value: -i - 1,
               child: Text(
-                'Escena · ${_label(v.sceneChoices[i])}',
+                tr('Escena · {name}', {'name': _label(v.sceneChoices[i])}),
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-          const DropdownMenuItem(value: 1, child: Text('Programa recortado')),
-          const DropdownMenuItem(value: 2, child: Text('Programa + imagen')),
-          const DropdownMenuItem(
+          DropdownMenuItem(value: 1, child: Text(tr('Programa recortado'))),
+          DropdownMenuItem(value: 2, child: Text(tr('Programa + imagen'))),
+          DropdownMenuItem(
             value: 3,
-            child: Text('Programa + fondo borroso'),
+            child: Text(tr('Programa + fondo borroso')),
           ),
-          const DropdownMenuItem(value: 4, child: Text('Escenas vinculadas')),
+          DropdownMenuItem(value: 4, child: Text(tr('Escenas vinculadas'))),
         ],
         onChanged: (n) {
           if (n == null) return;
@@ -479,7 +492,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
         },
       ),
       if (fit == 1 || fit == 4 && v.resolved.isEmpty)
-        _slider(v, 'cropX', 'Recorte X', -100, 100),
+        _slider(v, 'cropX', tr('Recorte X'), -100, 100),
       if (fit == 2 || fit == 3) ...[
         if (fit == 2)
           Row(
@@ -490,7 +503,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
                   icon: const Icon(Icons.image_outlined),
                   label: Text(
                     v.background.isEmpty
-                        ? 'Elegir imagen'
+                        ? tr('Elegir imagen')
                         : v.background.split('/').last,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -499,23 +512,23 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
               if (v.background.isNotEmpty)
                 IconButton(
                   onPressed: () => _save({'background': ''}),
-                  tooltip: 'Quitar fondo',
+                  tooltip: tr('Quitar fondo'),
                   icon: const Icon(Icons.close),
                 ),
             ],
           ),
-        if (fit == 3) _slider(v, 'blur', 'Desenfoque', 15, 100, 65),
-        _slider(v, 'posX', 'Posición X', -100, 100),
-        _slider(v, 'posY', 'Posición Y', -100, 100),
-        _slider(v, 'scale', 'Tamaño %', 25, 180, 100),
+        if (fit == 3) _slider(v, 'blur', tr('Desenfoque'), 15, 100, 65),
+        _slider(v, 'posX', tr('Posición X'), -100, 100),
+        _slider(v, 'posY', tr('Posición Y'), -100, 100),
+        _slider(v, 'scale', tr('Tamaño %'), 25, 180, 100),
         Wrap(
           spacing: 4,
           children: [
             for (final preset in [
-              ('Arriba', -80, 100),
-              ('Centro', 0, 100),
-              ('Abajo', 80, 100),
-              ('Chico', 0, 65),
+              (tr('Arriba'), -80, 100),
+              (tr('Centro'), 0, 100),
+              (tr('Abajo'), 80, 100),
+              (tr('Chico'), 0, 65),
             ])
               ActionChip(
                 label: Text(preset.$1),
@@ -534,12 +547,12 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
             'scale': 100,
             'blur': 65,
           }),
-          child: const Text('Restablecer encuadre'),
+          child: Text(tr('Restablecer encuadre')),
         ),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
-        title: const Text('Gráficos globales'),
-        subtitle: const Text('Mostrar moscas en la salida vertical'),
+        title: Text(tr('Gráficos globales')),
+        subtitle: Text(tr('Mostrar moscas en la salida vertical')),
         value: v.showBugs,
         onChanged: (on) => _save({'showBugs': on}),
       ),
@@ -554,10 +567,10 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
             icon: const Icon(Icons.sensors),
             label: Text(
               streaming
-                  ? 'Detener emisión'
+                  ? tr('Detener emisión')
                   : v.configured
-                  ? 'Transmitir'
-                  : 'Configurar emisión',
+                  ? tr('Transmitir')
+                  : tr('Configurar emisión'),
             ),
           ),
           OutlinedButton.icon(
@@ -567,15 +580,20 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
               v.recording ? Icons.stop : Icons.fiber_manual_record,
               size: 16,
             ),
-            label: Text(v.recording ? 'Detener grabación' : 'Grabar'),
+            label: Text(
+              v.recording ? tr('Detener grabación') : tr('Grabar'),
+            ),
           ),
         ],
       ),
       if (streaming)
         Text(
           v.reconnecting
-              ? 'Reconectando…'
-              : 'En vivo · ${v.stats["stream_frames"]} cuadros · ${v.stats["stream_dropped"]} perdidos',
+              ? tr('Reconectando…')
+              : tr('En vivo · {frames} cuadros · {dropped} perdidos', {
+                  'frames': v.stats['stream_frames'],
+                  'dropped': v.stats['stream_dropped'],
+                }),
         ),
       if (v.lastError.trim().isNotEmpty)
         Padding(
@@ -590,31 +608,36 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
               ),
             ),
             child: Text(
-              v.lastError.trim(),
+              trDynamic(v.lastError.trim()),
               style: TextStyle(fontSize: 11.5, color: widget.palette.liveRed),
             ),
           ),
         ),
-      if (v.recording) Text('Grabando · ${v.stats["rec_frames"]} cuadros'),
+      if (v.recording)
+        Text(
+          tr('Grabando · {frames} cuadros', {'frames': v.stats['rec_frames']}),
+        ),
       SwitchListTile(
         contentPadding: EdgeInsets.zero,
-        title: const Text('Backtrack'),
+        title: Text(tr('Backtrack')),
         subtitle: Text(
           v.backtrack
-              ? '${v.stats["backtrack_buffered"]} s en memoria'
-              : 'Guardar los últimos segundos como clip',
+              ? tr('{seconds} s en memoria', {
+                  'seconds': v.stats['backtrack_buffered'],
+                })
+              : tr('Guardar los últimos segundos como clip'),
         ),
         value: v.backtrack,
         onChanged: (on) =>
             _run(on ? 'backtrack_vertical' : 'stop_backtrack_vertical'),
       ),
       if (!v.backtrack)
-        _slider(v, 'backtrackSecs', 'Duración (s)', 15, 120, 30),
+        _slider(v, 'backtrackSecs', tr('Duración (s)'), 15, 120, 30),
       if (v.backtrack)
         FilledButton.tonalIcon(
           onPressed: () => _run('clip_vertical'),
           icon: const Icon(Icons.save_alt),
-          label: const Text('Guardar clip'),
+          label: Text(tr('Guardar clip')),
         ),
     ];
   }
@@ -624,7 +647,7 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
     final v = _state;
     if (v == null) return const Center(child: CircularProgressIndicator());
     final resolution = v.res == 1 ? '1080 × 1920' : '720 × 1280';
-    final target = v.resolved.isEmpty ? 'Programa' : _label(v.resolved);
+    final target = v.resolved.isEmpty ? tr('Programa') : _label(v.resolved);
     return AbsorbPointer(
       absorbing: _busy,
       child: ListView(
@@ -638,10 +661,10 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
                   children: [
                     Text(
                       v.linked
-                          ? 'Vinculada · $target'
+                          ? tr('Vinculada · {name}', {'name': target})
                           : v.resolved.isEmpty
-                          ? 'Seguir Programa'
-                          : 'Escena · $target',
+                          ? tr('Seguir Programa')
+                          : tr('Escena · {name}', {'name': target}),
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
@@ -657,13 +680,13 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
               ),
               IconButton(
                 onPressed: () => _open(''),
-                tooltip: 'Ver salida 9:16',
+                tooltip: tr('Ver salida 9:16'),
                 icon: const Icon(Icons.preview_outlined),
               ),
               TextButton.icon(
                 onPressed: _edit,
                 icon: const Icon(Icons.tune, size: 16),
-                label: const Text('Emisión', style: TextStyle(fontSize: 12)),
+                label: Text(tr('Emisión'), style: const TextStyle(fontSize: 12)),
               ),
             ],
           ),
@@ -676,19 +699,22 @@ class _VerticalOutputPanelState extends State<VerticalOutputPanel>
                 v.independent.contains(v.resolved) ? v.resolved : '',
               ),
               icon: const Icon(Icons.stay_current_portrait_rounded, size: 18),
-              label: const Text(
-                'Abrir Estudio Vertical 9:16 (Vista previa en vivo)',
-                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+              label: Text(
+                tr('Abrir Estudio Vertical 9:16 (Vista previa en vivo)'),
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
           ),
           const SizedBox(height: 8),
           SegmentedButton<int>(
             showSelectedIcon: false,
-            segments: const [
-              ButtonSegment(value: 0, label: Text('Escenas')),
-              ButtonSegment(value: 1, label: Text('Vínculos')),
-              ButtonSegment(value: 2, label: Text('Salida')),
+            segments: [
+              ButtonSegment(value: 0, label: Text(tr('Escenas'))),
+              ButtonSegment(value: 1, label: Text(tr('Vínculos'))),
+              ButtonSegment(value: 2, label: Text(tr('Salida'))),
             ],
             selected: {_section},
             onSelectionChanged: (value) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../l10n/app_l10n.dart';
 import '../services/obs_bridge.dart';
 import '../theme/obs_theme.dart';
 
@@ -85,7 +86,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
   final _ndiName = TextEditingController(text: 'OBS Android');
 
   // PTZ add camera
-  final _ptzName = TextEditingController(text: 'Cámara PTZ 1');
+  final _ptzName = TextEditingController(text: tr('Cámara PTZ 1'));
   final _ptzHost = TextEditingController();
   final _ptzPort = TextEditingController(text: '52381');
   String _ptzProto = 'visca_udp';
@@ -281,10 +282,10 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        if (audioWarn.isNotEmpty) _banner(audioWarn, warn: true),
-        if (cgnatWarn.isNotEmpty) _banner(cgnatWarn, warn: true),
+        if (audioWarn.isNotEmpty) _banner(trDynamic(audioWarn), warn: true),
+        if (cgnatWarn.isNotEmpty) _banner(trDynamic(cgnatWarn), warn: true),
         _card(
-          'Dispositivo, RAM y Presupuesto Replay',
+          tr('Dispositivo, RAM y Presupuesto Replay'),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -294,7 +295,14 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
               ),
               const SizedBox(height: 4),
               Text(
-                'RAM libre: ${_diag['ramAvailMb'] ?? 0} MB / ${_diag['ramTotalMb'] ?? 0} MB · Límite Replay dinámico: ${_diag['replayBudgetMb'] ?? 96} MiB',
+                tr(
+                  'RAM libre: {avail} MB / {total} MB · Límite Replay dinámico: {budget} MiB',
+                  {
+                    'avail': _diag['ramAvailMb'] ?? 0,
+                    'total': _diag['ramTotalMb'] ?? 0,
+                    'budget': _diag['replayBudgetMb'] ?? 96,
+                  },
+                ),
                 style: TextStyle(color: _p.textMuted, fontSize: 11.5),
               ),
             ],
@@ -306,11 +314,11 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
           ),
         ),
         _card(
-          'Codificadores MediaCodec (Hardware)',
+          tr('Codificadores MediaCodec (Hardware)'),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (codecAdvice.isNotEmpty) _banner(codecAdvice),
+              if (codecAdvice.isNotEmpty) _banner(trDynamic(codecAdvice)),
               for (final c in codecs)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 5),
@@ -331,9 +339,22 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                       ),
                       const SizedBox(width: 8),
                       Expanded(
-                        child: Text(
-                          '${c['label']}: ${c['supported'] == true ? '${c['hardware'] == true ? 'HW' : 'SW'} · máx ${c['maxInstances']} inst.' : 'No disponible'}${(c['maxWidth'] as num? ?? 0) > 0 ? ' · ${c['maxWidth']}×${c['maxHeight']}' : ''}',
-                          style: TextStyle(color: _p.text, fontSize: 11.5),
+                        child: Builder(
+                          builder: (_) {
+                            final detail = c['supported'] == true
+                                ? tr('{mode} · máx {max} inst.', {
+                                    'mode': c['hardware'] == true ? 'HW' : 'SW',
+                                    'max': c['maxInstances'],
+                                  })
+                                : tr('No disponible');
+                            final dims = (c['maxWidth'] as num? ?? 0) > 0
+                                ? ' · ${c['maxWidth']}×${c['maxHeight']}'
+                                : '';
+                            return Text(
+                              '${c['label']}: $detail$dims',
+                              style: TextStyle(color: _p.text, fontSize: 11.5),
+                            );
+                          },
                         ),
                       ),
                     ],
@@ -343,42 +364,65 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
           ),
         ),
         _card(
-          'Red LAN, OMT y NDI (mDNS automático)',
+          tr('Red LAN, OMT y NDI (mDNS automático)'),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Transporte: ${net['wifi'] == true ? 'Wi-Fi' : ''}${net['ethernet'] == true ? ' Ethernet' : ''}${net['cellular'] == true ? ' Datos móviles' : ''} · IPv4: ${ips.isEmpty ? 'ninguna' : ips}',
-                style: TextStyle(color: _p.textMuted, fontSize: 11.5),
+              Builder(
+                builder: (_) {
+                  final wifi = net['wifi'] == true ? 'Wi-Fi' : '';
+                  final eth = net['ethernet'] == true ? ' Ethernet' : '';
+                  final cellLabel = tr('Datos móviles');
+                  final cell = net['cellular'] == true ? ' $cellLabel' : '';
+                  return Text(
+                    tr('Transporte: {transport} · IPv4: {ipv4}', {
+                      'transport': '$wifi$eth$cell',
+                      'ipv4': ips.isEmpty ? tr('ninguna') : ips,
+                    }),
+                    style: TextStyle(color: _p.textMuted, fontSize: 11.5),
+                  );
+                },
               ),
               const SizedBox(height: 6),
               Text(
-                'Fuentes OMT detectadas (_omt._tcp): ${omtList.isEmpty ? 'ninguna en LAN' : omtList.map((e) => '${e['name']} (${e['url']})').join(', ')}',
+                tr('Fuentes OMT detectadas (_omt._tcp): {sources}', {
+                  'sources': omtList.isEmpty
+                      ? tr('ninguna en LAN')
+                      : omtList.map((e) => '${e['name']} (${e['url']})').join(', '),
+                }),
                 style: TextStyle(color: _p.text, fontSize: 11.5),
               ),
               const SizedBox(height: 4),
               Text(
-                'Fuentes NDI detectadas (_ndi._tcp): ${ndiList.isEmpty ? 'ninguna en LAN' : ndiList.map((e) => '${e['name']} (${e['address']})').join(', ')}',
+                tr('Fuentes NDI detectadas (_ndi._tcp): {sources}', {
+                  'sources': ndiList.isEmpty
+                      ? tr('ninguna en LAN')
+                      : ndiList.map((e) => '${e['name']} (${e['address']})').join(', '),
+                }),
                 style: TextStyle(color: _p.text, fontSize: 11.5),
               ),
               const SizedBox(height: 8),
               OutlinedButton.icon(
                 onPressed: widget.onOpenWebRemoteQr,
                 icon: const Icon(Icons.qr_code_2_rounded, size: 16),
-                label: const Text('Abrir Control Remoto Web (QR)'),
+                label: Text(tr('Abrir Control Remoto Web (QR)')),
               ),
             ],
           ),
         ),
         _card(
-          'Runtimes opcionales externos (NDI y Live2D)',
+          tr('Runtimes opcionales externos (NDI y Live2D)'),
           Column(
             children: [
               Row(
                 children: [
                   Expanded(
                     child: Text(
-                      'NDI ARM64 (libndi.so): ${ndiInstalled ? 'Instalado' : 'No instalado'}',
+                      tr('NDI ARM64 (libndi.so): {status}', {
+                        'status': ndiInstalled
+                            ? tr('Instalado')
+                            : tr('No instalado'),
+                      }),
                       style: TextStyle(
                         color: ndiInstalled ? _p.activeGreen : _p.text,
                         fontSize: 12,
@@ -398,7 +442,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                         await _refreshAll();
                       }
                     }),
-                    child: const Text('Importar NDI'),
+                    child: Text(tr('Importar NDI')),
                   ),
                 ],
               ),
@@ -407,7 +451,11 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                 children: [
                   Expanded(
                     child: Text(
-                      'Live2D Cubism Core: ${cubismInstalled ? 'Instalado' : 'No instalado'}',
+                      tr('Live2D Cubism Core: {status}', {
+                        'status': cubismInstalled
+                            ? tr('Instalado')
+                            : tr('No instalado'),
+                      }),
                       style: TextStyle(
                         color: cubismInstalled ? _p.activeGreen : _p.text,
                         fontSize: 12,
@@ -418,7 +466,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                     onPressed: () async {
                       await widget.bridge.pickCubismCore();
                     },
-                    child: const Text('Importar Cubism'),
+                    child: Text(tr('Importar Cubism')),
                   ),
                 ],
               ),
@@ -441,14 +489,20 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
       padding: const EdgeInsets.all(12),
       children: [
         _card(
-          'Repetición Instantánea (Instant Replay)',
+          tr('Repetición Instantánea (Instant Replay)'),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 replayActive
-                    ? 'ACTIVO · ${bufferedSec.toStringAsFixed(1)} s en RAM (${bufferedMb.toStringAsFixed(1)} / $budgetMb MiB)'
-                    : 'Detenido · Presupuesto dinámico: $budgetMb MiB',
+                    ? tr('ACTIVO · {sec} s en RAM ({used} / {budget} MiB)', {
+                        'sec': bufferedSec.toStringAsFixed(1),
+                        'used': bufferedMb.toStringAsFixed(1),
+                        'budget': budgetMb,
+                      })
+                    : tr('Detenido · Presupuesto dinámico: {budget} MiB', {
+                        'budget': budgetMb,
+                      }),
                 style: TextStyle(
                   color: replayActive ? _p.activeGreen : _p.textMuted,
                   fontSize: 12,
@@ -497,7 +551,11 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                       replayActive ? Icons.stop_rounded : Icons.replay_rounded,
                       size: 16,
                     ),
-                    label: Text(replayActive ? 'Detener buffer' : 'Iniciar buffer'),
+                    label: Text(
+                      replayActive
+                          ? tr('Detener buffer')
+                          : tr('Iniciar buffer'),
+                    ),
                   ),
                   if (replayActive) ...[
                     FilledButton.tonalIcon(
@@ -513,7 +571,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                                 }
                               }),
                       icon: const Icon(Icons.save_alt_rounded, size: 16),
-                      label: const Text('Guardar 15s'),
+                      label: Text(tr('Guardar 15s')),
                     ),
                     FilledButton.tonalIcon(
                       onPressed: _busy
@@ -528,7 +586,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                                 }
                               }),
                       icon: const Icon(Icons.save_alt_rounded, size: 16),
-                      label: const Text('Guardar 30s'),
+                      label: Text(tr('Guardar 30s')),
                     ),
                   ],
                 ],
@@ -537,14 +595,14 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
           ),
         ),
         _card(
-          'Grabación ISO (Multi-fuente / Mosaico 2×2)',
+          tr('Grabación ISO (Multi-fuente / Mosaico 2×2)'),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 isoActive
-                    ? 'GRABANDO ISO · ${isoElapsed}s'
-                    : 'Elige hasta 4 fuentes de la escena actual:',
+                    ? tr('GRABANDO ISO · {sec}s', {'sec': isoElapsed})
+                    : tr('Elige hasta 4 fuentes de la escena actual:'),
                 style: TextStyle(
                   color: isoActive ? _p.liveRed : _p.textMuted,
                   fontSize: 12,
@@ -554,16 +612,16 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
               SwitchListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                title: const Text(
-                  'Modo Mosaico 2×2 (1 encoder GPU · 75% menos carga térmica)',
-                  style: TextStyle(fontSize: 12),
+                title: Text(
+                  tr('Modo Mosaico 2×2 (1 encoder GPU · 75% menos carga térmica)'),
+                  style: const TextStyle(fontSize: 12),
                 ),
                 value: _isoMosaic,
                 onChanged: isoActive ? null : (v) => setState(() => _isoMosaic = v),
               ),
               if (widget.sceneSources.isEmpty)
                 Text(
-                  'Agregá fuentes a la escena para grabar en ISO.',
+                  tr('Agregá fuentes a la escena para grabar en ISO.'),
                   style: TextStyle(color: _p.textMuted, fontSize: 11.5),
                 )
               else
@@ -619,7 +677,11 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                   isoActive ? Icons.stop_rounded : Icons.fiber_manual_record_rounded,
                   size: 16,
                 ),
-                label: Text(isoActive ? 'Detener ISO' : 'Iniciar grabación ISO'),
+                label: Text(
+                  isoActive
+                      ? tr('Detener ISO')
+                      : tr('Iniciar grabación ISO'),
+                ),
               ),
             ],
           ),
@@ -638,20 +700,20 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
       padding: const EdgeInsets.all(12),
       children: [
         _card(
-          'Salida SRT (Caller / Listener)',
+          tr('Salida SRT (Caller / Listener)'),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (likelyCgnat && _srtMode == 'listener')
                 _banner(
-                  'Estás en datos móviles (CGNAT): SRT Listener probablemente no recibirá conexiones entrantes. Cambiá a modo Caller.',
+                  tr('Estás en datos móviles (CGNAT): SRT Listener probablemente no recibirá conexiones entrantes. Cambiá a modo Caller.'),
                   warn: true,
                 ),
               SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(value: 'caller', label: Text('Caller')),
-                  ButtonSegment(value: 'listener', label: Text('Listener')),
-                  ButtonSegment(value: 'srtla', label: Text('SRTLA')),
+                segments: [
+                  ButtonSegment(value: 'caller', label: Text(tr('Caller'))),
+                  ButtonSegment(value: 'listener', label: Text(tr('Listener'))),
+                  ButtonSegment(value: 'srtla', label: Text(tr('SRTLA'))),
                 ],
                 selected: {_srtMode},
                 onSelectionChanged: srtActive
@@ -660,14 +722,18 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
               ),
               const SizedBox(height: 8),
               if (_srtMode == 'srtla' || _srt.containsKey('bondedPaths'))
-                Text('SRTLA experimental · Wi-Fi y datos móviles. Requiere un receptor SRTLA. '
-                    'Puede generar cargos. Rutas conectadas: ${_srt["bondedPaths"] ?? 0}/2.'),
+                Text(
+                  tr(
+                    'SRTLA experimental · Wi-Fi y datos móviles. Requiere un receptor SRTLA. Puede generar cargos. Rutas conectadas: {paths}/2.',
+                    {'paths': _srt['bondedPaths'] ?? 0},
+                  ),
+                ),
               if (_srtMode != 'listener')
                 TextField(
                   controller: _srtHost,
                   enabled: !srtActive,
-                  decoration: const InputDecoration(
-                    labelText: 'Host / IP destino SRT',
+                  decoration: InputDecoration(
+                    labelText: tr('Host / IP destino SRT'),
                     isDense: true,
                   ),
                 ),
@@ -679,7 +745,10 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                       controller: _srtPort,
                       enabled: !srtActive,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Puerto', isDense: true),
+                      decoration: InputDecoration(
+                        labelText: tr('Puerto'),
+                        isDense: true,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -688,7 +757,10 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                       controller: _srtLatency,
                       enabled: !srtActive,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Latencia ms', isDense: true),
+                      decoration: InputDecoration(
+                        labelText: tr('Latencia ms'),
+                        isDense: true,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -697,7 +769,10 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                       controller: _srtBitrate,
                       enabled: !srtActive,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'kbps', isDense: true),
+                      decoration: InputDecoration(
+                        labelText: tr('kbps'),
+                        isDense: true,
+                      ),
                     ),
                   ),
                 ],
@@ -707,8 +782,8 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                 controller: _srtPassphrase,
                 enabled: !srtActive,
                 obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Passphrase cifrado (opcional, 10-79 caracteres)',
+                decoration: InputDecoration(
+                  labelText: tr('Passphrase cifrado (opcional, 10-79 caracteres)'),
                   isDense: true,
                 ),
               ),
@@ -737,21 +812,23 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                   backgroundColor: srtActive ? _p.liveRed : null,
                 ),
                 icon: Icon(srtActive ? Icons.stop_rounded : Icons.podcasts_rounded, size: 16),
-                label: Text(srtActive ? 'Detener SRT' : 'Iniciar salida SRT'),
+                label: Text(
+                  srtActive ? tr('Detener SRT') : tr('Iniciar salida SRT'),
+                ),
               ),
             ],
           ),
         ),
         _card(
-          'Salida NDI en red',
+          tr('Salida NDI en red'),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               TextField(
                 controller: _ndiName,
                 enabled: !ndiActive,
-                decoration: const InputDecoration(
-                  labelText: 'Nombre del canal NDI',
+                decoration: InputDecoration(
+                  labelText: tr('Nombre del canal NDI'),
                   isDense: true,
                 ),
               ),
@@ -775,19 +852,23 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                   backgroundColor: ndiActive ? _p.liveRed : null,
                 ),
                 icon: Icon(ndiActive ? Icons.stop_rounded : Icons.cast_rounded, size: 16),
-                label: Text(ndiActive ? 'Detener salida NDI' : 'Iniciar salida NDI'),
+                label: Text(
+                  ndiActive
+                      ? tr('Detener salida NDI')
+                      : tr('Iniciar salida NDI'),
+                ),
               ),
             ],
           ),
         ),
         _card(
-          'Salida HDMI / Pantalla externa (Miracast)',
+          tr('Salida HDMI / Pantalla externa (Miracast)'),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (_displays.isEmpty)
                 Text(
-                  'No se detectan pantallas HDMI/USB-C o Wi-Fi conectadas.',
+                  tr('No se detectan pantallas HDMI/USB-C o Wi-Fi conectadas.'),
                   style: TextStyle(color: _p.textMuted, fontSize: 12),
                 )
               else
@@ -814,7 +895,9 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                                   });
                                 }
                               }),
-                      child: Text(d['active'] == true ? 'Detener' : 'Enviar'),
+                      child: Text(
+                        d['active'] == true ? tr('Detener') : tr('Enviar'),
+                      ),
                     ),
                   ),
             ],
@@ -849,9 +932,9 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
     return ListView(
       padding: const EdgeInsets.all(12),
       children: [
-        if (status.isNotEmpty) _banner(status),
+        if (status.isNotEmpty) _banner(trDynamic(status)),
         _card(
-          'Cámara PTZ activa (${cams.length})',
+          tr('Cámara PTZ activa ({count})', {'count': cams.length}),
           Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -861,7 +944,9 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                   initialValue: activeIndex,
                   isExpanded: true,
                   isDense: true,
-                  decoration: const InputDecoration(labelText: 'Cámara seleccionada'),
+                  decoration: InputDecoration(
+                    labelText: tr('Cámara seleccionada'),
+                  ),
                   items: [
                     for (var i = 0; i < cams.length; i++)
                       DropdownMenuItem<int>(
@@ -875,7 +960,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                 )
               else
                 Text(
-                  'Agregá una cámara IP (VISCA / ONVIF / Pelco-D) o pulsá Descubrir ONVIF.',
+                  tr('Agregá una cámara IP (VISCA / ONVIF / Pelco-D) o pulsá Descubrir ONVIF.'),
                   style: TextStyle(color: _p.textMuted, fontSize: 12),
                 ),
               const SizedBox(height: 10),
@@ -896,7 +981,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                         const SizedBox(width: 8),
                         FilledButton(
                           onPressed: () => ptzSend({'action': 'stop'}),
-                          child: const Text('STOP'),
+                          child: Text(tr('STOP')),
                         ),
                         const SizedBox(width: 8),
                         IconButton.filledTonal(
@@ -920,22 +1005,22 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                   OutlinedButton.icon(
                     onPressed: () => ptzSend({'action': 'move', 'pan': 0, 'tilt': 0, 'zoom': 0.5}),
                     icon: const Icon(Icons.zoom_in_rounded, size: 16),
-                    label: const Text('Zoom +'),
+                    label: Text(tr('Zoom +')),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => ptzSend({'action': 'move', 'pan': 0, 'tilt': 0, 'zoom': -0.5}),
                     icon: const Icon(Icons.zoom_out_rounded, size: 16),
-                    label: const Text('Zoom -'),
+                    label: Text(tr('Zoom -')),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => ptzSend({'action': 'home'}),
                     icon: const Icon(Icons.home_rounded, size: 16),
-                    label: const Text('Home'),
+                    label: Text(tr('Home')),
                   ),
                   OutlinedButton.icon(
                     onPressed: () => ptzSend({'action': 'discover_onvif'}),
                     icon: const Icon(Icons.radar_rounded, size: 16),
-                    label: const Text('Descubrir ONVIF'),
+                    label: Text(tr('Descubrir ONVIF')),
                   ),
                 ],
               ),
@@ -946,7 +1031,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                 children: [
                   for (var p = 1; p <= 6; p++)
                     ActionChip(
-                      label: Text('Preset $p'),
+                      label: Text(tr('Preset {n}', {'n': p})),
                       onPressed: () => ptzSend({'action': 'preset_recall', 'preset': p}),
                     ),
                 ],
@@ -955,7 +1040,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
           ),
         ),
         _card(
-          'Agregar cámara PTZ',
+          tr('Agregar cámara PTZ'),
           Column(
             children: [
               Row(
@@ -963,7 +1048,10 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                   Expanded(
                     child: TextField(
                       controller: _ptzName,
-                      decoration: const InputDecoration(labelText: 'Nombre', isDense: true),
+                      decoration: InputDecoration(
+                        labelText: tr('Nombre'),
+                        isDense: true,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -972,7 +1060,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                       key: ValueKey('proto_$_ptzProto'),
                       initialValue: _ptzProto,
                       isDense: true,
-                      decoration: const InputDecoration(labelText: 'Protocolo'),
+                      decoration: InputDecoration(labelText: tr('Protocolo')),
                       items: const [
                         DropdownMenuItem(value: 'visca_udp', child: Text('VISCA UDP')),
                         DropdownMenuItem(value: 'visca_tcp', child: Text('VISCA TCP')),
@@ -993,7 +1081,10 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                     flex: 2,
                     child: TextField(
                       controller: _ptzHost,
-                      decoration: const InputDecoration(labelText: 'IP LAN (ej. 192.168.1.50)', isDense: true),
+                      decoration: InputDecoration(
+                        labelText: tr('IP LAN (ej. 192.168.1.50)'),
+                        isDense: true,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1001,7 +1092,10 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                     child: TextField(
                       controller: _ptzPort,
                       keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Puerto', isDense: true),
+                      decoration: InputDecoration(
+                        labelText: tr('Puerto'),
+                        isDense: true,
+                      ),
                     ),
                   ),
                 ],
@@ -1018,7 +1112,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                     'port': int.tryParse(_ptzPort.text.trim()) ?? 52381,
                   }),
                   icon: const Icon(Icons.add_rounded, size: 16),
-                  label: const Text('Guardar cámara PTZ'),
+                  label: Text(tr('Guardar cámara PTZ')),
                 ),
               ),
             ],
@@ -1041,7 +1135,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Herramientas de Producción',
+                    tr('Herramientas de Producción'),
                     style: TextStyle(
                       color: _p.text,
                       fontSize: 15,
@@ -1063,11 +1157,23 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
           indicatorColor: _p.primaryLight,
           labelColor: _p.text,
           unselectedLabelColor: _p.textMuted,
-          tabs: const [
-            Tab(icon: Icon(Icons.monitor_heart_rounded, size: 16), text: 'Diagnóstico'),
-            Tab(icon: Icon(Icons.replay_rounded, size: 16), text: 'Replay / ISO'),
-            Tab(icon: Icon(Icons.podcasts_rounded, size: 16), text: 'SRT / NDI / HDMI'),
-            Tab(icon: Icon(Icons.control_camera_rounded, size: 16), text: 'PTZ'),
+          tabs: [
+            Tab(
+              icon: const Icon(Icons.monitor_heart_rounded, size: 16),
+              text: tr('Diagnóstico'),
+            ),
+            Tab(
+              icon: const Icon(Icons.replay_rounded, size: 16),
+              text: tr('Replay / ISO'),
+            ),
+            Tab(
+              icon: const Icon(Icons.podcasts_rounded, size: 16),
+              text: tr('SRT / NDI / HDMI'),
+            ),
+            Tab(
+              icon: const Icon(Icons.control_camera_rounded, size: 16),
+              text: tr('PTZ'),
+            ),
           ],
         ),
         if (_notice.isNotEmpty)
@@ -1076,7 +1182,7 @@ class _ProductionToolsPanelState extends State<ProductionToolsPanel>
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             color: _p.primaryLight.withValues(alpha: 0.14),
             child: Text(
-              _notice,
+              trDynamic(_notice),
               style: TextStyle(color: _p.text, fontSize: 11.5),
             ),
           ),
