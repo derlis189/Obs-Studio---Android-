@@ -2,6 +2,7 @@
 
 Port experimental y nativo del **motor `libobs` original completo** para Android ARM64, con backend gráfico adaptado a **EGL / OpenGL ES 3.2**, frontend móvil **Flutter Mobile Studio** (por defecto), interfaz completa **Qt 6.9.3** intercambiable, **Estudio Vertical 9:16 simultáneo**, decodificación multimedia **Zero-Copy GPU (`AMediaCodec → AHardwareBuffer → OES`)**, núcleo nativo en **Rust + ARM NEON**, y plugins de producción en vivo.
 
+- **Comunidad y soporte (Telegram):** [t.me/obsmobileandroid](https://t.me/obsmobileandroid) — puedes enviar ahí los problemas que tengas con la app, adjuntar el registro de diagnóstico o hacer cualquier consulta.
 - **Base upstream fijada:** [`obsproject/obs-studio`](https://github.com/obsproject/obs-studio/tree/0c790bd0151fb9f574867e025ecf57e6eedc58e2) (`0c790bd0151fb9f574867e025ecf57e6eedc58e2`, observado el 23 de noviembre de 2026). El checkout oficial permanece intacto en `upstream/`; la serie reproducible de **51 parches** (`0001`–`0051`, 171 entradas verificadas) se aplica sobre `out/src/obs-studio`.
 - **No es una versión oficial de OBS Project.** Requiere Android ARM64 con soporte de EGL / GLES 3.2.
 

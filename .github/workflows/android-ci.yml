@@ -6,6 +6,7 @@ on:
       - 'v*'
     paths-ignore:
       - '.github/workflows/release-prerelease.yml'
+      - 'README.md'
   pull_request:
   workflow_dispatch:
 
