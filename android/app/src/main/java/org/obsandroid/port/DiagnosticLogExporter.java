@@ -474,6 +474,12 @@ public final class DiagnosticLogExporter {
         } catch (Throwable t) {
             sb.append("(NativeChatManager error: ").append(t.getMessage()).append(")\n");
         }
+        sb.append("-- Hardware Video Sources Snapshot --\n");
+        try {
+            sb.append(prettyJson(NativeBridge.getHwVideoDiagnostics())).append('\n');
+        } catch (Throwable t) {
+            sb.append("(HwVideo diagnostics unavailable: ").append(t.getMessage()).append(")\n");
+        }
         sb.append("-- Device Diagnostics (Encoders, Network, Audio, Runtimes) --\n");
         sb.append(prettyJson(DeviceDiagnostics.getDiagnosticsJson(app))).append('\n');
 

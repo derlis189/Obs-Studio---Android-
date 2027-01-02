@@ -114,6 +114,7 @@ final class NativeBridge {
     static native void stopPtpCapture();
     static native boolean isPtpCaptureRunning();
     static native String getPtpStatus();
+    static native String getHwVideoDiagnostics();
     static native boolean attachExternalDisplay(android.view.Surface surface, int width, int height);
     static native void detachExternalDisplay();
     static native boolean attachFlutterPreview(android.view.Surface surface, int width, int height);
