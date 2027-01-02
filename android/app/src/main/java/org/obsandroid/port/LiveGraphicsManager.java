@@ -206,7 +206,7 @@ public final class LiveGraphicsManager {
     }
 
     private static Bitmap getCachedAtLogo(String path) {
-        String p = path != null ? path.trim() : "";
+        String p = sanitizeLogoPath(path);
         if (!p.equals(sLoadedAtLogoPath)) {
             sLoadedAtLogoPath = p;
             if (sAtLogoBmp != null) { sAtLogoBmp.recycle(); sAtLogoBmp = null; }
@@ -218,7 +218,7 @@ public final class LiveGraphicsManager {
     }
 
     private static Bitmap getCachedLogo(String path, boolean isHome) {
-        String p = path != null ? path.trim() : "";
+        String p = sanitizeLogoPath(path);
         if (isHome) {
             if (!p.equals(sLoadedHomeLogoPath)) {
                 sLoadedHomeLogoPath = p;
@@ -526,10 +526,10 @@ public final class LiveGraphicsManager {
                     if ("scoreboard".equals(kind)) {
                         sState.sbShowClock = obj.optBoolean("showClock", sState.sbShowClock);
                         if (obj.has("style")) sState.sbStyle = obj.optInt("style", sState.sbStyle);
-                        String hl = obj.optString("homeLogo", "");
-                        String al = obj.optString("awayLogo", "");
-                        if (!hl.isEmpty()) sState.sbHomeLogo = hl;
-                        if (!al.isEmpty()) sState.sbAwayLogo = al;
+                        String hl = sanitizeLogoPath(obj.optString("homeLogo", ""));
+                        String al = sanitizeLogoPath(obj.optString("awayLogo", ""));
+                        if (!hl.isEmpty() || apply) sState.sbHomeLogo = hl;
+                        if (!al.isEmpty() || apply) sState.sbAwayLogo = al;
                         if (apply) {
                             sState.sbHomeName = obj.optString("homeName", sState.sbHomeName);
                             sState.sbAwayName = obj.optString("awayName", sState.sbAwayName);
@@ -635,18 +635,62 @@ public final class LiveGraphicsManager {
     }
 
     public static void destroyAll() {
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
         sRender.post(() -> {
-            for (Long id : sInstances.keySet().toArray(new Long[0])) destroyOnRenderThread(id);
-            if (sHomeLogoBmp != null) sHomeLogoBmp.recycle();
-            if (sAwayLogoBmp != null) sAwayLogoBmp.recycle();
-            if (sAtLogoBmp != null) sAtLogoBmp.recycle();
-            sHomeLogoBmp = null;
-            sAwayLogoBmp = null;
-            sAtLogoBmp = null;
-            sLoadedHomeLogoPath = "";
-            sLoadedAwayLogoPath = "";
-            sLoadedAtLogoPath = "";
+            try {
+                for (Long id : sInstances.keySet().toArray(new Long[0])) destroyOnRenderThread(id);
+                if (sHomeLogoBmp != null) sHomeLogoBmp.recycle();
+                if (sAwayLogoBmp != null) sAwayLogoBmp.recycle();
+                if (sAtLogoBmp != null) sAtLogoBmp.recycle();
+                sHomeLogoBmp = null;
+                sAwayLogoBmp = null;
+                sAtLogoBmp = null;
+                sLoadedHomeLogoPath = "";
+                sLoadedAwayLogoPath = "";
+                sLoadedAtLogoPath = "";
+            } finally {
+                latch.countDown();
+            }
         });
+        try {
+            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    static JSONObject getDiagnosticSnapshot() {
+        JSONObject snap = new JSONObject();
+        try {
+            int total = 0;
+            int showing = 0;
+            JSONObject byKind = new JSONObject();
+            JSONArray items = new JSONArray();
+            for (GfxSourceInstance inst : sInstances.values()) {
+                if (inst == null || inst.destroyed) continue;
+                total++;
+                if (inst.showing) showing++;
+                String k = inst.kind != null ? inst.kind : "unknown";
+                byKind.put(k, byKind.optInt(k, 0) + 1);
+                if (items.length() < 16) {
+                    JSONObject o = new JSONObject();
+                    o.put("id", inst.id);
+                    o.put("kind", k);
+                    o.put("size", inst.width + "x" + inst.height);
+                    o.put("showing", inst.showing);
+                    o.put("deliveryFailures", inst.deliveryFailures);
+                    o.put("serviceMs", Math.round(inst.workBudget.serviceMs() * 10.0) / 10.0);
+                    items.put(o);
+                }
+            }
+            snap.put("totalGraphicsSources", total);
+            snap.put("showingGraphicsSources", showing);
+            snap.put("studioIdle", studioIdle);
+            snap.put("thermalTier", sThermalTier);
+            snap.put("byKind", byKind);
+            snap.put("instances", items);
+        } catch (Throwable ignored) {}
+        return snap;
     }
 
     static JSONObject performanceStats() {
@@ -733,10 +777,19 @@ public final class LiveGraphicsManager {
                                 && fileMtime == inst.uploadedFileMtime && fileLen == inst.uploadedFileLen) {
                             return 2000L;
                         }
-                        byte[] buf = new byte[(int) fileLen];
-                        try (FileInputStream fis = new FileInputStream(f)) {
-                            int n = fis.read(buf);
-                            if (n > 0) text = new String(buf, 0, n, StandardCharsets.UTF_8);
+                        if (fileLen == 0L) {
+                            text = "";
+                        } else {
+                            byte[] buf = new byte[(int) fileLen];
+                            int off = 0;
+                            try (FileInputStream fis = new FileInputStream(f)) {
+                                while (off < buf.length) {
+                                    int n = fis.read(buf, off, buf.length - off);
+                                    if (n <= 0) break;
+                                    off += n;
+                                }
+                            }
+                            text = new String(buf, 0, off, StandardCharsets.UTF_8);
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -2620,7 +2673,9 @@ public final class LiveGraphicsManager {
             boolean ok = false;
             try {
                 String q = java.net.URLEncoder.encode(city, "UTF-8");
-                String geoRaw = httpGetSimple("https://geocoding-api.open-meteo.com/v1/search?name=" + q + "&count=1&language=es&format=json");
+                String appLang = sAppCtx != null ? ObsLanguage.get(sAppCtx) : "es-ES";
+                String geoLang = appLang.startsWith("pt") ? "pt" : (appLang.startsWith("en") ? "en" : "es");
+                String geoRaw = httpGetSimple("https://geocoding-api.open-meteo.com/v1/search?name=" + q + "&count=1&language=" + geoLang + "&format=json");
                 if (geoRaw == null) return;
                 JSONObject geo = new JSONObject(geoRaw);
                 JSONArray results = geo.optJSONArray("results");

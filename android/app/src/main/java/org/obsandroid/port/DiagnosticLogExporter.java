@@ -480,6 +480,12 @@ public final class DiagnosticLogExporter {
         } catch (Throwable t) {
             sb.append("(HwVideo diagnostics unavailable: ").append(t.getMessage()).append(")\n");
         }
+        sb.append("-- Live Graphics & Text Sources Snapshot --\n");
+        try {
+            sb.append(prettyJson(LiveGraphicsManager.getDiagnosticSnapshot())).append('\n');
+        } catch (Throwable t) {
+            sb.append("(LiveGraphicsManager error: ").append(t.getMessage()).append(")\n");
+        }
         sb.append("-- Device Diagnostics (Encoders, Network, Audio, Runtimes) --\n");
         sb.append(prettyJson(DeviceDiagnostics.getDiagnosticsJson(app))).append('\n');
 
