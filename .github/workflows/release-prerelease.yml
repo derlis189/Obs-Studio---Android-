@@ -27,8 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 5
-          fetch-tags: true
+          fetch-tags: false
 
       - name: Resolve verified APK CI run and publish Pre-release
         env:
@@ -46,10 +47,13 @@ jobs:
           fi
           echo "Publishing pre-release for tag: $TAG (commit $GITHUB_SHA)"
 
+          # Fetch the annotated tag object explicitly so git tag -l can read its release notes
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}" || true
+
           RUN_ID="${INPUT_RUN_ID:-}"
           find_green_run() {
             local sha="$1"
-            gh run list --workflow android-ci.yml --limit 20 --json databaseId,headSha,conclusion \
+            gh run list --workflow android-ci.yml --limit 25 --json databaseId,headSha,conclusion \
               --jq ".[] | select(.headSha == \"$sha\" and .conclusion == \"success\") | .databaseId" | head -n 1
           }
 
@@ -57,17 +61,20 @@ jobs:
             RUN_ID=$(find_green_run "$GITHUB_SHA" || true)
           fi
 
-          # If only workflow files changed since HEAD~1, reuse HEAD~1's verified APK build
-          if [ -z "$RUN_ID" ] && git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
-            if git diff --quiet HEAD~1 HEAD -- android flutter_ui patches scripts dependencies-lock.json source-lock.json; then
-              PARENT_SHA=$(git rev-parse HEAD~1)
-              echo "No app/native/dependency diff since HEAD~1 ($PARENT_SHA); checking parent CI run..."
-              RUN_ID=$(find_green_run "$PARENT_SHA" || true)
+          # If only workflow/docs files changed since a recent ancestor, reuse that ancestor's verified APK build
+          for depth in 1 2 3; do
+            if [ -n "$RUN_ID" ]; then break; fi
+            if git rev-parse --verify "HEAD~${depth}" >/dev/null 2>&1; then
+              if git diff --quiet "HEAD~${depth}" HEAD -- android flutter_ui patches scripts dependencies-lock.json source-lock.json; then
+                CAND_SHA=$(git rev-parse "HEAD~${depth}")
+                echo "No app/native/dependency diff since HEAD~${depth} ($CAND_SHA); checking CI run..."
+                RUN_ID=$(find_green_run "$CAND_SHA" || true)
+              fi
             fi
-          fi
+          done
 
           if [ -z "$RUN_ID" ]; then
-            echo "::error::No successful android-ci.yml run found for $GITHUB_SHA (or identical-code HEAD~1)."
+            echo "::error::No successful android-ci.yml run found for $GITHUB_SHA (or identical-code ancestor)."
             exit 1
           fi
           echo "Using verified Android CI run: $RUN_ID"
