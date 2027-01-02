@@ -29,6 +29,32 @@
 #include <vector>
 
 namespace {
+struct SurfaceTextureJni {
+    jmethodID attach{nullptr};
+    jmethodID detach{nullptr};
+    jmethodID update{nullptr};
+    jmethodID get_matrix{nullptr};
+    bool init(JNIEnv *env, jobject st) {
+        if (attach && detach && update && get_matrix) return true;
+        if (!env || !st) return false;
+        jclass cls = env->GetObjectClass(st);
+        if (!cls) return false;
+        attach = env->GetMethodID(cls, "attachToGLContext", "(I)V");
+        detach = env->GetMethodID(cls, "detachFromGLContext", "()V");
+        update = env->GetMethodID(cls, "updateTexImage", "()V");
+        get_matrix = env->GetMethodID(cls, "getTransformMatrix", "([F)V");
+        env->DeleteLocalRef(cls);
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            attach = detach = update = get_matrix = nullptr;
+            return false;
+        }
+        return attach && detach && update && get_matrix;
+    }
+};
+
+SurfaceTextureJni g_st_jni;
+
 struct GpuCaptureState : AndroidAhbSink {
     std::mutex mutex;
     AHardwareBuffer *pending_ahb{};
@@ -41,6 +67,43 @@ struct GpuCaptureState : AndroidAhbSink {
     std::atomic<uint32_t> reported_h{0};
     std::atomic<int> camera_rotation{0};
     std::atomic<bool> camera_mirror{false};
+    std::atomic<int> camera_color_fix{0}; // 0=normal, 1=swap R<->B, 2=swap U<->V
+
+    // Android SurfaceTexture zero-copy Camera2 GL state (owned exclusively under obs_enter_graphics())
+    jobject attached_st{nullptr};
+    jfloatArray st_mtx_arr{nullptr};
+    EGLContext attached_ctx{EGL_NO_CONTEXT};
+    GLuint st_oes_tex{0};
+    bool logged_st_active{false};
+
+    void detach_surface_texture_gl(JNIEnv *env, jobject match_st = nullptr) {
+        if (attached_st && env && (!match_st || env->IsSameObject(attached_st, match_st))) {
+            if (attached_ctx != EGL_NO_CONTEXT && attached_ctx == eglGetCurrentContext() && g_st_jni.detach) {
+                glFinish();
+                env->CallVoidMethod(attached_st, g_st_jni.detach);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                } else {
+                    // Android's SurfaceTexture.detachFromGLContext() deletes the attached GLES texture object.
+                    st_oes_tex = 0;
+                }
+            }
+            env->DeleteGlobalRef(attached_st);
+            attached_st = nullptr;
+            attached_ctx = EGL_NO_CONTEXT;
+            logged_st_active = false;
+        }
+        if (!match_st) {
+            if (st_oes_tex) {
+                glDeleteTextures(1, &st_oes_tex);
+                st_oes_tex = 0;
+            }
+            if (st_mtx_arr && env) {
+                env->DeleteGlobalRef(st_mtx_arr);
+                st_mtx_arr = nullptr;
+            }
+        }
+    }
 
     void clear_pending() {
         AHardwareBuffer *old = nullptr;
@@ -91,6 +154,7 @@ void recycle_cpu_rgba(GpuCaptureState &gpu, std::vector<uint8_t> &rgba)
 
 std::mutex source_mutex;
 JavaVM *g_jvm = nullptr;
+std::atomic<JavaVM *> g_jvm_atomic{nullptr};
 jclass g_host_class = nullptr;
 jmethodID g_host_on_capture_cfg = nullptr;
 jmethodID g_host_enum_devices = nullptr;
@@ -150,6 +214,7 @@ struct SourceInstance {
     int last_fit_h{0};
     std::atomic<bool> follow_camera_orientation{false};
     std::atomic<int> camera_mirror_mode{0}; // 0=auto (front only), 1=force mirror, 2=never mirror
+    std::atomic<int> camera_color_fix{0}; // 0=normal, 1=swap R<->B, 2=swap U<->V
     std::atomic<bool> uvc_flip_v{false};
     std::shared_ptr<GpuCaptureState> camera_feed;
     std::string device_id{"default"};
@@ -192,24 +257,46 @@ std::string camera_selector(const std::string &spec)
     return spec.substr(0, spec.find('@'));
 }
 
+void destroy_gpu_capture_gl(GpuCaptureState &gpu)
+{
+    if (!obs_initialized()) return;
+    JavaVM *jvm = g_jvm_atomic.load(std::memory_order_acquire);
+    JNIEnv *env = nullptr;
+    bool detach = false;
+    if (jvm) {
+        const int st = jvm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6);
+        if (st == JNI_EDETACHED) {
+            if (jvm->AttachCurrentThread(&env, nullptr) == JNI_OK) detach = true;
+            else env = nullptr;
+        } else if (st != JNI_OK) {
+            env = nullptr;
+        }
+    }
+    obs_enter_graphics();
+    gpu.detach_surface_texture_gl(env);
+    gpu.destroy_gl_resources();
+    obs_leave_graphics();
+    if (detach && jvm) jvm->DetachCurrentThread();
+}
+
 std::shared_ptr<GpuCaptureState> create_camera_feed()
 {
     return std::shared_ptr<GpuCaptureState>(new GpuCaptureState, [](GpuCaptureState *feed) {
         feed->clear_pending();
-        if (obs_initialized()) {
-            obs_enter_graphics();
-            feed->destroy_gl_resources();
-            obs_leave_graphics();
-        }
+        destroy_gpu_capture_gl(*feed);
         delete feed;
     });
 }
 
-void bind_camera_feed_locked(SourceInstance &inst)
+std::shared_ptr<GpuCaptureState> bind_camera_feed_locked(SourceInstance &inst)
 {
     const auto route = camera_routes.find(camera_selector(inst.device_id));
     const auto feed = route != camera_routes.end() ? camera_feeds.find(route->second) : camera_feeds.end();
-    std::atomic_store(&inst.camera_feed, feed != camera_feeds.end() ? feed->second : nullptr);
+    auto ptr = feed != camera_feeds.end() ? feed->second : nullptr;
+    if (ptr) {
+        ptr->camera_color_fix.store(inst.camera_color_fix.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+    return std::atomic_exchange(&inst.camera_feed, std::move(ptr));
 }
 
 GpuCaptureState *source_gpu(SourceInstance &inst, std::shared_ptr<GpuCaptureState> &hold)
@@ -234,6 +321,7 @@ std::string camera_jni_string(JNIEnv *env, jstring value)
 void set_camera_routes(const nlohmann::json &routes)
 {
     CameraFeeds retired;
+    std::vector<std::shared_ptr<GpuCaptureState>> retired_inst_feeds;
     {
         std::lock_guard<std::mutex> lock(source_mutex);
         if (routes.empty()) {
@@ -265,7 +353,10 @@ void set_camera_routes(const nlohmann::json &routes)
                 }
             }
         }
-        for (auto *inst : captures[0].active_instances) bind_camera_feed_locked(*inst);
+        for (auto *inst : captures[0].active_instances) {
+            auto prev = bind_camera_feed_locked(*inst);
+            if (prev) retired_inst_feeds.push_back(std::move(prev));
+        }
         camera_routing_active.store(true, std::memory_order_release);
     }
 }
@@ -785,6 +876,8 @@ void source_defaults(void *type_data, obs_data_t *settings)
     if (kind == 0) {
         obs_data_set_default_bool(settings, "cam_follow_orientation", true);
         obs_data_set_default_int(settings, "cam_mirror", 0);
+        obs_data_set_default_int(settings, "cam_capture_mode", 0);
+        obs_data_set_default_int(settings, "cam_color_fix", 0);
     }
     obs_data_set_default_double(settings, "zoom", 1.0);
     obs_data_set_default_int(settings, "exposure", 0);
@@ -1223,6 +1316,32 @@ obs_properties_t *source_properties2(void *data, void *type_data)
         obs_property_list_add_int(wb, NTR("Luz de día", "Luz do dia", "Daylight"), 5);
         obs_property_list_add_int(wb, NTR("Nublado", "Nublado", "Cloudy"), 6);
         obs_property_list_add_int(wb, NTR("Sombra", "Sombra", "Shade"), 8);
+        auto *capMode = obs_properties_add_list(props, "cam_capture_mode",
+            NTR("Modo de captura (compatibilidad)", "Modo de captura (compatibilidade)", "Capture mode (compatibility)"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(capMode,
+            NTR("Automático (SurfaceTexture GPU · recomendado)",
+                "Automático (SurfaceTexture GPU · recomendado)",
+                "Automatic (SurfaceTexture GPU · recommended)"), 0);
+        obs_property_list_add_int(capMode,
+            NTR("Compatibilidad de color (YUV CPU · corrige colores en cualquier celular)",
+                "Compatibilidade de cor (YUV CPU · corrige cores em qualquer celular)",
+                "Color compatibility (YUV CPU · fixes colors on any phone)"), 1);
+        obs_property_list_add_int(capMode,
+            NTR("HardwareBuffer GPU (Directo AHB)",
+                "HardwareBuffer GPU (Direto AHB)",
+                "HardwareBuffer GPU (Direct AHB)"), 2);
+        auto *colorFix = obs_properties_add_list(props, "cam_color_fix",
+            NTR("Corrección de color de cámara", "Correção de cor da câmera", "Camera color correction"),
+            OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+        obs_property_list_add_int(colorFix,
+            NTR("Normal (Automático)", "Normal (Automático)", "Normal (Automatic)"), 0);
+        obs_property_list_add_int(colorFix,
+            NTR("Intercambiar Rojo/Azul (Swap R↔B)", "Trocar Vermelho/Azul (Swap R↔B)", "Swap Red/Blue (R↔B)"), 1);
+        obs_property_list_add_int(colorFix,
+            NTR("Intercambiar Croma U/V (NV12↔NV21 · corrige piel azul)",
+                "Trocar Croma U/V (NV12↔NV21 · corrige pele azul)",
+                "Swap Chroma U/V (NV12↔NV21 · fixes blue skin)"), 2);
     }
     return props;
 }
@@ -1237,7 +1356,11 @@ std::string resolve_camera_device_id(obs_data_t *settings)
     if (q <= 0) q = 1080;
     int fps = int(obs_data_get_int(settings, "cam_fps"));
     if (fps != 60) fps = 30;
-    const auto spec = base + "@" + std::to_string(q) + ":" + std::to_string(fps);
+    const int capture_mode = std::clamp(int(obs_data_get_int(settings, "cam_capture_mode")), 0, 2);
+    std::string spec = base + "@" + std::to_string(q) + ":" + std::to_string(fps);
+    if (capture_mode != 0) {
+        spec += ":" + std::to_string(capture_mode);
+    }
     const double focus = obs_data_get_double(settings, "cam_focus_diopters");
     const int focusMd = std::isfinite(focus) && focus >= 0.0 ? int(std::lround(std::min(focus, 20.0) * 1000.0)) : -1;
     const bool manual = obs_data_get_bool(settings, "cam_manual_exposure");
@@ -1309,21 +1432,27 @@ std::string uvc_requests_locked()
 {
     auto reqs = nlohmann::json::array();
     std::vector<std::string> seen_selectors;
-    auto push_inst = [&](SourceInstance *inst) {
-        if (!inst || !inst->enabled) return;
+    std::vector<bool> seen_visible;
+    // Keep deterministic source order across scene transitions so switching between two warm
+    // USB capture cards emits the exact same JSON payload and never triggers redundant USB
+    // reconciliation or card swapping. If two sources share the same selector, a visible
+    // instance overrides a hidden standby instance's spec in place.
+    for (SourceInstance *inst : captures[4].active_instances) {
+        if (!inst || !inst->enabled) continue;
+        if (!inst->visible && inst->deactivate_when_hidden) continue;
         const std::string sel = inst->uvc_selector.empty() ? "default" : inst->uvc_selector;
-        if (std::find(seen_selectors.begin(), seen_selectors.end(), sel) != seen_selectors.end()) return;
-        seen_selectors.push_back(sel);
-        reqs.push_back({{"spec", inst->device_id}, {"selector", sel}});
-    };
-    // 1) All currently visible & enabled USB camera sources (supports multiple USB cameras on a hub!)
-    for (SourceInstance *inst : captures[4].active_instances) {
-        if (inst && inst->visible && inst->enabled) push_inst(inst);
-    }
-    // 2) Keep enabled USB camera sources with deactivate_when_hidden==false warm in standby
-    //    so scene switches incur zero ~860ms USB reopen black flash.
-    for (SourceInstance *inst : captures[4].active_instances) {
-        if (inst && !inst->visible && inst->enabled && !inst->deactivate_when_hidden) push_inst(inst);
+        auto it = std::find(seen_selectors.begin(), seen_selectors.end(), sel);
+        if (it == seen_selectors.end()) {
+            seen_selectors.push_back(sel);
+            seen_visible.push_back(inst->visible);
+            reqs.push_back({{"spec", inst->device_id}, {"selector", sel}});
+        } else {
+            const size_t idx = size_t(it - seen_selectors.begin());
+            if (inst->visible && !seen_visible[idx]) {
+                seen_visible[idx] = true;
+                reqs[idx] = {{"spec", inst->device_id}, {"selector", sel}};
+            }
+        }
     }
     return reqs.dump();
 }
@@ -1472,6 +1601,7 @@ void source_update(void *data, obs_data_t *settings)
     std::string device_id;
     float zoom = 1.0f;
     int exposure = 0;
+    std::shared_ptr<GpuCaptureState> retired_feed;
     {
         std::lock_guard<std::mutex> guard(source_mutex);
         inst->enabled = obs_data_get_bool(settings, "enabled");
@@ -1486,8 +1616,11 @@ void source_update(void *data, obs_data_t *settings)
             inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
             inst->follow_camera_orientation.store(obs_data_get_bool(settings, "cam_follow_orientation"), std::memory_order_relaxed);
             inst->camera_mirror_mode.store(std::clamp(int(obs_data_get_int(settings, "cam_mirror")), 0, 2), std::memory_order_relaxed);
+            const int color_fix = std::clamp(int(obs_data_get_int(settings, "cam_color_fix")), 0, 2);
+            inst->camera_color_fix.store(color_fix, std::memory_order_relaxed);
+            captures[0].gpu.camera_color_fix.store(color_fix, std::memory_order_relaxed);
             inst->device_id = resolve_camera_device_id(settings);
-            bind_camera_feed_locked(*inst);
+            retired_feed = bind_camera_feed_locked(*inst);
             double z = obs_data_get_double(settings, "zoom");
             inst->zoom = float(z > 0.1 ? z : 1.0);
             inst->exposure = pack_camera_controls(settings);
@@ -1560,6 +1693,9 @@ void *source_create(obs_data_t *settings, obs_source_t *source)
         inst->deactivate_when_hidden = obs_data_get_bool(settings, "deactivate_when_hidden");
         inst->follow_camera_orientation.store(obs_data_get_bool(settings, "cam_follow_orientation"), std::memory_order_relaxed);
         inst->camera_mirror_mode.store(std::clamp(int(obs_data_get_int(settings, "cam_mirror")), 0, 2), std::memory_order_relaxed);
+        const int color_fix = std::clamp(int(obs_data_get_int(settings, "cam_color_fix")), 0, 2);
+        inst->camera_color_fix.store(color_fix, std::memory_order_relaxed);
+        captures[0].gpu.camera_color_fix.store(color_fix, std::memory_order_relaxed);
         inst->device_id = resolve_camera_device_id(settings);
         double z = obs_data_get_double(settings, "zoom");
         inst->zoom = float(z > 0.1 ? z : 1.0);
@@ -1644,11 +1780,7 @@ void source_destroy(void *data)
         refresh_visible_video_capture(kind);
         if (!any_left && (kind == 0 || kind == 2)) {
             captures[kind].gpu.clear_pending();
-            if (obs_initialized()) {
-                obs_enter_graphics();
-                captures[kind].gpu.destroy_gl_resources();
-                obs_leave_graphics();
-            }
+            destroy_gpu_capture_gl(captures[kind].gpu);
         }
     } else if (!any_left) {
         notify_java_capture(kind, false, "default", 1.0f, 0);
@@ -1697,7 +1829,10 @@ bool blit_ahb_to_gpu_texture(GpuCaptureState &gpu, AHardwareBuffer *ahb, int w, 
     // Fresh transient EGLImage per frame for Camera2 (kind==0) & Screen (kind==2) prevents
     // pinning AHardwareBuffer refs across ImageReader close/reconfigure (zero abandonLocked storms & GL mtrack leaks).
     const bool transient_img = (kind == 0 || kind == 2);
-    const bool copied = gpu.blit(ahb, uint32_t(w), uint32_t(h), AndroidOesBlitMode::OpaqueLinear, transient_img);
+    const auto fix = kind == 0
+        ? static_cast<AndroidOesColorFix>(std::clamp(gpu.camera_color_fix.load(std::memory_order_relaxed), 0, 2))
+        : AndroidOesColorFix::None;
+    const bool copied = gpu.blit(ahb, uint32_t(w), uint32_t(h), AndroidOesBlitMode::OpaqueLinear, transient_img, fix);
     if (copied && !gpu.logged_active) {
         gpu.logged_active = true;
         blog(LOG_INFO, "[android-gpu-capture] Zero-copy %s GPU frame rendered (%dx%d)",
@@ -1715,6 +1850,9 @@ void gpu_source_video_render(void *data, gs_effect_t *effect)
     auto *feed = source_gpu(*inst, hold);
     if (!feed) return;
     auto &gpu = *feed;
+    if (inst->kind == 0) {
+        gpu.camera_color_fix.store(inst->camera_color_fix.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
 
     AHardwareBuffer *ahb = nullptr;
     int ahb_w = 0, ahb_h = 0;
@@ -2250,12 +2388,28 @@ void deliver_uvc_frame_common(const char *session_key, obs_source_frame &frame)
         auto &capture = captures[4];
         if (capture.active_instances.empty()) return;
         const size_t total_insts = capture.active_instances.size();
+        bool has_exact_match = false;
+        if (key != "default") {
+            for (SourceInstance *inst : capture.active_instances) {
+                if (inst && inst->source && inst->enabled && inst->uvc_selector == key) {
+                    has_exact_match = true;
+                    break;
+                }
+            }
+        }
         for (SourceInstance *inst : capture.active_instances) {
             if (!inst || !inst->source || !inst->enabled || target_count >= 8) continue;
-            // Match exact selector, "default", legacy /dev/bus/usb/ path, or single-instance fallback
-            const bool matches = (key == "default") || (inst->uvc_selector == "default")
-                || (inst->uvc_selector == key)
-                || (inst->uvc_selector.rfind("/dev/bus/usb/", 0) == 0 && total_insts == 1);
+            bool matches = false;
+            if (key == "default") {
+                matches = true;
+            } else if (has_exact_match) {
+                matches = (inst->uvc_selector == key);
+            } else {
+                // No exact selector match for this session key: route to "default" sources,
+                // or single-instance fallback (e.g. swapped USB webcam or legacy /dev/bus/usb/ path).
+                matches = (inst->uvc_selector == "default")
+                    || (total_insts == 1);
+            }
             if (!matches) continue;
             obs_source_t *ref = obs_source_get_ref(inst->source);
             if (!ref) continue;
@@ -2406,6 +2560,7 @@ Java_org_obsandroid_port_NativeBridge_registerCaptureHost(JNIEnv *env, jclass, j
     if (!hostClass) return;
     std::lock_guard<std::mutex> guard(source_mutex);
     env->GetJavaVM(&g_jvm);
+    g_jvm_atomic.store(g_jvm, std::memory_order_release);
     if (!g_host_class) {
         g_host_class = static_cast<jclass>(env->NewGlobalRef(hostClass));
     }
@@ -2588,6 +2743,174 @@ Java_org_obsandroid_port_NativeBridge_cameraHardwareBuffer(JNIEnv *env, jclass, 
 	return push_ahb_capture_frame(0, ahb, frame, allowAsync == JNI_TRUE, camera_jni_string(env, cameraId));
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_obsandroid_port_NativeBridge_cameraSurfaceTextureFrame(JNIEnv *env, jclass, jobject stObj,
+    jint width, jint height, jlong timestamp, jint rotation, jboolean mirror, jboolean render, jstring cameraId)
+{
+    AndroidCallbackScope callback;
+    if (!callback) return JNI_FALSE;
+    if (!stObj || width <= 0 || height <= 0 || width > 4096 || height > 4096) return JNI_FALSE;
+
+    const int rot_deg = ((rotation % 360) + 360) % 360;
+    const bool mirrored = mirror == JNI_TRUE;
+    const bool should_render = render == JNI_TRUE;
+    const auto id = camera_jni_string(env, cameraId);
+
+    std::vector<std::pair<obs_source_t *, int>> to_autofit;
+    std::shared_ptr<GpuCaptureState> hold;
+    GpuCaptureState *target_gpu = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(source_mutex);
+        auto &capture = captures[0];
+        if (capture.active_sources.empty() && !capture.source) return JNI_FALSE;
+        if (!id.empty()) {
+            const auto feed = camera_feeds.find(id);
+            if (feed == camera_feeds.end()) return JNI_FALSE;
+            hold = feed->second;
+            target_gpu = hold.get();
+            if (should_render) {
+                capture.width = width;
+                capture.height = height;
+            }
+        } else {
+            if (camera_routing_active.load(std::memory_order_relaxed)) return JNI_FALSE;
+            target_gpu = &capture.gpu;
+            if (should_render) {
+                fit(capture, 0, width, height, rot_deg, mirrored);
+            }
+        }
+        if (should_render) {
+            const bool quarter_turn = swaps_image_dimensions(rot_deg);
+            for (SourceInstance *inst : capture.active_instances) {
+                if (!inst || !inst->auto_fit || !inst->source || (hold && inst->camera_feed != hold)) continue;
+                const bool rotated_dim = (inst->kind == 0) && quarter_turn && inst->follow_camera_orientation.load(std::memory_order_relaxed);
+                const int eff_w = rotated_dim ? height : width;
+                const int eff_h = rotated_dim ? width : height;
+                if (inst->last_fit_w != eff_w || inst->last_fit_h != eff_h) {
+                    inst->last_fit_w = eff_w;
+                    inst->last_fit_h = eff_h;
+                    obs_source_t *ref = obs_source_get_ref(inst->source);
+                    if (ref) to_autofit.emplace_back(ref, inst->fit_mode);
+                }
+            }
+            capture.frames++;
+            capture.timestamp = uint64_t(timestamp);
+        }
+    }
+
+    bool ok = false;
+    if (target_gpu && obs_initialized()) {
+        obs_enter_graphics();
+        auto &gpu = *target_gpu;
+        EGLContext cur_ctx = eglGetCurrentContext();
+        if (cur_ctx != EGL_NO_CONTEXT && g_st_jni.init(env, stObj)) {
+            bool attached = gpu.attached_st && env->IsSameObject(gpu.attached_st, stObj) && gpu.attached_ctx == cur_ctx && gpu.st_oes_tex != 0;
+            if (!attached) {
+                if (gpu.attached_st) {
+                    gpu.detach_surface_texture_gl(env, gpu.attached_st);
+                }
+                if (!gpu.st_oes_tex) {
+                    glGenTextures(1, &gpu.st_oes_tex);
+                }
+                if (gpu.st_oes_tex) {
+                    env->CallVoidMethod(stObj, g_st_jni.attach, jint(gpu.st_oes_tex));
+                    if (env->ExceptionCheck()) {
+                        env->ExceptionClear();
+                        glDeleteTextures(1, &gpu.st_oes_tex);
+                        gpu.st_oes_tex = 0;
+                        blog(LOG_WARNING, "[android-gpu-capture] SurfaceTexture.attachToGLContext failed for camera=%s", id.c_str());
+                    } else {
+                        gpu.attached_st = env->NewGlobalRef(stObj);
+                        gpu.attached_ctx = cur_ctx;
+                        gpu.logged_st_active = false;
+                        attached = gpu.attached_st != nullptr;
+                    }
+                }
+            }
+            if (attached) {
+                env->CallVoidMethod(stObj, g_st_jni.update);
+                if (env->ExceptionCheck()) {
+                    env->ExceptionClear();
+                    blog(LOG_WARNING, "[android-gpu-capture] SurfaceTexture.updateTexImage failed for camera=%s", id.c_str());
+                } else if (!should_render) {
+                    ok = true;
+                } else {
+                    float mtx[16] = {
+                        1.f, 0.f, 0.f, 0.f,
+                        0.f, -1.f, 0.f, 0.f,
+                        0.f, 0.f, 1.f, 0.f,
+                        0.f, 1.f, 0.f, 1.f
+                    };
+                    if (!gpu.st_mtx_arr) {
+                        jfloatArray localArr = env->NewFloatArray(16);
+                        if (localArr) {
+                            gpu.st_mtx_arr = static_cast<jfloatArray>(env->NewGlobalRef(localArr));
+                            env->DeleteLocalRef(localArr);
+                        }
+                    }
+                    if (gpu.st_mtx_arr) {
+                        env->CallVoidMethod(stObj, g_st_jni.get_matrix, gpu.st_mtx_arr);
+                        if (env->ExceptionCheck()) {
+                            env->ExceptionClear();
+                        } else {
+                            env->GetFloatArrayRegion(gpu.st_mtx_arr, 0, 16, mtx);
+                        }
+                    }
+                    const auto fix = static_cast<AndroidOesColorFix>(
+                        std::clamp(gpu.camera_color_fix.load(std::memory_order_relaxed), 0, 2));
+                    ok = gpu.blit_external_tex(gpu.st_oes_tex, uint32_t(width), uint32_t(height), mtx, fix);
+                    if (ok) {
+                        glFlush();
+                        if (!gpu.logged_st_active) {
+                            gpu.logged_st_active = true;
+                            blog(LOG_INFO,
+                                 "[android-gpu-capture] Zero-copy SurfaceTexture camera frame rendered (%dx%d) mtx=[%.3f,%.3f,%.3f,%.3f | %.3f,%.3f]",
+                                 width, height, mtx[0], mtx[5], mtx[12], mtx[13], mtx[1], mtx[4]);
+                        }
+                        gpu.camera_rotation.store(rot_deg, std::memory_order_relaxed);
+                        gpu.camera_mirror.store(mirrored, std::memory_order_relaxed);
+                        gpu.reported_w.store(uint32_t(width), std::memory_order_relaxed);
+                        gpu.reported_h.store(uint32_t(height), std::memory_order_relaxed);
+                    }
+                }
+            }
+        }
+        obs_leave_graphics();
+    }
+    for (auto &item : to_autofit) {
+        apply_auto_fit_to_source(item.first, item.second);
+        obs_source_release(item.first);
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_obsandroid_port_NativeBridge_cameraSurfaceTextureRelease(JNIEnv *env, jclass, jobject stObj, jstring cameraId)
+{
+    AndroidCallbackScope callback;
+    if (!callback || !stObj || !obs_initialized()) return;
+    const auto id = camera_jni_string(env, cameraId);
+    std::shared_ptr<GpuCaptureState> hold;
+    GpuCaptureState *target_gpu = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(source_mutex);
+        if (!id.empty()) {
+            const auto feed = camera_feeds.find(id);
+            if (feed != camera_feeds.end()) {
+                hold = feed->second;
+                target_gpu = hold.get();
+            }
+        } else {
+            target_gpu = &captures[0].gpu;
+        }
+    }
+    if (target_gpu) {
+        obs_enter_graphics();
+        target_gpu->detach_surface_texture_gl(env, stObj);
+        obs_leave_graphics();
+    }
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_org_obsandroid_port_NativeBridge_screenHardwareBuffer(JNIEnv *env, jclass, jobject buffer,
     jint width, jint height, jlong timestamp, jboolean allowAsync)
@@ -2670,12 +2993,20 @@ Java_org_obsandroid_port_NativeBridge_cameraFrame(JNIEnv *env, jclass, jobject y
         int64_t(height / 2 - 1) * strides[2] + int64_t(width / 2 - 1) * pixel_strides[2] < capacities[2]) {
         auto rgba = acquire_cpu_rgba(*target_gpu, size_t(width) * size_t(height) * 4);
         const unsigned flags = (full_range ? 1u : 0u) | (rec709 ? 2u : 0u);
+        const int color_fix = std::clamp(target_gpu->camera_color_fix.load(std::memory_order_relaxed), 0, 2);
+        const int u_idx = (color_fix == 2) ? 2 : 1;
+        const int v_idx = (color_fix == 2) ? 1 : 2;
         for (int row = 0; row < height; ++row) {
             const uint8_t *yp = planes[0] + size_t(row) * strides[0];
-            const uint8_t *up = planes[1] + size_t(row / 2) * strides[1];
-            const uint8_t *vp = planes[2] + size_t(row / 2) * strides[2];
+            const uint8_t *up = planes[u_idx] + size_t(row / 2) * strides[u_idx];
+            const uint8_t *vp = planes[v_idx] + size_t(row / 2) * strides[v_idx];
             uint8_t *dst = rgba.data() + size_t(row) * width * 4;
-            android_camera_rgba(dst, yp, up, vp, width, pixel_strides[1], pixel_strides[2], flags);
+            android_camera_rgba(dst, yp, up, vp, width, pixel_strides[u_idx], pixel_strides[v_idx], flags);
+            if (color_fix == 1) {
+                for (int col = 0; col < width; ++col) {
+                    std::swap(dst[col * 4 + 0], dst[col * 4 + 2]);
+                }
+            }
         }
         auto &gpu = *target_gpu;
         queue_cpu_rgba(gpu, rgba, width, height);

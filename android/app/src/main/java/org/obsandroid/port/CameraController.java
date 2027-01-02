@@ -3,6 +3,7 @@ package org.obsandroid.port;
 import android.content.Context;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
+import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
@@ -38,6 +39,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class CameraController {
     private static volatile CameraController sFaceCamera;
     private static final int GPU_READER_MAX_IMAGES = 6;
+    static final int CAPTURE_MODE_SURFACE_TEXTURE = 0;
+    static final int CAPTURE_MODE_YUV_CPU = 1;
+    static final int CAPTURE_MODE_PRIVATE_AHB = 2;
     private final String routedId;
     private final boolean concurrent;
     private final CountDownLatch deviceClosed = new CountDownLatch(1);
@@ -52,6 +56,10 @@ final class CameraController {
     private CameraDevice camera;
     private CameraCaptureSession session;
     private ImageReader reader;
+    private SurfaceTexture surfaceTexture;
+    private Surface surfaceTextureSurface;
+    private int activeWidth;
+    private int activeHeight;
     private CameraCharacteristics characteristics;
     private CaptureRequest.Builder request;
     private final OrientationEventListener orientationListener;
@@ -59,6 +67,10 @@ final class CameraController {
     private String physicalCameraId;
     private int requestedHeight = 1080;
     private int requestedFps = 30;
+    private int requestedCaptureMode = CAPTURE_MODE_SURFACE_TEXTURE;
+    private int activeCaptureMode = CAPTURE_MODE_SURFACE_TEXTURE;
+    private boolean surfaceTextureFallbackTriggered;
+    private int surfaceTextureConsecutiveFailures;
     private int activeImageFormat = ImageFormat.YUV_420_888;
     private int activeFps = 30;
     private Range<Integer> normalRate, idleRate, liveRate;
@@ -210,6 +222,23 @@ final class CameraController {
         this(context, deviceId, initialZoom, initialExposure, failure, null, false);
     }
 
+    static int parseCaptureMode(String spec) {
+        if (spec == null || spec.isEmpty()) return CAPTURE_MODE_SURFACE_TEXTURE;
+        String raw = captureIdentity(spec);
+        int at = raw.indexOf('@');
+        if (at < 0) return CAPTURE_MODE_SURFACE_TEXTURE;
+        String[] parts = raw.substring(at + 1).split(":", -1);
+        if (parts.length >= 3 && !parts[2].isEmpty()) {
+            try {
+                int mode = Integer.parseInt(parts[2]);
+                if (mode >= CAPTURE_MODE_SURFACE_TEXTURE && mode <= CAPTURE_MODE_PRIVATE_AHB) {
+                    return mode;
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        return CAPTURE_MODE_SURFACE_TEXTURE;
+    }
+
     CameraController(Context context, String deviceId, float initialZoom, int initialExposure,
                      Runnable failure, String routedId, boolean concurrent) {
         this.context = context;
@@ -217,18 +246,18 @@ final class CameraController {
         this.concurrent = concurrent;
         String raw = (deviceId == null || deviceId.isEmpty()) ? "default" : deviceId;
         manualControls = parseManualControls(raw);
+        this.requestedCaptureMode = parseCaptureMode(raw);
         raw = captureIdentity(raw);
         int at = raw.indexOf('@');
         if (at >= 0) {
             this.requestedDeviceId = raw.substring(0, at);
             if (this.requestedDeviceId.isEmpty()) this.requestedDeviceId = "default";
-            String suffix = raw.substring(at + 1);
-            int colon = suffix.indexOf(':');
-            if (colon >= 0) {
-                try { this.requestedHeight = Integer.parseInt(suffix.substring(0, colon)); } catch (NumberFormatException ignored) {}
-                try { this.requestedFps = Integer.parseInt(suffix.substring(colon + 1)); } catch (NumberFormatException ignored) {}
-            } else {
-                try { this.requestedHeight = Integer.parseInt(suffix); } catch (NumberFormatException ignored) {}
+            String[] parts = raw.substring(at + 1).split(":", -1);
+            if (parts.length >= 1 && !parts[0].isEmpty()) {
+                try { this.requestedHeight = Integer.parseInt(parts[0]); } catch (NumberFormatException ignored) {}
+            }
+            if (parts.length >= 2 && !parts[1].isEmpty()) {
+                try { this.requestedFps = Integer.parseInt(parts[1]); } catch (NumberFormatException ignored) {}
             }
         } else {
             this.requestedDeviceId = raw;
@@ -674,6 +703,19 @@ final class CameraController {
         return automatic && ids.length > 0 ? ids[0] : null;
     }
 
+    private Range<Integer>[] cachedFpsRanges;
+
+    private Surface activeCaptureSurface() {
+        if (surfaceTextureSurface != null) return surfaceTextureSurface;
+        return reader != null ? reader.getSurface() : null;
+    }
+
+    private static String captureModeName(int mode) {
+        if (mode == CAPTURE_MODE_YUV_CPU) return "YUV_420_888_CPU";
+        if (mode == CAPTURE_MODE_PRIVATE_AHB) return "PRIVATE_AHB_GPU";
+        return "SURFACE_TEXTURE_GPU";
+    }
+
     @SuppressWarnings("MissingPermission") private void open() {
         if (stopped) return;
         try {
@@ -689,17 +731,24 @@ final class CameraController {
             if (map == null) throw new IllegalStateException("Camera output formats unavailable");
             final boolean wantFace = VtuberSourceManager.isFaceTrackingNeeded();
             cpuReadEnabled = front && wantFace;
-            // Use ImageFormat.PRIVATE on API 29+ when CPU YUV planes are not required:
-            // on Samsung/Qualcomm Camera2 HALs this activates the full hardware video ISP
-            // (MFNR denoise, HDR tone mapping, sharpening) instead of the legacy YUV path.
-            Size[] privateSizes = (Build.VERSION.SDK_INT >= 29 && !cpuReadEnabled)
-                ? map.getOutputSizes(ImageFormat.PRIVATE) : null;
-            int selectedFormat = (privateSizes != null && privateSizes.length > 0)
-                ? ImageFormat.PRIVATE : ImageFormat.YUV_420_888;
-            Size[] sizes = (selectedFormat == ImageFormat.PRIVATE)
-                ? privateSizes : map.getOutputSizes(ImageFormat.YUV_420_888);
-            if ((sizes == null || sizes.length == 0) && selectedFormat != ImageFormat.YUV_420_888) {
-                selectedFormat = ImageFormat.YUV_420_888;
+
+            // Default to CTS-verified SurfaceTexture (zero-copy GPU via vendor GLConsumer/OES)
+            // instead of direct ImageReader(YUV_420_888) -> EGLImage, which swaps U/V (Smurf-blue skin)
+            // on Samsung Galaxy S22 Ultra / Honor 200 Pro or produces all-red frames on some SoCs.
+            // When CPU YUV planes are required (VTuber front face tracking) or user selects
+            // compatibility mode, use pure CPU ImageFormat.YUV_420_888 without USAGE_GPU_SAMPLED_IMAGE.
+            int chosenMode = (cpuReadEnabled || surfaceTextureFallbackTriggered)
+                ? CAPTURE_MODE_YUV_CPU
+                : requestedCaptureMode;
+            Size[] sizes = null;
+            if (chosenMode == CAPTURE_MODE_SURFACE_TEXTURE) {
+                sizes = map.getOutputSizes(SurfaceTexture.class);
+                if (sizes == null || sizes.length == 0) chosenMode = CAPTURE_MODE_YUV_CPU;
+            } else if (chosenMode == CAPTURE_MODE_PRIVATE_AHB) {
+                sizes = Build.VERSION.SDK_INT >= 29 ? map.getOutputSizes(ImageFormat.PRIVATE) : null;
+                if (sizes == null || sizes.length == 0) chosenMode = CAPTURE_MODE_YUV_CPU;
+            }
+            if (chosenMode == CAPTURE_MODE_YUV_CPU) {
                 sizes = map.getOutputSizes(ImageFormat.YUV_420_888);
             }
             final boolean eco = ThermalController.isEcoMode();
@@ -712,6 +761,7 @@ final class CameraController {
             if (sizes == null || sizes.length == 0)
                 throw new IllegalStateException("Camera has no supported output sizes");
             Range<Integer>[] ranges = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            cachedFpsRanges = ranges;
             final boolean supportsHighRate = targetFps > 30 && ranges != null &&
                 Arrays.stream(ranges).anyMatch(range -> range.contains(targetFps));
             Comparator<Size> byRequestedSize = Comparator.comparingLong(size ->
@@ -721,13 +771,16 @@ final class CameraController {
                 .filter(size -> size.getWidth() <= maxW && size.getHeight() <= maxH)
                 .sorted(byRequestedSize)
                 .toArray(Size[]::new);
-            final int queryFormat = selectedFormat;
+            final int queryMode = chosenMode;
             final int minHighRateH = Math.round(tgtH * 0.85f);
             // Never silently downgrade a requested higher resolution (e.g. 4K -> 1080p)
             // just because 60 FPS is only advertised at lower sizes.
             Size highRateSize = supportsHighRate ? Arrays.stream(candidates).filter(size -> {
                 if (size.getHeight() < minHighRateH) return false;
-                long duration = map.getOutputMinFrameDuration(queryFormat, size);
+                long duration = queryMode == CAPTURE_MODE_SURFACE_TEXTURE
+                    ? map.getOutputMinFrameDuration(SurfaceTexture.class, size)
+                    : map.getOutputMinFrameDuration(
+                        queryMode == CAPTURE_MODE_PRIVATE_AHB ? ImageFormat.PRIVATE : ImageFormat.YUV_420_888, size);
                 // Allow rounding and nominal rates such as 59.94 FPS.
                 return duration > 0 && duration <= 1_001_000_020L / targetFps;
             }).findFirst().orElse(null) : null;
@@ -740,38 +793,62 @@ final class CameraController {
             realtime = timestampSource != null && timestampSource == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
             Integer orientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION);
             rotation = orientation == null ? 0 : orientation;
+
+            activeWidth = size.getWidth();
+            activeHeight = size.getHeight();
             reader = null;
-            activeImageFormat = selectedFormat;
-            if (Build.VERSION.SDK_INT >= 29) {
-                long usage = android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
-                    | (cpuReadEnabled ? android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN : 0L);
+            surfaceTexture = null;
+            surfaceTextureSurface = null;
+            activeCaptureMode = chosenMode;
+            surfaceTextureConsecutiveFailures = 0;
+
+            if (activeCaptureMode == CAPTURE_MODE_SURFACE_TEXTURE) {
                 try {
-                    readerMaxImages = GPU_READER_MAX_IMAGES;
-                    reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), selectedFormat, readerMaxImages, usage);
-                } catch (Exception ignored) {
-                    reader = null;
-                }
-                if (reader == null && selectedFormat == ImageFormat.PRIVATE) {
-                    activeImageFormat = ImageFormat.YUV_420_888;
-                    try {
-                        reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, readerMaxImages, usage);
-                    } catch (Exception ignored) {
-                        reader = null;
+                    SurfaceTexture st = new SurfaceTexture(false);
+                    st.setDefaultBufferSize(activeWidth, activeHeight);
+                    st.setOnFrameAvailableListener(this::onSurfaceTextureFrame, handler);
+                    surfaceTexture = st;
+                    surfaceTextureSurface = new Surface(st);
+                    activeImageFormat = ImageFormat.PRIVATE;
+                } catch (Exception e) {
+                    Log.w("ObsCamera", "SurfaceTexture init failed; falling back to YUV CPU compatibility", e);
+                    if (surfaceTextureSurface != null) {
+                        try { surfaceTextureSurface.release(); } catch (Throwable ignored) {}
+                        surfaceTextureSurface = null;
                     }
+                    if (surfaceTexture != null) {
+                        try { surfaceTexture.release(); } catch (Throwable ignored) {}
+                        surfaceTexture = null;
+                    }
+                    activeCaptureMode = CAPTURE_MODE_YUV_CPU;
                 }
             }
-            if (reader == null) {
+            if (activeCaptureMode == CAPTURE_MODE_PRIVATE_AHB && Build.VERSION.SDK_INT >= 29) {
+                try {
+                    activeImageFormat = ImageFormat.PRIVATE;
+                    readerMaxImages = GPU_READER_MAX_IMAGES;
+                    reader = ImageReader.newInstance(activeWidth, activeHeight, ImageFormat.PRIVATE,
+                        readerMaxImages, android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
+                } catch (Exception e) {
+                    Log.w("ObsCamera", "PRIVATE ImageReader init failed; falling back to YUV CPU compatibility", e);
+                    reader = null;
+                    activeCaptureMode = CAPTURE_MODE_YUV_CPU;
+                }
+            }
+            if (activeCaptureMode == CAPTURE_MODE_YUV_CPU) {
                 activeImageFormat = ImageFormat.YUV_420_888;
                 readerMaxImages = 5;
-                reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, readerMaxImages);
-                cpuReadEnabled = front;
+                reader = ImageReader.newInstance(activeWidth, activeHeight, ImageFormat.YUV_420_888, readerMaxImages);
             }
-            reader.setOnImageAvailableListener(this::frame, handler);
+            if (reader != null) {
+                reader.setOnImageAvailableListener(this::frame, handler);
+            }
             if (front || sFaceCamera == null) sFaceCamera = this;
             Log.i("ObsCamera", "Opening camera=" + selected + " size=" + size
-                + " format=" + (activeImageFormat == ImageFormat.PRIVATE ? "PRIVATE_GPU" : "YUV_420_888")
+                + " mode=" + captureModeName(activeCaptureMode)
+                + " requestedMode=" + captureModeName(requestedCaptureMode)
                 + " front=" + front + " concurrent=" + concurrent + " zoom=" + targetZoom
-                + " sensorRotation=" + rotation + " zeroCopyGpu=" + (Build.VERSION.SDK_INT >= 29)
+                + " sensorRotation=" + rotation
                 + " faceDetect=" + wantFace + " cpuRead=" + cpuReadEnabled);
             openRequested = true;
             manager.openCamera(selected, new CameraDevice.StateCallback() {
@@ -859,8 +936,10 @@ final class CameraController {
     private void configureSession(Range<Integer>[] ranges, int effectiveFps) {
         configuringSession = true;
         try {
+            Surface targetSurface = activeCaptureSurface();
+            if (targetSurface == null) throw new IllegalStateException("Camera target surface unavailable");
             request = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-            request.addTarget(reader.getSurface());
+            request.addTarget(targetSurface);
             request.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
             applyQualityCaptureDefaults();
             if (ranges != null) {
@@ -927,7 +1006,7 @@ final class CameraController {
             templateAe = request.get(CaptureRequest.CONTROL_AE_MODE);
             templateAwb = request.get(CaptureRequest.CONTROL_AWB_MODE);
             applyFaceDetectLocked(VtuberSourceManager.isFaceTrackingNeeded());
-            OutputConfiguration output = new OutputConfiguration(reader.getSurface());
+            OutputConfiguration output = new OutputConfiguration(targetSurface);
             if (physicalCameraId != null) output.setPhysicalCameraId(physicalCameraId);
             boolean appliedUseCase = false;
             if (!triedWithoutUseCase && Build.VERSION.SDK_INT >= 33 && characteristics != null) {
@@ -980,6 +1059,11 @@ final class CameraController {
                         });
                         return;
                     }
+                    if (activeCaptureMode != CAPTURE_MODE_YUV_CPU && !surfaceTextureFallbackTriggered && !stopped && camera != null) {
+                        Log.w("ObsCamera", "Session configure failed for mode=" + captureModeName(activeCaptureMode) + "; falling back to YUV CPU");
+                        handler.post(() -> reopenInCpuYuvFallback("session_configure_failed"));
+                        return;
+                    }
                     failed(new IllegalStateException("Camera session failed"));
                 }
             };
@@ -1012,6 +1096,114 @@ final class CameraController {
         }
     }
 
+    private boolean shouldRenderFrameNow() {
+        boolean vtuberActive = front && VtuberSourceManager.isFaceTrackingNeeded();
+        if (hiddenStandby && !faceDetectActive && !vtuberActive) {
+            if (hasDeliveredFrame) {
+                long now = System.nanoTime();
+                if (now < nextStandbyNs) return false;
+                nextStandbyNs = now + STANDBY_REFRESH_INTERVAL_NS;
+            } else {
+                nextStandbyNs = System.nanoTime() + STANDBY_REFRESH_INTERVAL_NS;
+            }
+            if (!slowed && idleRate != null && !manualExposureActive) pacePreview(true);
+            return true;
+        }
+        if (CaptureService.cameraIdle() && !manualExposureActive && !faceDetectActive
+                && !vtuberActive
+                && !FloatingSceneOverlay.isExpanded() && !CaptureService.outputBusy()) {
+            long now = System.nanoTime();
+            if (now < nextPreviewNs) return false;
+            long period = 1_000_000_000L / StudioIdle.PREVIEW_FPS;
+            nextPreviewNs = (now - nextPreviewNs >= period ? now : nextPreviewNs) + period;
+            return true;
+        }
+        nextPreviewNs = 0;
+        if (slowed) pacePreview(false);
+        else matchOutputRate();
+        return true;
+    }
+
+    private void onSurfaceTextureFrame(SurfaceTexture st) {
+        if (stopped || st == null || st != surfaceTexture) return;
+        boolean shouldRender = shouldRenderFrameNow();
+        int displayRot = computeDisplayRelativeRotation();
+        long timestamp = System.nanoTime();
+        boolean ok = NativeBridge.cameraSurfaceTextureFrame(
+            st, activeWidth, activeHeight, timestamp, displayRot, front, shouldRender, routedId);
+        if (ok) {
+            surfaceTextureConsecutiveFailures = 0;
+            if (shouldRender) {
+                hasDeliveredFrame = true;
+                CaptureService.inputSubmitted(true);
+            }
+            return;
+        }
+        if (!hasDeliveredFrame && !surfaceTextureFallbackTriggered) {
+            surfaceTextureConsecutiveFailures++;
+            if (surfaceTextureConsecutiveFailures >= 3) {
+                Log.w("ObsCamera", "SurfaceTexture zero-copy failed " + surfaceTextureConsecutiveFailures
+                    + "x before first frame; falling back to YUV CPU compatibility mode");
+                reopenInCpuYuvFallback("surface_texture_render_failed");
+            }
+        }
+    }
+
+    private void reopenInCpuYuvFallback(String reason) {
+        if (stopped || surfaceTextureFallbackTriggered || camera == null || characteristics == null) return;
+        surfaceTextureFallbackTriggered = true;
+        Log.w("ObsCamera", "Switching camera to YUV_420_888 CPU compatibility mode (reason=" + reason + ")");
+        try {
+            if (surfaceTexture != null) {
+                try { surfaceTexture.setOnFrameAvailableListener(null); } catch (Throwable ignored) {}
+            }
+            if (reader != null) {
+                try { reader.setOnImageAvailableListener(null, null); } catch (Throwable ignored) {}
+            }
+            if (session != null) {
+                try { session.stopRepeating(); } catch (Throwable ignored) {}
+                try { session.close(); } catch (Throwable ignored) {}
+                session = null;
+            }
+            if (surfaceTexture != null) {
+                try { NativeBridge.cameraSurfaceTextureRelease(surfaceTexture, routedId); } catch (Throwable ignored) {}
+                try { surfaceTexture.release(); } catch (Throwable ignored) {}
+                surfaceTexture = null;
+            }
+            if (surfaceTextureSurface != null) {
+                try { surfaceTextureSurface.release(); } catch (Throwable ignored) {}
+                surfaceTextureSurface = null;
+            }
+            if (reader != null) {
+                try { reader.close(); } catch (Throwable ignored) {}
+                reader = null;
+            }
+            StreamConfigurationMap map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] yuvSizes = map != null ? map.getOutputSizes(ImageFormat.YUV_420_888) : null;
+            if (yuvSizes == null || yuvSizes.length == 0) {
+                throw new IllegalStateException("No YUV_420_888 fallback sizes available");
+            }
+            final int tgtW = Math.max(640, activeWidth);
+            final int tgtH = Math.max(480, activeHeight);
+            Size fallbackSize = Arrays.stream(yuvSizes)
+                .min(Comparator.comparingLong(s ->
+                    Math.abs((long) s.getWidth() * s.getHeight() - (long) tgtW * tgtH)
+                        + 1000L * Math.abs(s.getWidth() * tgtH - s.getHeight() * tgtW)))
+                .orElse(yuvSizes[0]);
+            activeWidth = fallbackSize.getWidth();
+            activeHeight = fallbackSize.getHeight();
+            activeCaptureMode = CAPTURE_MODE_YUV_CPU;
+            activeImageFormat = ImageFormat.YUV_420_888;
+            readerMaxImages = 5;
+            reader = ImageReader.newInstance(activeWidth, activeHeight, ImageFormat.YUV_420_888, readerMaxImages);
+            reader.setOnImageAvailableListener(this::frame, handler);
+            Log.i("ObsCamera", "Configured YUV_420_888 CPU fallback size=" + fallbackSize);
+            configureSession(cachedFpsRanges, activeFps);
+        } catch (Exception error) {
+            failed(error);
+        }
+    }
+
     private void frame(ImageReader source) {
         if (stopped || source != reader) return;
         final int maxAsync = Math.max(1, readerMaxImages - 3);
@@ -1021,27 +1213,8 @@ final class CameraController {
             }
             // Always acquire and close the ImageReader lease. Avoid importing or
             // converting frames that a hidden or preview-only display does not need.
-            boolean vtuberActive = front && VtuberSourceManager.isFaceTrackingNeeded();
-            if (hiddenStandby && !faceDetectActive && !vtuberActive) {
-                if (hasDeliveredFrame) {
-                    long now = System.nanoTime();
-                    if (now < nextStandbyNs) return;
-                    nextStandbyNs = now + STANDBY_REFRESH_INTERVAL_NS;
-                } else {
-                    nextStandbyNs = System.nanoTime() + STANDBY_REFRESH_INTERVAL_NS;
-                }
-                if (!slowed && idleRate != null && !manualExposureActive) pacePreview(true);
-            } else if (CaptureService.cameraIdle() && !manualExposureActive && !faceDetectActive
-                    && !vtuberActive
-                    && !FloatingSceneOverlay.isExpanded() && !CaptureService.outputBusy()) {
-                long now = System.nanoTime();
-                if (now < nextPreviewNs) return;
-                long period = 1_000_000_000L / StudioIdle.PREVIEW_FPS;
-                nextPreviewNs = (now - nextPreviewNs >= period ? now : nextPreviewNs) + period;
-            } else {
-                nextPreviewNs = 0;
-                if (slowed) pacePreview(false);
-                else matchOutputRate();
+            if (!shouldRenderFrameNow()) {
+                return;
             }
             if (!lease.allowAsync()) {
                 if (!stopped && inFlightImages.get() > 0) {
@@ -1057,7 +1230,12 @@ final class CameraController {
             long timestamp = realtime ? image.getTimestamp() + (System.nanoTime() - SystemClock.elapsedRealtimeNanos()) : System.nanoTime();
             int displayRot = computeDisplayRelativeRotation();
             boolean deliveredZeroCopy = false;
-            if (Build.VERSION.SDK_INT >= 29) {
+            // ONLY pass ImageFormat.PRIVATE buffers to direct AHB EGLImage import.
+            // Never pass ImageFormat.YUV_420_888 AHBs to eglCreateImageKHR because Samsung/Honor/Exynos/Qualcomm
+            // HALs frequently store NV21 (CrCb) in YCbCr_420_888, causing U/V swap (Smurf-blue skin) or all-red output.
+            if (Build.VERSION.SDK_INT >= 29
+                    && activeCaptureMode == CAPTURE_MODE_PRIVATE_AHB
+                    && activeImageFormat == ImageFormat.PRIVATE) {
                 android.hardware.HardwareBuffer hb = image.getHardwareBuffer();
                 if (hb != null) {
                     try {
@@ -1177,6 +1355,9 @@ final class CameraController {
                     if (reader != null) {
                         try { reader.setOnImageAvailableListener(null, null); } catch (Throwable ignored) {}
                     }
+                    if (surfaceTexture != null) {
+                        try { surfaceTexture.setOnFrameAvailableListener(null); } catch (Throwable ignored) {}
+                    }
                     // Call stopRepeating + camera.close() directly (skipping redundant abortCaptures +
                     // session.close() double HAL flush that causes ~130ms lock contention).
                     if (session != null) {
@@ -1193,13 +1374,22 @@ final class CameraController {
             });
             try {
                 closed.await(2, TimeUnit.SECONDS);
-                // Wait for CameraDevice.StateCallback.onClosed() BEFORE closing ImageReader so
+                // Wait for CameraDevice.StateCallback.onClosed() BEFORE closing ImageReader/SurfaceTexture so
                 // CameraService disconnects from the consumer surface cleanly (zero abandonLocked!).
                 if (openRequested) deviceClosed.await(750, TimeUnit.MILLISECONDS);
             } catch (InterruptedException error) { Thread.currentThread().interrupt(); }
             CountDownLatch readerClosed = new CountDownLatch(1);
             handler.post(() -> {
                 try {
+                    if (surfaceTexture != null) {
+                        try { NativeBridge.cameraSurfaceTextureRelease(surfaceTexture, routedId); } catch (Throwable ignored) {}
+                        try { surfaceTexture.release(); } catch (Throwable ignored) {}
+                        surfaceTexture = null;
+                    }
+                    if (surfaceTextureSurface != null) {
+                        try { surfaceTextureSurface.release(); } catch (Throwable ignored) {}
+                        surfaceTextureSurface = null;
+                    }
                     if (reader != null) {
                         long drainDeadline = SystemClock.uptimeMillis() + 120L;
                         while (inFlightImages.get() > 0 && SystemClock.uptimeMillis() < drainDeadline) {
@@ -1233,6 +1423,11 @@ final class CameraController {
             o.put("requestedHeight", requestedHeight);
             o.put("requestedFps", requestedFps);
             o.put("activeFps", activeFps);
+            o.put("requestedCaptureMode", captureModeName(requestedCaptureMode));
+            o.put("activeCaptureMode", captureModeName(activeCaptureMode));
+            o.put("surfaceTextureFallbackTriggered", surfaceTextureFallbackTriggered);
+            o.put("surfaceWidth", activeWidth);
+            o.put("surfaceHeight", activeHeight);
             o.put("activeImageFormat", activeImageFormat);
             ImageReader r = reader;
             if (r != null) {

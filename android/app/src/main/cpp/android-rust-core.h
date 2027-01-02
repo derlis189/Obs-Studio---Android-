@@ -212,6 +212,7 @@ struct ObsRustUvcPayloadHdr {
 };
 
 ObsRustUvcPayloadHdr obs_rust_uvc_parse_payload_hdr(const uint8_t *pkt, size_t len, size_t max_hdr_len);
+bool obs_rust_uvc_is_strict_header(const uint8_t *pkt, size_t len);
 
 struct ObsRustJpegBounds {
     uint8_t valid;
@@ -222,6 +223,7 @@ struct ObsRustJpegBounds {
 };
 
 ObsRustJpegBounds obs_rust_uvc_find_jpeg_bounds(const uint8_t *data, size_t len, size_t max_scan);
+size_t obs_rust_uvc_find_jpeg_eoi(const uint8_t *data, size_t len);
 
 // ---------------------------------------------------------------------------
 // 8. Audio & Pixel DSP (LocalVocal 16 kHz Downsampler/VAD + NEON HTML Alpha)

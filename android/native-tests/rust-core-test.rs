@@ -25,6 +25,8 @@ mod pixel_dsp;
 mod url_proto;
 #[path = "../app/src/main/cpp/rust/usb_proto.rs"]
 mod usb_proto;
+#[path = "../app/src/main/cpp/rust/vocal_dsp.rs"]
+mod vocal_dsp;
 #[path = "../app/src/main/cpp/rust/ws_codec.rs"]
 mod ws_codec;
 
@@ -39,6 +41,7 @@ use net_proto::*;
 use pixel_dsp::*;
 use url_proto::*;
 use usb_proto::*;
+use vocal_dsp::*;
 use ws_codec::*;
 
 fn push_osc_str(buf: &mut Vec<u8>, s: &[u8]) {
@@ -137,6 +140,146 @@ fn test_uvc_payload_and_jpeg_bounds() {
         let jb2 = obs_rust_uvc_find_jpeg_bounds(jpg.as_ptr(), jpg.len(), 512);
         assert_eq!(jb2.valid, 1);
         assert_eq!(jb2.needs_eoi, 0);
+    }
+}
+
+#[test]
+fn test_uvc_sony_a6700_strict_header_and_exif_jpeg_eoi() {
+    unsafe {
+        // Sony a6700 Bulk start packet: 02 83 FF D8 (bHeaderLength=2, EOH=1, EOF=1, FID=1)
+        let sony_start = [0x02u8, 0x83, 0xFF, 0xD8, 0xFF, 0xE1];
+        assert!(obs_rust_uvc_is_strict_header(sony_start.as_ptr(), sony_start.len()));
+
+        // Standard 12-byte header (PTS + SCR + EOH)
+        let std12 = [12u8, 0x8C, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0xFF, 0xD8];
+        assert!(obs_rust_uvc_is_strict_header(std12.as_ptr(), std12.len()));
+
+        // 6-byte PTS-only header & 8-byte SCR-only header
+        let pts6 = [6u8, 0x84, 1, 2, 3, 4];
+        assert!(obs_rust_uvc_is_strict_header(pts6.as_ptr(), pts6.len()));
+        let scr8 = [8u8, 0x88, 1, 2, 3, 4, 5, 6];
+        assert!(obs_rust_uvc_is_strict_header(scr8.as_ptr(), scr8.len()));
+
+        // Reject non-UVC / random JPEG scan bytes
+        assert!(!obs_rust_uvc_is_strict_header([0x02u8, 0x03, 0xAA, 0xBB].as_ptr(), 4)); // EOH=0
+        assert!(!obs_rust_uvc_is_strict_header([0x02u8, 0xA3, 0xAA, 0xBB].as_ptr(), 4)); // STI=1
+        assert!(!obs_rust_uvc_is_strict_header([0x02u8, 0x93, 0xAA, 0xBB].as_ptr(), 4)); // RES=1
+        assert!(!obs_rust_uvc_is_strict_header([12u8, 0x83, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0].as_ptr(), 12)); // len mismatch
+        assert!(!obs_rust_uvc_is_strict_header([12u8, 0x8C, 1, 2, 3].as_ptr(), 5)); // truncated
+
+        // Build a synthetic Sony a6700 JPEG containing an EXIF APP1 embedded thumbnail
+        // with its own FF D8 ... FF D9 pair, plus stuffed FF 00 and RST0 inside scan data.
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&[0xFF, 0xD8]); // Main SOI
+        // APP1 EXIF segment containing a nested JPEG thumbnail ending in FF D9!
+        let mut exif_payload = b"Exif\0\0".to_vec();
+        exif_payload.extend_from_slice(&[0xFF, 0xD8, 0x11, 0x22, 0x33, 0xFF, 0xD9]);
+        let app1_len = (exif_payload.len() + 2) as u16;
+        frame.extend_from_slice(&[0xFF, 0xE1]);
+        frame.extend_from_slice(&app1_len.to_be_bytes());
+        frame.extend_from_slice(&exif_payload);
+
+        // Before SOS arrives, embedded EXIF FF D9 MUST NOT trigger EOI!
+        assert_eq!(obs_rust_uvc_find_jpeg_eoi(frame.as_ptr(), frame.len()), 0);
+
+        // DQT + SOF0 + SOS segments
+        frame.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x04, 0x00, 0x10]);
+        frame.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x04, 0x38, 0x07, 0x80, 0x01, 0x01, 0x11, 0x00]);
+        frame.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]);
+
+        // Entropy-coded scan chunk 1 (16 KB simulated URB with stuffed FF 00 & RST0 FF D0)
+        frame.extend_from_slice(&[0xAB; 16_000]);
+        frame.extend_from_slice(&[0xFF, 0x00, 0x55, 0xFF, 0xD0, 0x77]);
+        assert_eq!(obs_rust_uvc_find_jpeg_eoi(frame.as_ptr(), frame.len()), 0);
+
+        // Final continuation chunk with real post-SOS EOI + trailing zero padding
+        frame.extend_from_slice(&[0xCD; 4_000]);
+        frame.extend_from_slice(&[0xFF, 0xFF, 0xD9]);
+        let exact_jpeg_len = frame.len();
+        frame.extend_from_slice(&[0x00; 128]); // Bulk zero padding after EOI
+
+        assert_eq!(obs_rust_uvc_find_jpeg_eoi(frame.as_ptr(), frame.len()), exact_jpeg_len);
+    }
+}
+
+#[test]
+fn test_uvc_descriptors_ssp_iso_and_shared_hub() {
+    unsafe {
+        // Construct synthetic USB 3.2 UVC descriptors offering both 1080p30 NV12 and 1080p30 MJPEG
+        // on VS interface 1 with a SuperSpeedPlus ISO companion descriptor (0x31, 65536 B/interval).
+        let mut d = Vec::new();
+        // VC interface (if=0, alt=0, class=0x0E, sub=0x01)
+        d.extend_from_slice(&[9, 0x04, 0, 0, 0, 0x0E, 0x01, 0, 0]);
+        // VC header (bcdUVC = 0x0150, clock = 48MHz)
+        d.extend_from_slice(&[13, 0x24, 0x01, 0x50, 0x01, 13, 0, 0x00, 0x6C, 0xDC, 0x02, 1, 1]);
+        // VS interface (if=1, alt=0, class=0x0E, sub=0x02)
+        d.extend_from_slice(&[9, 0x04, 1, 0, 0, 0x0E, 0x02, 0, 0]);
+
+        // Format 1: Uncompressed NV12
+        let mut fmt_nv12 = vec![27u8, 0x24, 0x04, 1, 1];
+        fmt_nv12.extend_from_slice(b"NV12");
+        fmt_nv12.extend_from_slice(&[0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71]);
+        fmt_nv12.resize(27, 0);
+        d.extend_from_slice(&fmt_nv12);
+        // Frame 1: 1920x1080 @ 30fps (interval=333333)
+        let mut frm_nv12 = vec![0u8; 30];
+        frm_nv12[0] = 30; frm_nv12[1] = 0x24; frm_nv12[2] = 0x05; frm_nv12[3] = 1;
+        frm_nv12[5..7].copy_from_slice(&1920u16.to_le_bytes());
+        frm_nv12[7..9].copy_from_slice(&1080u16.to_le_bytes());
+        frm_nv12[21..25].copy_from_slice(&333_333u32.to_le_bytes());
+        frm_nv12[25] = 1;
+        frm_nv12[26..30].copy_from_slice(&333_333u32.to_le_bytes());
+        d.extend_from_slice(&frm_nv12);
+
+        // Format 2: MJPEG
+        d.extend_from_slice(&[11, 0x24, 0x06, 2, 1, 0, 1, 0, 0, 0, 0]);
+        // Frame 1: 1920x1080 @ 30fps
+        let mut frm_mjpg = vec![0u8; 30];
+        frm_mjpg[0] = 30; frm_mjpg[1] = 0x24; frm_mjpg[2] = 0x07; frm_mjpg[3] = 1;
+        frm_mjpg[5..7].copy_from_slice(&1920u16.to_le_bytes());
+        frm_mjpg[7..9].copy_from_slice(&1080u16.to_le_bytes());
+        frm_mjpg[21..25].copy_from_slice(&333_333u32.to_le_bytes());
+        frm_mjpg[25] = 1;
+        frm_mjpg[26..30].copy_from_slice(&333_333u32.to_le_bytes());
+        d.extend_from_slice(&frm_mjpg);
+
+        // VS alt=1 ISO endpoint + SS companion (0x30) + SSP ISO companion (0x31, 65536 B/interval)
+        d.extend_from_slice(&[9, 0x04, 1, 1, 1, 0x0E, 0x02, 0, 0]);
+        d.extend_from_slice(&[7, 0x05, 0x81, 0x05, 0x00, 0x04, 1]); // EP 0x81 ISO, 1024 B
+        d.extend_from_slice(&[6, 0x30, 15, 0x80, 0x00, 0x00]); // SS comp (wBytesPerInterval=0 -> see SSP)
+        let mut ssp = [8u8, 0x31, 0, 0, 0, 0, 0, 0];
+        ssp[4..8].copy_from_slice(&65_536u32.to_le_bytes());
+        d.extend_from_slice(&ssp);
+
+        let mut frames = [ObsRustUvcFrame {
+            format_index: 0, frame_index: 0, pix_fmt: 0, _pad: 0,
+            width: 0, height: 0, frame_interval: 0, max_frame_bytes: 0,
+        }; 16];
+        let mut alts = [ObsRustUvcAlt {
+            alt_setting: 0, endpoint: 0, is_iso: 0, is_superspeed: 0,
+            max_packet_size: 0, raw_packet_size: 0,
+        }; 8];
+
+        // Single USB 3.2 device (AUTO = 0): SSP ISO parsed (65536 B/interval) -> picks NV12 (pix_fmt=3)
+        let r_single = obs_rust_uvc_parse_descriptors(
+            d.as_ptr(), d.len(), 1080, 30, 0,
+            frames.as_mut_ptr(), frames.len() as u32,
+            alts.as_mut_ptr(), alts.len() as u32,
+        );
+        assert_eq!(r_single.valid, 1);
+        assert_eq!(r_single.alt_count, 1);
+        assert_eq!(alts[0].is_superspeed, 1);
+        assert_eq!(alts[0].max_packet_size, 65_536);
+        assert_eq!(frames[r_single.chosen_frame_idx as usize].pix_fmt, 3); // NV12
+
+        // Shared USB hub (PREF_FMT_AUTO_SHARED_HUB = 10): prefers MJPEG (pix_fmt=0) over NV12!
+        let r_hub = obs_rust_uvc_parse_descriptors(
+            d.as_ptr(), d.len(), 1080, 30, 10,
+            frames.as_mut_ptr(), frames.len() as u32,
+            alts.as_mut_ptr(), alts.len() as u32,
+        );
+        assert_eq!(r_hub.valid, 1);
+        assert_eq!(frames[r_hub.chosen_frame_idx as usize].pix_fmt, 0); // MJPEG
     }
 }
 

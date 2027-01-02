@@ -6,6 +6,7 @@ const USB_DT_INTERFACE: u8 = 0x04;
 const USB_DT_ENDPOINT: u8 = 0x05;
 const USB_DT_CS_INTERFACE: u8 = 0x24;
 const USB_DT_SS_ENDPOINT_COMP: u8 = 0x30;
+const USB_DT_SSP_ISOC_ENDPOINT_COMP: u8 = 0x31;
 
 const USB_CLASS_VIDEO: u8 = 0x0E;
 const UVC_SUBCLASS_VC: u8 = 0x01;
@@ -37,6 +38,7 @@ const PREF_FMT_MJPEG: i32 = 1;
 const PREF_FMT_YUY2: i32 = 2;
 const PREF_FMT_NV12: i32 = 3;
 const PREF_FMT_H264: i32 = 4;
+const PREF_FMT_AUTO_SHARED_HUB: i32 = 10;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -504,6 +506,13 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
             if ep.is_iso != 0 && bpi > 0 {
                 ep.max_packet_size = bpi;
             }
+        } else if in_chosen && btype == USB_DT_SSP_ISOC_ENDPOINT_COMP && blen >= 8 && acount > 0 {
+            let ep = &mut alts_out[acount - 1];
+            ep.is_superspeed = 1;
+            let bpi = rd32(d, 4);
+            if ep.is_iso != 0 && bpi > 0 {
+                ep.max_packet_size = bpi;
+            }
         }
         pos += blen;
     }
@@ -549,7 +558,7 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
         } else if alt.is_superspeed != 0 || alt.raw_packet_size >= 1024 {
             400_000_000
         } else {
-            40_000_000
+            28_000_000
         };
         if cap > capacity {
             capacity = cap;
@@ -590,6 +599,16 @@ pub unsafe extern "C" fn obs_rust_uvc_parse_descriptors(
             PREF_FMT_H264 => match f.pix_fmt {
                 PIX_H264 | PIX_HEVC => 0,
                 PIX_MJPEG => 20_000_000,
+                _ => 50_000_000,
+            },
+            PREF_FMT_AUTO_SHARED_HUB => match f.pix_fmt {
+                PIX_MJPEG => 0,
+                PIX_HEVC => 5_000,
+                PIX_H264 => 10_000,
+                PIX_NV12 => 100_000_000,
+                PIX_I420 => 100_020_000,
+                PIX_YUY2 => 100_030_000,
+                PIX_UYVY => 100_035_000,
                 _ => 50_000_000,
             },
             _ => match f.pix_fmt {
@@ -873,4 +892,120 @@ pub unsafe extern "C" fn obs_rust_uvc_find_jpeg_bounds(
     out.offset = off;
     out.len = jpg_len;
     out
+}
+
+/// Strict UVC 1.1/1.5 video payload header check for disambiguating Bulk continuation URBs
+/// from genuine UVC payload headers (e.g., Sony a6700 `02 83 FF D8` split across 16 KB Android URBs).
+/// Requires EOH=1 (bit 7), RES/STI=0 (bits 4..5), and exact bHeaderLength == 2 + PTS(4) + SCR(6).
+#[no_mangle]
+pub unsafe extern "C" fn obs_rust_uvc_is_strict_header(
+    pkt: *const u8,
+    len: usize,
+) -> bool {
+    if pkt.is_null() || len < 2 {
+        return false;
+    }
+    let s = core::slice::from_raw_parts(pkt, len);
+    let hdr_len = s[0] as usize;
+    let bm = s[1];
+    if (bm & 0x80) == 0 || (bm & 0x30) != 0 {
+        return false;
+    }
+    let expected = 2usize
+        + if (bm & 0x04) != 0 { 4 } else { 0 }
+        + if (bm & 0x08) != 0 { 6 } else { 0 };
+    hdr_len == expected && hdr_len <= len
+}
+
+/// Marker-aware JPEG EOI (`0xFF 0xD9`) locator for Bulk MJPEG reassembly.
+/// Walks JPEG segments from SOI (`0xFF 0xD8`), skipping length-prefixed APPn/EXIF thumbnails
+/// until SOS (`0xFF 0xDA`), then scans entropy-coded data for post-SOS EOI (`0xFF 0xD9`).
+/// Returns the exact byte length ending immediately after `0xFF 0xD9`, or 0 if incomplete.
+#[no_mangle]
+pub unsafe extern "C" fn obs_rust_uvc_find_jpeg_eoi(
+    data: *const u8,
+    len: usize,
+) -> usize {
+    if data.is_null() || len < 4 {
+        return 0;
+    }
+    let s = core::slice::from_raw_parts(data, len);
+    if s[0] != 0xFF || s[1] != 0xD8 {
+        return 0;
+    }
+
+    // Phase 1: walk marker segments before Start Of Scan (SOS = 0xDA)
+    let mut pos = 2usize;
+    let mut in_scan = false;
+    while pos + 1 < len {
+        if s[pos] != 0xFF {
+            return 0;
+        }
+        while pos < len && s[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= len {
+            return 0;
+        }
+        let marker = s[pos];
+        pos += 1;
+        if marker == 0x00 || marker == 0x01 || marker == 0xD8 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        if marker == 0xD9 {
+            // EOI before SOS is not a valid image frame
+            return 0;
+        }
+        if pos + 2 > len {
+            return 0;
+        }
+        let seg_len = ((s[pos] as usize) << 8) | (s[pos + 1] as usize);
+        if seg_len < 2 || pos + seg_len > len {
+            return 0;
+        }
+        pos += seg_len;
+        if marker == 0xDA {
+            in_scan = true;
+            break;
+        }
+    }
+    if !in_scan {
+        return 0;
+    }
+
+    // Phase 2: scan entropy-coded data after SOS for real EOI (0xFF 0xD9)
+    while pos + 1 < len {
+        if s[pos] != 0xFF {
+            pos += 1;
+            continue;
+        }
+        let next = s[pos + 1];
+        if next == 0x00 || next == 0x01 || (0xD0..=0xD7).contains(&next) {
+            pos += 2;
+            continue;
+        }
+        if next == 0xFF {
+            pos += 1;
+            continue;
+        }
+        if next == 0xD9 {
+            return pos + 2;
+        }
+        // Multi-scan / progressive JPEG markers (another SOS, DHT, DQT, DRI, APPn, COM)
+        if next == 0xDA || next == 0xC4 || next == 0xDB || next == 0xDD
+            || (0xE0..=0xEF).contains(&next) || next == 0xFE
+        {
+            if pos + 4 > len {
+                return 0;
+            }
+            let seg_len = ((s[pos + 2] as usize) << 8) | (s[pos + 3] as usize);
+            if seg_len < 2 || pos + 2 + seg_len > len {
+                return 0;
+            }
+            pos += 2 + seg_len;
+            continue;
+        }
+        pos += 2;
+    }
+    0
 }

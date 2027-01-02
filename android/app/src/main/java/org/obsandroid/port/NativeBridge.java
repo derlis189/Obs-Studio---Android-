@@ -104,6 +104,7 @@ final class NativeBridge {
     static native int pushVtuberHardwareBuffer(long instanceId, android.hardware.HardwareBuffer buffer, int width, int height, boolean sideBySideAlpha, boolean allowAsync);
     static native void pushBrowserFrame(long instanceId, java.nio.ByteBuffer rgba, int width, int height, long timestampNs);
     static native int[] probeUvcInterfaces(byte[] rawDescriptors);
+    static native void setUvcBusDeviceCount(int count);
     static native boolean startUvcSession(String sessionKey, int fd, byte[] rawDescriptors, int targetHeight, int targetFps, int preferFmt);
     static native void stopUvcSession(String sessionKey);
     static native boolean startUvcCapture(int fd, byte[] rawDescriptors, int targetHeight);
@@ -137,6 +138,9 @@ final class NativeBridge {
         int width, int height, long timestamp, int rotation, boolean mirror, boolean fullRange, boolean rec709, String cameraId);
     static native int cameraHardwareBuffer(android.hardware.HardwareBuffer buffer,
         int width, int height, long timestamp, int rotation, boolean mirror, boolean allowAsync, String cameraId);
+    static native boolean cameraSurfaceTextureFrame(android.graphics.SurfaceTexture surfaceTexture,
+        int width, int height, long timestamp, int rotation, boolean mirror, boolean render, String cameraId);
+    static native void cameraSurfaceTextureRelease(android.graphics.SurfaceTexture surfaceTexture, String cameraId);
     static native void screenFrame(java.nio.ByteBuffer rgba, int stride, int width, int height, long timestamp);
     static native int screenHardwareBuffer(android.hardware.HardwareBuffer buffer,
         int width, int height, long timestamp, boolean allowAsync);

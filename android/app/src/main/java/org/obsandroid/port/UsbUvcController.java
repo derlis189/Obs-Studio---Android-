@@ -60,9 +60,10 @@ final class UsbUvcController {
         final int height;
         final int fps;
         final int fmt;
+        final boolean sharedBus;
 
         ActiveSession(String sessionKey, UsbDevice device, UsbDeviceConnection connection,
-                      List<UsbInterface> claimedInterfaces, int height, int fps, int fmt) {
+                      List<UsbInterface> claimedInterfaces, int height, int fps, int fmt, boolean sharedBus) {
             this.sessionKey = sessionKey;
             this.devPath = device.getDeviceName();
             this.device = device;
@@ -71,6 +72,7 @@ final class UsbUvcController {
             this.height = height;
             this.fps = fps;
             this.fmt = fmt;
+            this.sharedBus = sharedBus;
         }
     }
 
@@ -120,11 +122,15 @@ final class UsbUvcController {
     }
 
     static String stableDeviceId(UsbDevice dev, boolean duplicateVidPid) {
+        return stableDeviceId(dev, duplicateVidPid, false);
+    }
+
+    static String stableDeviceId(UsbDevice dev, boolean duplicateVidPid, boolean duplicateSerial) {
         if (dev == null) return "default";
         String base = vidPidKey(dev);
         if (duplicateVidPid) {
             String ser = safeSerial(dev);
-            if (!ser.isEmpty()) return base + ":" + ser;
+            if (!ser.isEmpty() && !duplicateSerial) return base + ":" + ser;
             return base + "@" + dev.getDeviceId();
         }
         return base;
@@ -138,7 +144,7 @@ final class UsbUvcController {
         if (selector.regionMatches(true, 0, vp + ":", 0, vp.length() + 1)) {
             String wantSer = selector.substring(vp.length() + 1);
             String actualSer = safeSerial(dev);
-            return actualSer.isEmpty() || wantSer.equalsIgnoreCase(actualSer);
+            return !actualSer.isEmpty() && wantSer.equalsIgnoreCase(actualSer);
         }
         if (selector.regionMatches(true, 0, vp + "@", 0, vp.length() + 1)) {
             try {
@@ -156,20 +162,34 @@ final class UsbUvcController {
             if (mgr == null) return "";
             List<UsbDevice> uvcDevs = new ArrayList<>();
             Map<String, Integer> vpCounts = new LinkedHashMap<>();
+            Map<String, Integer> vpSerCounts = new LinkedHashMap<>();
             for (UsbDevice dev : mgr.getDeviceList().values()) {
                 if (!isUvcDevice(dev)) continue;
                 uvcDevs.add(dev);
                 String vp = vidPidKey(dev);
                 vpCounts.put(vp, vpCounts.getOrDefault(vp, 0) + 1);
+                String ser = safeSerial(dev);
+                if (!ser.isEmpty()) {
+                    String vpSer = vp + ":" + ser;
+                    vpSerCounts.put(vpSer, vpSerCounts.getOrDefault(vpSer, 0) + 1);
+                }
             }
+            uvcDevs.sort((a, b) -> Integer.compare(a.getDeviceId(), b.getDeviceId()));
+            Map<String, Integer> vpOrdinal = new LinkedHashMap<>();
             for (UsbDevice dev : uvcDevs) {
-                boolean dup = vpCounts.getOrDefault(vidPidKey(dev), 0) > 1;
-                String id = stableDeviceId(dev, dup);
+                String vp = vidPidKey(dev);
+                boolean dup = vpCounts.getOrDefault(vp, 0) > 1;
+                String ser = safeSerial(dev);
+                boolean dupSer = !ser.isEmpty() && vpSerCounts.getOrDefault(vp + ":" + ser, 0) > 1;
+                String id = stableDeviceId(dev, dup, dupSer);
+                int ord = vpOrdinal.getOrDefault(vp, 0) + 1;
+                vpOrdinal.put(vp, ord);
                 String name = dev.getProductName();
                 if (name == null || name.isEmpty()) name = dev.getManufacturerName();
                 if (name == null || name.isEmpty()) name = "Cámara/Capturadora USB";
-                String label = String.format(Locale.US, "USB UVC: %s (%04X:%04X)",
-                    name, dev.getVendorId(), dev.getProductId());
+                String suffix = dup ? (" #" + ord) : "";
+                String label = String.format(Locale.US, "USB UVC: %s (%04X:%04X)%s",
+                    name, dev.getVendorId(), dev.getProductId(), suffix);
                 sb.append(id).append('\t').append(label).append('\n');
             }
         } catch (Exception e) {
@@ -303,33 +323,66 @@ final class UsbUvcController {
         UsbManager mgr = context.getSystemService(UsbManager.class);
         if (mgr == null) return;
 
-        // Collect all currently connected UVC devices
+        // Collect all currently connected UVC devices in deterministic deviceId order
         List<UsbDevice> connected = new ArrayList<>();
+        Map<String, UsbDevice> connectedByPath = new LinkedHashMap<>();
         Map<String, Integer> vpCounts = new LinkedHashMap<>();
+        Map<String, Integer> vpSerCounts = new LinkedHashMap<>();
         for (UsbDevice dev : mgr.getDeviceList().values()) {
             if (!isUvcDevice(dev)) continue;
             connected.add(dev);
             String vp = vidPidKey(dev);
             vpCounts.put(vp, vpCounts.getOrDefault(vp, 0) + 1);
+            String ser = safeSerial(dev);
+            if (!ser.isEmpty()) {
+                String vpSer = vp + ":" + ser;
+                vpSerCounts.put(vpSer, vpSerCounts.getOrDefault(vpSer, 0) + 1);
+            }
+        }
+        connected.sort((a, b) -> Integer.compare(a.getDeviceId(), b.getDeviceId()));
+        for (UsbDevice dev : connected) {
+            connectedByPath.put(dev.getDeviceName(), dev);
         }
 
-        // Resolve each desired request to a unique physical UsbDevice (supports multiple USB cameras)
+        // Report total UVC devices sharing the USB bus so native layer automatically prefers
+        // compressed MJPEG and caps USB 2.0 ISO alt bandwidth when >=2 cards share a USB-C hub.
+        final int busDeviceCount = Math.max(connected.size(), desiredRequests.size());
+        final boolean wantSharedBus = busDeviceCount >= 2;
+        try {
+            NativeBridge.setUvcBusDeviceCount(Math.max(1, busDeviceCount));
+        } catch (Throwable ignored) {}
+
+        // Snapshot currently active sessions so already-streaming devices keep sticky assignments
+        // across scene transitions (zero unnecessary teardown/reopen or card swapping).
+        Map<String, ActiveSession> activeSnapshot;
+        synchronized (stateLock) {
+            activeSnapshot = new LinkedHashMap<>(activeByPath);
+        }
+
+        // Resolve each desired request to a unique physical UsbDevice (3-pass sticky assignment)
         Map<String, UsbDevice> targetDevByPath = new LinkedHashMap<>();
         Map<String, UvcRequest> targetReqByPath = new LinkedHashMap<>();
-        for (UvcRequest req : desiredRequests) {
+        boolean[] reqAssigned = new boolean[desiredRequests.size()];
+
+        // Pass 1: Keep already-active devices bound to their matching request
+        for (int i = 0; i < desiredRequests.size(); ++i) {
+            UvcRequest req = desiredRequests.get(i);
             UsbDevice chosen = null;
-            for (UsbDevice dev : connected) {
-                if (targetDevByPath.containsKey(dev.getDeviceName())) continue;
-                if (matchesSelector(req.selector, dev)) {
-                    chosen = dev;
+            // Exact sessionKey match among active sessions first
+            for (ActiveSession cur : activeSnapshot.values()) {
+                UsbDevice live = connectedByPath.get(cur.devPath);
+                if (live == null || targetDevByPath.containsKey(cur.devPath)) continue;
+                if (cur.sessionKey.equalsIgnoreCase(req.selector)) {
+                    chosen = live;
                     break;
                 }
             }
-            if (chosen == null && !"default".equals(req.selector)) {
-                // Fallback to first unassigned UVC device if saved device ID is gone (e.g. swapped webcam)
-                for (UsbDevice dev : connected) {
-                    if (!targetDevByPath.containsKey(dev.getDeviceName())) {
-                        chosen = dev;
+            if (chosen == null) {
+                for (ActiveSession cur : activeSnapshot.values()) {
+                    UsbDevice live = connectedByPath.get(cur.devPath);
+                    if (live == null || targetDevByPath.containsKey(cur.devPath)) continue;
+                    if (matchesSelector(req.selector, live)) {
+                        chosen = live;
                         break;
                     }
                 }
@@ -337,6 +390,37 @@ final class UsbUvcController {
             if (chosen != null) {
                 targetDevByPath.put(chosen.getDeviceName(), chosen);
                 targetReqByPath.put(chosen.getDeviceName(), req);
+                reqAssigned[i] = true;
+            }
+        }
+
+        // Pass 2: Match remaining requests to remaining connected devices by selector
+        for (int i = 0; i < desiredRequests.size(); ++i) {
+            if (reqAssigned[i]) continue;
+            UvcRequest req = desiredRequests.get(i);
+            for (UsbDevice dev : connected) {
+                if (targetDevByPath.containsKey(dev.getDeviceName())) continue;
+                if (matchesSelector(req.selector, dev)) {
+                    targetDevByPath.put(dev.getDeviceName(), dev);
+                    targetReqByPath.put(dev.getDeviceName(), req);
+                    reqAssigned[i] = true;
+                    break;
+                }
+            }
+        }
+
+        // Pass 3: Fallback any remaining non-default request to an unassigned UVC device (e.g. swapped webcam)
+        for (int i = 0; i < desiredRequests.size(); ++i) {
+            if (reqAssigned[i]) continue;
+            UvcRequest req = desiredRequests.get(i);
+            if ("default".equals(req.selector)) continue;
+            for (UsbDevice dev : connected) {
+                if (!targetDevByPath.containsKey(dev.getDeviceName())) {
+                    targetDevByPath.put(dev.getDeviceName(), dev);
+                    targetReqByPath.put(dev.getDeviceName(), req);
+                    reqAssigned[i] = true;
+                    break;
+                }
             }
         }
 
@@ -357,7 +441,8 @@ final class UsbUvcController {
                     && want != null
                     && cur.height == want.height
                     && cur.fps == want.fps
-                    && cur.fmt == want.fmt;
+                    && cur.fmt == want.fmt
+                    && (cur.fmt != 0 || cur.sharedBus == wantSharedBus);
                 if (!keepSame) {
                     toClose.add(cur);
                     it.remove();
@@ -377,10 +462,13 @@ final class UsbUvcController {
             synchronized (stateLock) {
                 if (activeByPath.containsKey(path)) continue; // Already streaming at exact same mode!
             }
-            boolean dup = vpCounts.getOrDefault(vidPidKey(dev), 0) > 1;
-            String sessionKey = stableDeviceId(dev, dup);
+            String vp = vidPidKey(dev);
+            boolean dup = vpCounts.getOrDefault(vp, 0) > 1;
+            String ser = safeSerial(dev);
+            boolean dupSer = !ser.isEmpty() && vpSerCounts.getOrDefault(vp + ":" + ser, 0) > 1;
+            String sessionKey = stableDeviceId(dev, dup, dupSer);
             if (mgr.hasPermission(dev)) {
-                openAndStreamOnWorker(mgr, dev, sessionKey, req);
+                openAndStreamOnWorker(mgr, dev, sessionKey, req, wantSharedBus);
             } else {
                 boolean shouldAsk;
                 synchronized (stateLock) {
@@ -405,7 +493,7 @@ final class UsbUvcController {
         }
     }
 
-    private void openAndStreamOnWorker(UsbManager mgr, UsbDevice dev, String sessionKey, UvcRequest req) {
+    private void openAndStreamOnWorker(UsbManager mgr, UsbDevice dev, String sessionKey, UvcRequest req, boolean sharedBus) {
         if (disposed) return;
         UsbDeviceConnection conn = null;
         List<UsbInterface> claimed = new ArrayList<>();
@@ -459,14 +547,14 @@ final class UsbUvcController {
 
             NativeBridge.enableCapture(4, true);
             Log.i(TAG, String.format(Locale.US,
-                "Starting native USB UVC [%s] fd=%d descBytes=%d target=%dp@%dfps fmt=%d (vc=%d vs=%d)",
-                sessionKey, fd, descriptors.length, req.height, req.fps, req.fmt, wantVcIf, wantVsIf));
+                "Starting native USB UVC [%s] fd=%d descBytes=%d target=%dp@%dfps fmt=%d sharedBus=%s (vc=%d vs=%d)",
+                sessionKey, fd, descriptors.length, req.height, req.fps, req.fmt, sharedBus, wantVcIf, wantVsIf));
             if (!NativeBridge.startUvcSession(sessionKey, fd, descriptors, req.height, req.fps, req.fmt)) {
                 Log.e(TAG, "NativeBridge.startUvcSession failed for " + sessionKey);
                 releaseConnection(conn, claimed);
                 return;
             }
-            ActiveSession sess = new ActiveSession(sessionKey, dev, conn, claimed, req.height, req.fps, req.fmt);
+            ActiveSession sess = new ActiveSession(sessionKey, dev, conn, claimed, req.height, req.fps, req.fmt, sharedBus);
             synchronized (stateLock) {
                 if (disposed) {
                     // Disposed while opening — tear down cleanly
@@ -549,10 +637,12 @@ final class UsbUvcController {
                     JSONObject item = new JSONObject();
                     item.put("sessionKey", s.sessionKey);
                     item.put("vidPid", vidPidKey(s.device));
+                    item.put("deviceId", s.device.getDeviceId());
                     item.put("product", s.device.getProductName() != null ? s.device.getProductName() : "");
                     item.put("height", s.height);
                     item.put("fps", s.fps);
                     item.put("fmt", s.fmt);
+                    item.put("sharedBus", s.sharedBus);
                     active.put(item);
                 }
                 for (String p : pendingPermPaths) pending.put(p);
@@ -576,6 +666,7 @@ final class UsbUvcController {
                     if (!isUvcDevice(dev)) continue;
                     JSONObject item = new JSONObject();
                     item.put("vidPid", vidPidKey(dev));
+                    item.put("deviceId", dev.getDeviceId());
                     item.put("product", dev.getProductName() != null ? dev.getProductName() : "");
                     item.put("hasPermission", mgr.hasPermission(dev));
                     item.put("interfaceCount", dev.getInterfaceCount());
