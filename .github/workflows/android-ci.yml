@@ -2,6 +2,10 @@ name: Android build and regression checks
 
 on:
   push:
+    tags-ignore:
+      - 'v*'
+    paths-ignore:
+      - '.github/workflows/release-prerelease.yml'
   pull_request:
   workflow_dispatch:
 

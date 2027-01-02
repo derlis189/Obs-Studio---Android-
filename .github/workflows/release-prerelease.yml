@@ -1,0 +1,117 @@
+name: Publish APK Pre-release
+
+on:
+  push:
+    tags:
+      - 'v*-beta.*'
+      - 'v*-rc.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.8.0-beta.1)'
+        required: true
+        type: string
+      run_id:
+        description: 'Optional green android-ci.yml run ID to reuse'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: Publish Verified APK Pre-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 5
+          fetch-tags: true
+
+      - name: Resolve verified APK CI run and publish Pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "Publishing pre-release for tag: $TAG (commit $GITHUB_SHA)"
+
+          RUN_ID="${INPUT_RUN_ID:-}"
+          find_green_run() {
+            local sha="$1"
+            gh run list --workflow android-ci.yml --limit 20 --json databaseId,headSha,conclusion \
+              --jq ".[] | select(.headSha == \"$sha\" and .conclusion == \"success\") | .databaseId" | head -n 1
+          }
+
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(find_green_run "$GITHUB_SHA" || true)
+          fi
+
+          # If only workflow files changed since HEAD~1, reuse HEAD~1's verified APK build
+          if [ -z "$RUN_ID" ] && git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            if git diff --quiet HEAD~1 HEAD -- android flutter_ui patches scripts dependencies-lock.json source-lock.json; then
+              PARENT_SHA=$(git rev-parse HEAD~1)
+              echo "No app/native/dependency diff since HEAD~1 ($PARENT_SHA); checking parent CI run..."
+              RUN_ID=$(find_green_run "$PARENT_SHA" || true)
+            fi
+          fi
+
+          if [ -z "$RUN_ID" ]; then
+            echo "::error::No successful android-ci.yml run found for $GITHUB_SHA (or identical-code HEAD~1)."
+            exit 1
+          fi
+          echo "Using verified Android CI run: $RUN_ID"
+
+          mkdir -p /tmp/release-apk
+          gh run download "$RUN_ID" -n obs-studio-android-debug-apk -D /tmp/release-apk
+          SRC_APK=$(find /tmp/release-apk -maxdepth 2 -name '*.apk' | head -n 1)
+          if [ -z "$SRC_APK" ] || [ ! -s "$SRC_APK" ]; then
+            echo "::error::APK artifact missing from run $RUN_ID"
+            exit 1
+          fi
+
+          ASSET_NAME="OBS-Studio-Android-${TAG}-arm64.apk"
+          DST_APK="/tmp/release-apk/${ASSET_NAME}"
+          if [ "$SRC_APK" != "$DST_APK" ]; then
+            cp -f "$SRC_APK" "$DST_APK"
+          fi
+          SHA256=$(sha256sum "$DST_APK" | awk '{print $1}')
+          SIZE_HR=$(ls -lh "$DST_APK" | awk '{print $5}')
+          echo "Prepared $ASSET_NAME ($SIZE_HR, sha256=$SHA256)"
+
+          # Extract annotated tag message as release notes if present
+          TAG_NOTES=$(git tag -l --format='%(contents)' "$TAG" || true)
+          NOTES_FILE="/tmp/release-apk/notes.md"
+          if [ -n "${TAG_NOTES// }" ]; then
+            printf '%s\n' "$TAG_NOTES" > "$NOTES_FILE"
+          else
+            printf 'Pre-release %s built from commit `%s`.\n' "$TAG" "$GITHUB_SHA" > "$NOTES_FILE"
+          fi
+          cat >> "$NOTES_FILE" <<EOF
+
+          ---
+          - **CI Run:** https://github.com/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}
+          - **APK:** \`${ASSET_NAME}\` (${SIZE_HR})
+          - **SHA-256:** \`${SHA256}\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DST_APK" --clobber
+            gh release edit "$TAG" --prerelease --title "OBS Studio Android ${TAG} (Pre-release)" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" "$DST_APK" \
+              --prerelease \
+              --title "OBS Studio Android ${TAG} (Pre-release)" \
+              --notes-file "$NOTES_FILE"
+          fi
+          gh release view "$TAG" --json url,tagName,isPrerelease,assets --jq '{url, tagName, isPrerelease, assets: [.assets[].name]}'
