@@ -94,6 +94,60 @@ void main() {
   );
 
   testWidgets(
+    'TcStreamStatusOverlay hides camera Zoom and PRO badges in Studio Mode',
+    (tester) async {
+      final cam = const ObsSourceItem(
+        id: 7,
+        name: 'Cámara (Android)',
+        kind: 'android_camera',
+        cameraZoom: 2.0,
+        visible: true,
+        locked: true,
+        w: 1920,
+        h: 1080,
+      );
+
+      Widget buildOverlay(bool studioMode) => MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: Stack(
+            children: [
+              TcStreamStatusOverlay(
+                state: ObsStudioState(
+                  connected: true,
+                  studioMode: studioMode,
+                  fps: 30,
+                  baseW: 1920,
+                  baseH: 1080,
+                  sources: [cam],
+                ),
+                extraActiveStreams: 0,
+                onTapStats: () {},
+                cameraZoom: 2.0,
+                activeCamera: cam,
+                cameraProBarOpen: true,
+                onToggleCameraProBar: () {},
+                onCameraQuickControl: (_) {},
+                onResetAutoFocus: () {},
+              ),
+            ],
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildOverlay(false));
+      expect(find.byKey(const ValueKey('camera-zoom-indicator')), findsOneWidget);
+      expect(find.byKey(const ValueKey('camera-pro-toggle')), findsOneWidget);
+      expect(find.byKey(const ValueKey('camera-pro-quick-bar')), findsOneWidget);
+
+      await tester.pumpWidget(buildOverlay(true));
+      expect(find.byKey(const ValueKey('camera-zoom-indicator')), findsNothing);
+      expect(find.byKey(const ValueKey('camera-pro-toggle')), findsNothing);
+      expect(find.byKey(const ValueKey('camera-pro-quick-bar')), findsNothing);
+    },
+  );
+
+  testWidgets(
     'CanvasTransformOverlay triggers tap-to-focus with reticle on locked camera',
     (tester) async {
       final cam = const ObsSourceItem(

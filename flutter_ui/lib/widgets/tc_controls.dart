@@ -696,7 +696,7 @@ class TcStreamStatusOverlay extends StatelessWidget {
               ),
             ),
           ),
-          if (cameraZoom != null) ...[
+          if (!state.studioMode && cameraZoom != null) ...[
             const SizedBox(height: 4),
             Center(
               child: Row(

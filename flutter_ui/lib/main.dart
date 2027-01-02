@@ -914,6 +914,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       setState(() {
         _state = next;
         _extraActiveStreams = extra;
+        if (next.studioMode) _cameraProBarOpen = false;
         if (!keepSelection) _selectedSourceId = null;
         if (isNewStreamError) {
           _lastShownStreamErrorSeq = incomingSeq;
@@ -925,6 +926,12 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
       });
     } else {
       _state = next;
+      if (next.studioMode && _cameraProBarOpen) {
+        setState(() => _cameraProBarOpen = false);
+      }
+    }
+    if (next.studioMode && _livePinchZoom.value != null) {
+      _livePinchZoom.value = null;
     }
     if (isNewStreamError && !_modalSuspended && !_streamErrorDialogOpen) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -950,6 +957,7 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
 
   Object _statusBarKey(ObsStudioState state) => (
     state.connected,
+    state.studioMode,
     state.pcRemoteMode,
     state.pcRemoteHost,
     state.streaming,
@@ -5055,19 +5063,28 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                   >(
                                     valueListenable: _livePinchZoom,
                                     builder: (_, pinchZoom, _) {
-                                      final activeCam = _activeCameraSource;
-                                      final shownZoom =
-                                          pinchZoom ?? activeCam?.cameraZoom;
+                                      final showCameraControls =
+                                          !_state.studioMode && !st.studioMode;
+                                      final activeCam = showCameraControls
+                                          ? _activeCameraSource
+                                          : null;
+                                      final shownZoom = showCameraControls
+                                          ? (pinchZoom ?? activeCam?.cameraZoom)
+                                          : null;
                                       return TcStreamStatusOverlay(
                                         state: st,
                                         extraActiveStreams: _extraActiveStreams,
                                         cameraZoom: shownZoom,
-                                        zoomAdjusting: pinchZoom != null,
+                                        zoomAdjusting:
+                                            showCameraControls &&
+                                            pinchZoom != null,
                                         onTapZoom: activeCam != null
                                             ? _cycleActiveCameraZoom
                                             : null,
                                         activeCamera: activeCam,
-                                        cameraProBarOpen: _cameraProBarOpen,
+                                        cameraProBarOpen:
+                                            showCameraControls &&
+                                            _cameraProBarOpen,
                                         onToggleCameraProBar: activeCam != null
                                             ? () => setState(
                                                 () => _cameraProBarOpen =
@@ -5148,10 +5165,13 @@ class _StudioHomeScreenState extends State<StudioHomeScreen>
                                     right: portrait ? 12 : 60,
                                     top: portrait
                                         ? productionMenuTop +
-                                              (_activeCameraSource != null
+                                              (!_state.studioMode &&
+                                                      _activeCameraSource !=
+                                                          null
                                                   ? 74
                                                   : 50)
-                                        : (_activeCameraSource != null
+                                        : (!_state.studioMode &&
+                                                  _activeCameraSource != null
                                               ? 66
                                               : 40),
                                     child: Center(

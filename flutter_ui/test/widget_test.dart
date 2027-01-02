@@ -45,7 +45,13 @@ void main() {
                 'previewScene': 'Cámara 2',
                 'scenes': ['Cámara 1', 'Cámara 2'],
                 'sources': [
-                  {'id': 1, 'name': 'Cámara Android', 'visible': true},
+                  {
+                    'id': 1,
+                    'name': 'Cámara Android',
+                    'kind': 'android_camera',
+                    'cameraZoom': 1.0,
+                    'visible': true,
+                  },
                 ],
                 'audio': [
                   {'name': 'Micrófono', 'volume': 0.85, 'muted': false},
@@ -122,6 +128,17 @@ void main() {
           findsOneWidget,
         );
         expect(
+          find.byKey(const ValueKey('camera-zoom-indicator')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('camera-pro-toggle')), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('camera-pro-toggle')));
+        await tester.pump();
+        expect(
+          find.byKey(const ValueKey('camera-pro-quick-bar')),
+          findsOneWidget,
+        );
+        expect(
           find.byKey(const ValueKey('mobile-bottom-controls')),
           findsOneWidget,
         );
@@ -132,6 +149,9 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
         expect(find.byKey(const ValueKey('studio-workspace')), findsOneWidget);
+        expect(find.byKey(const ValueKey('camera-zoom-indicator')), findsNothing);
+        expect(find.byKey(const ValueKey('camera-pro-toggle')), findsNothing);
+        expect(find.byKey(const ValueKey('camera-pro-quick-bar')), findsNothing);
         expect(find.byKey(const ValueKey('studio-cut')), findsOneWidget);
         expect(find.byKey(const ValueKey('studio-take')), findsOneWidget);
         if (size.width > size.height) {
