@@ -156,8 +156,14 @@ public final class NativeChatManager {
             }
             if (inst.extractorWebView == null) {
                 Toast.makeText(act, inst.rawUrl.isEmpty()
-                    ? "Pega primero una URL de chat en Propiedades"
-                    : "Conectado por WebSocket nativo (no requiere iniciar sesión)",
+                    ? ObsLanguage.t(act,
+                        "Pega primero una URL de chat en Propiedades",
+                        "Cole primeiro uma URL de chat em Propriedades",
+                        "Paste a chat URL in Properties first")
+                    : ObsLanguage.t(act,
+                        "Conectado por WebSocket nativo (no requiere iniciar sesión)",
+                        "Conectado via WebSocket nativo (não requer login)",
+                        "Connected via native WebSocket (no sign-in required)"),
                     Toast.LENGTH_SHORT).show();
                 return;
             }
@@ -173,11 +179,66 @@ public final class NativeChatManager {
     }
 
     public static void destroyAll() {
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
         sRender.post(() -> {
-            List<ChatInstance> all = new ArrayList<>(sInstances.values());
-            sInstances.clear();
-            for (ChatInstance inst : all) inst.shutdown();
+            try {
+                List<ChatInstance> all = new ArrayList<>(sInstances.values());
+                sInstances.clear();
+                for (ChatInstance inst : all) inst.shutdown();
+            } finally {
+                latch.countDown();
+            }
         });
+        try {
+            latch.await(1500, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    static JSONObject getDiagnosticSnapshot() {
+        JSONObject snap = new JSONObject();
+        try {
+            int total = 0;
+            int visibleCount = 0;
+            JSONArray items = new JSONArray();
+            for (ChatInstance inst : sInstances.values()) {
+                if (inst == null || inst.destroyed) continue;
+                total++;
+                if (inst.visible && !inst.dormant) visibleCount++;
+                if (items.length() < 8) {
+                    JSONObject item = new JSONObject();
+                    item.put("id", inst.id);
+                    item.put("multichat", inst.multiMode);
+                    item.put("visible", inst.visible);
+                    item.put("dormant", inst.dormant);
+                    item.put("size", inst.cfg.width + "x" + inst.cfg.height + "@" + inst.cfg.renderScale + "x");
+                    item.put("submittedFrames", inst.submittedFrames);
+                    item.put("status", inst.status);
+                    if (inst.multiMode) {
+                        JSONArray chs = new JSONArray();
+                        for (ChatInstance ch : inst.channels.values()) {
+                            JSONObject co = new JSONObject();
+                            co.put("platform", ch.platform);
+                            co.put("received", ch.receivedMessages);
+                            co.put("transport", ch.activeWs != null ? ch.protocol : ch.extractorWebView != null ? "web" : "connecting");
+                            co.put("status", ch.status);
+                            chs.put(co);
+                        }
+                        item.put("channels", chs);
+                    } else {
+                        item.put("platform", inst.rawUrl.isEmpty() ? "demo" : platformForUrl(inst.rawUrl.contains("://") ? inst.rawUrl : "https://" + inst.rawUrl));
+                        item.put("transport", inst.activeWs != null ? inst.protocol : inst.extractorWebView != null ? "web" : (inst.rawUrl.isEmpty() ? "demo" : "connecting"));
+                    }
+                    items.put(item);
+                }
+            }
+            snap.put("totalChatSources", total);
+            snap.put("activeChatSources", visibleCount);
+            snap.put("studioIdle", studioIdle);
+            snap.put("instances", items);
+        } catch (Throwable ignored) {}
+        return snap;
     }
 
     static void inspect(long id, java.util.function.Consumer<JSONObject> callback) {
@@ -606,19 +667,26 @@ public final class NativeChatManager {
                 sMain.post(() -> {
                     if (destroyed || activity.isFinishing()) return;
                     if (current.isEmpty()) {
-                        Toast.makeText(activity, "Agrega las URLs de los canales en Propiedades", Toast.LENGTH_LONG).show();
+                        Toast.makeText(activity, ObsLanguage.t(activity,
+                            "Agrega las URLs de los canales en Propiedades",
+                            "Adicione as URLs dos canais em Propriedades",
+                            "Add channel URLs in Properties"), Toast.LENGTH_LONG).show();
                         return;
                     }
-                    new android.app.AlertDialog.Builder(activity).setTitle("Canales de Multichat")
+                    String closeLabel = ObsLanguage.t(activity, "Cerrar", "Fechar", "Close");
+                    new android.app.AlertDialog.Builder(activity)
+                        .setTitle(ObsLanguage.t(activity, "Canales de Multichat", "Canais do Multichat", "Multichat Channels"))
                         .setItems(labels, (dialog, index) -> {
                             ChatInstance channel = current.get(index);
                             if (channel.destroyed) return;
                             if (channel.extractorWebView != null) channel.openInteractDialog(activity);
                             else new android.app.AlertDialog.Builder(activity).setTitle(labels[index])
-                                .setPositiveButton("Reconectar canal", (d, w) -> sRender.post(() -> {
-                                    if (!channel.destroyed) channel.restartTransport();
-                                })).setNegativeButton("Cerrar", null).show();
-                        }).setNegativeButton("Cerrar", null).show();
+                                .setPositiveButton(ObsLanguage.t(activity, "Reconectar canal", "Reconectar canal", "Reconnect channel"),
+                                    (d, w) -> sRender.post(() -> {
+                                        if (!channel.destroyed) channel.restartTransport();
+                                    }))
+                                .setNegativeButton(closeLabel, null).show();
+                        }).setNegativeButton(closeLabel, null).show();
                 });
             });
         }
@@ -1041,20 +1109,23 @@ public final class NativeChatManager {
             bar.setBackgroundColor(Color.parseColor("#2A2E39"));
 
             TextView title = new TextView(act);
-            title.setText("Iniciar sesión / Verificar chat");
+            title.setText(ObsLanguage.t(act,
+                "Iniciar sesión / Verificar chat",
+                "Entrar / Verificar chat",
+                "Sign in / Verify chat"));
             title.setTextColor(Color.WHITE);
             title.setTextSize(14f);
             bar.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
             Button reloadBtn = new Button(act);
-            reloadBtn.setText("Recargar");
+            reloadBtn.setText(ObsLanguage.t(act, "Recargar", "Recarregar", "Reload"));
             reloadBtn.setOnClickListener(v -> {
                 if (extractorWebView != null) extractorWebView.reload();
             });
             bar.addView(reloadBtn);
 
             Button closeBtn = new Button(act);
-            closeBtn.setText("Cerrar");
+            closeBtn.setText(ObsLanguage.t(act, "Cerrar", "Fechar", "Close"));
             bar.addView(closeBtn);
             root.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -1202,6 +1273,8 @@ public final class NativeChatManager {
         String rest = url.substring(idx + 10);
         int q = rest.indexOf('?');
         if (q >= 0) rest = rest.substring(0, q);
+        int hash = rest.indexOf('#');
+        if (hash >= 0) rest = rest.substring(0, hash);
         String[] parts = rest.split("/");
         List<String> clean = new ArrayList<>();
         for (String p : parts) if (!p.isEmpty()) clean.add(p);
@@ -1216,7 +1289,8 @@ public final class NativeChatManager {
         if (ch.equals("videos") || ch.equals("directory") || ch.equals("moderator") || ch.equals("settings")) {
             return null;
         }
-        return ch.replaceAll("[^a-z0-9_]", "");
+        ch = ch.replaceAll("[^a-z0-9_]", "");
+        return ch.isEmpty() ? null : ch;
     }
 
     private static String extractKickChannel(String url) {
@@ -1227,6 +1301,8 @@ public final class NativeChatManager {
         String rest = url.substring(idx + 9);
         int q = rest.indexOf('?');
         if (q >= 0) rest = rest.substring(0, q);
+        int hash = rest.indexOf('#');
+        if (hash >= 0) rest = rest.substring(0, hash);
         String[] parts = rest.split("/");
         List<String> clean = new ArrayList<>();
         for (String p : parts) if (!p.isEmpty()) clean.add(p);
@@ -1234,15 +1310,18 @@ public final class NativeChatManager {
         String ch = "popout".equalsIgnoreCase(clean.get(0)) && clean.size() >= 2 ? clean.get(1) : clean.get(0);
         ch = ch.toLowerCase(Locale.US);
         if (ch.equals("categories") || ch.equals("browse")) return null;
-        return ch.replaceAll("[^a-z0-9_-]", "");
+        ch = ch.replaceAll("[^a-z0-9_-]", "");
+        return ch.isEmpty() ? null : ch;
     }
 
     private static String normalizeYoutubeChatUrl(String url) {
-        if (url.contains("youtube.com/watch") || url.contains("youtu.be/") || url.contains("youtube.com/live/")) {
+        if (url.contains("youtube.com/watch") || url.contains("youtu.be/")
+                || url.contains("youtube.com/live/") || url.contains("youtube.com/live_chat")) {
             String vid = "";
-            int pos = url.indexOf("v=");
+            int pos = url.indexOf("?v=");
+            if (pos < 0) pos = url.indexOf("&v=");
             if (pos >= 0) {
-                vid = url.substring(pos + 2);
+                vid = url.substring(pos + 3);
             } else if ((pos = url.indexOf("youtu.be/")) >= 0) {
                 vid = url.substring(pos + 9);
             } else if ((pos = url.indexOf("youtube.com/live/")) >= 0) {
@@ -1314,6 +1393,7 @@ public final class NativeChatManager {
                 // consume response headers
             }
             sock.setSoTimeout(70000);
+            if (owner.pendingSocket == sock) owner.pendingSocket = null;
             return ws;
             } catch (IOException | RuntimeException error) {
                 try { sock.close(); } catch (IOException ignored) { }
@@ -1330,6 +1410,7 @@ public final class NativeChatManager {
                     byte[] arr = bos.toByteArray();
                     return new String(arr, 0, Math.max(0, arr.length - 1), StandardCharsets.US_ASCII);
                 }
+                if (bos.size() >= 16384) throw new IOException("HTTP header line too long");
                 bos.write(cur);
                 prev = cur;
             }
@@ -1387,10 +1468,12 @@ public final class NativeChatManager {
                 boolean masked = (b1 & 0x80) != 0;
                 long len = b1 & 0x7F;
                 if (len == 126) {
-                    len = ((in.read() & 0xFF) << 8) | (in.read() & 0xFF);
+                    byte[] ext = readExact(in, 2);
+                    len = ((ext[0] & 0xFF) << 8) | (ext[1] & 0xFF);
                 } else if (len == 127) {
+                    byte[] ext = readExact(in, 8);
                     len = 0;
-                    for (int i = 0; i < 8; i++) len = (len << 8) | (in.read() & 0xFF);
+                    for (int i = 0; i < 8; i++) len = (len << 8) | (ext[i] & 0xFF);
                 }
                 if (len < 0 || len > 2 * 1024 * 1024) throw new IOException("Frame too large");
                 byte[] mask = masked ? readExact(in, 4) : null;
@@ -1410,6 +1493,9 @@ public final class NativeChatManager {
                 if (opcode == 0x9) { sendPong(data); continue; } // Ping
                 if (opcode == 0xA) continue; // Pong
                 if (opcode == 0x1 || opcode == 0x0) {
+                    if (message.size() + data.length > 2 * 1024 * 1024) {
+                        throw new IOException("Fragmented frame too large");
+                    }
                     message.write(data);
                     if (fin) return message.toString("UTF-8");
                 }

@@ -479,6 +479,7 @@ public final class BrowserSourceManager {
                 if (createdReader == null) {
                     if (wantZc && id > 0) hardwareRejected = true;
                     surfW = width;
+                    surfH = dualFrame() ? height * 2 : height;
                     createdReader = ImageReader.newInstance(surfW, surfH, PixelFormat.RGBA_8888, 3);
                 }
                 displayReader = createdReader;
@@ -594,8 +595,12 @@ public final class BrowserSourceManager {
 
         void layoutOffscreen() {
             if (webView == null || interacting) return;
-            int lw = (id < 0 && vtuberAlphaPack && surfaceZeroCopy) ? Math.min(2560, width * 2) : width;
-            int lh = dualFrame() ? height * 2 : height;
+            int lw = (surfaceZeroCopy && surfaceWidth > 0)
+                ? surfaceWidth
+                : ((id < 0 && vtuberAlphaPack && surfaceZeroCopy) ? Math.min(2560, width * 2) : width);
+            int lh = (surfaceZeroCopy && surfaceHeight > 0)
+                ? surfaceHeight
+                : (dualFrame() ? height * 2 : height);
             ViewGroup.LayoutParams lp = webView.getLayoutParams();
             if (lp == null || lp.width != lw || lp.height != lh) {
                 webView.setLayoutParams(new FrameLayout.LayoutParams(lw, lh));
@@ -806,8 +811,9 @@ public final class BrowserSourceManager {
             inst.transparent = transparent;
             inst.visible = visible;
             inst.pausePageWhenHidden = pausePageWhenHidden;
-            boolean cssChanged = (customCss != null && !customCss.equals(inst.customCss));
-            inst.customCss = customCss != null ? customCss : "";
+            String nextCss = customCss != null ? customCss : "";
+            boolean cssChanged = !nextCss.equals(inst.customCss);
+            inst.customCss = nextCss;
             String targetUrl = (url != null && !url.isEmpty()) ? url : "about:blank";
             boolean urlChanged = isNew || audioChanged || !targetUrl.equals(inst.url);
             if (urlChanged || alphaChanged) {
@@ -841,7 +847,6 @@ public final class BrowserSourceManager {
                 if (audioChanged) {
                     inst.webView.audioScript = inst.captureAudio ? audioScript : null;
                     inst.audioBridge.reset();
-                    if (!urlChanged) inst.webView.reload();
                 }
             }
 
@@ -873,6 +878,19 @@ public final class BrowserSourceManager {
             BrowserInstance inst = sInstances.get(id);
             if (inst == null || inst.destroyed || !inst.captureActive()) return;
             inst.nextScaleQueryMs = 0;
+            if (id > 0 && !inst.interacting && inst.surfaceZeroCopy && inst.webView != null) {
+                float hint = NativeBridge.getBrowserCaptureScale(id);
+                inst.adaptiveCapture = hint >= 0;
+                float nextScale = hint > 0 ? hint : 1.0f;
+                if (Math.abs(nextScale - inst.captureScale) > 0.01f) {
+                    inst.captureScale = nextScale;
+                    Activity activity = ObsHost.getActiveActivity();
+                    if (activity != null && !activity.isFinishing()) {
+                        inst.ensurePresentation(activity);
+                        inst.layoutOffscreen();
+                    }
+                }
+            }
             inst.markFrameChanged();
         });
     }
@@ -898,6 +916,62 @@ public final class BrowserSourceManager {
         sMain.post(() -> {
             for (BrowserInstance inst : sInstances.values()) inst.scheduleTick();
         });
+    }
+
+    private static String sanitizedTargetSummary(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return "empty";
+        if (rawUrl.startsWith("obs-html:")) return "obs-html";
+        if (rawUrl.startsWith("file://")) return "local-file";
+        try {
+            Uri u = Uri.parse(rawUrl);
+            String scheme = u.getScheme();
+            String host = u.getHost();
+            if (host != null && !host.isEmpty()) {
+                return (scheme != null ? scheme + "://" : "") + host;
+            }
+            return scheme != null ? scheme : "unknown";
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
+
+    static org.json.JSONObject getDiagnosticSnapshot() {
+        org.json.JSONObject snap = new org.json.JSONObject();
+        try {
+            int total = 0;
+            int active = 0;
+            org.json.JSONArray items = new org.json.JSONArray();
+            for (BrowserInstance inst : sInstances.values()) {
+                if (inst == null || inst.destroyed || inst.id <= 0) continue;
+                total++;
+                if (inst.captureActive()) active++;
+                if (items.length() < 12) {
+                    boolean gpu = inst.surfaceZeroCopy && !inst.interacting;
+                    org.json.JSONObject item = new org.json.JSONObject();
+                    item.put("id", inst.id);
+                    item.put("target", sanitizedTargetSummary(inst.url));
+                    item.put("logicalSize", inst.width + "x" + inst.height);
+                    item.put("capturedSize", inst.capturedWidth + "x" + inst.capturedHeight);
+                    item.put("fps", inst.fps);
+                    item.put("visible", inst.visible);
+                    item.put("interacting", inst.interacting);
+                    item.put("transparent", inst.transparent);
+                    item.put("captureAudio", inst.captureAudio);
+                    item.put("path", gpu ? "hardware_buffer" : "pixel_copy");
+                    item.put("hardwareRejected", inst.hardwareRejected);
+                    item.put("scale", inst.captureScale);
+                    item.put("displayHz", inst.displayHz);
+                    item.put("frames", inst.capturedFrames);
+                    item.put("failures", inst.captureFailures);
+                    items.put(item);
+                }
+            }
+            snap.put("totalBrowserSources", total);
+            snap.put("activeBrowserSources", active);
+            snap.put("thermalFpsCap", sThermalFpsCap);
+            snap.put("instances", items);
+        } catch (Throwable ignored) {}
+        return snap;
     }
 
     static org.json.JSONArray performanceStats() {
@@ -968,7 +1042,9 @@ public final class BrowserSourceManager {
             if (inst.url != null && !inst.url.isEmpty()) {
                 try { hostOnly = Uri.parse(inst.url).getHost(); } catch (Throwable ignored) {}
             }
-            title.setText("Interactuar: " + (hostOnly != null && !hostOnly.isEmpty() ? hostOnly : "Navegador"));
+            String fallbackTitle = ObsLanguage.t(activity, "Navegador", "Navegador", "Browser");
+            title.setText(ObsLanguage.t(activity, "Interactuar: ", "Interagir: ", "Interact: ")
+                + (hostOnly != null && !hostOnly.isEmpty() ? hostOnly : fallbackTitle));
             title.setTextColor(Color.WHITE);
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -978,21 +1054,21 @@ public final class BrowserSourceManager {
 
             Button backBtn = new Button(activity);
             backBtn.setText("←");
-            backBtn.setContentDescription("Atrás");
+            backBtn.setContentDescription(ObsLanguage.t(activity, "Atrás", "Voltar", "Back"));
             backBtn.setOnClickListener(v -> {
                 if (inst.webView != null && inst.webView.canGoBack()) inst.webView.goBack();
             });
             topBar.addView(backBtn);
 
             Button reloadBtn = new Button(activity);
-            reloadBtn.setText("Recargar");
+            reloadBtn.setText(ObsLanguage.t(activity, "Recargar", "Recarregar", "Reload"));
             reloadBtn.setOnClickListener(v -> {
                 if (inst.webView != null) inst.webView.reload();
             });
             topBar.addView(reloadBtn);
 
             Button closeBtn = new Button(activity);
-            closeBtn.setText("Cerrar");
+            closeBtn.setText(ObsLanguage.t(activity, "Cerrar", "Fechar", "Close"));
             topBar.addView(closeBtn);
 
             root.addView(topBar, new LinearLayout.LayoutParams(

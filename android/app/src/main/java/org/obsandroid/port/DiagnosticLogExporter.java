@@ -462,6 +462,18 @@ public final class DiagnosticLogExporter {
         } catch (Throwable t) {
             sb.append("(UsbPtpController error: ").append(t.getMessage()).append(")\n");
         }
+        sb.append("-- Browser Sources Snapshot --\n");
+        try {
+            sb.append(prettyJson(BrowserSourceManager.getDiagnosticSnapshot())).append('\n');
+        } catch (Throwable t) {
+            sb.append("(BrowserSourceManager error: ").append(t.getMessage()).append(")\n");
+        }
+        sb.append("-- Native Live Chat Snapshot --\n");
+        try {
+            sb.append(prettyJson(NativeChatManager.getDiagnosticSnapshot())).append('\n');
+        } catch (Throwable t) {
+            sb.append("(NativeChatManager error: ").append(t.getMessage()).append(")\n");
+        }
         sb.append("-- Device Diagnostics (Encoders, Network, Audio, Runtimes) --\n");
         sb.append(prettyJson(DeviceDiagnostics.getDiagnosticsJson(app))).append('\n');
 

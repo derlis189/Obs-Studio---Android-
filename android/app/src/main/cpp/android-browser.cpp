@@ -100,6 +100,7 @@ struct BrowserSourceInstance {
 };
 
 void call_java_id_only(jmethodID mid, int64_t id);
+void call_java_capture_refresh(int64_t id);
 
 void update_capture_scale(BrowserSourceInstance &inst)
 {
@@ -122,7 +123,7 @@ void update_capture_scale(BrowserSourceInstance &inst)
     if (scale > inst.capture_scale.load()) {
         inst.capture_scale.store(scale);
         // A static page may never produce another frame after being enlarged.
-        call_java_id_only(g_mid_capture_refresh, inst.id);
+        call_java_capture_refresh(inst.id);
     }
     const uint64_t now = os_gettime_ns();
     if (!inst.scale_window_ns) inst.scale_window_ns = now;
@@ -214,6 +215,16 @@ void call_java_id_only(jmethodID mid, int64_t id)
     if (!guard.env()) return;
     guard.env()->CallStaticVoidMethod(cls, mid, jlong(id));
     if (guard.env()->ExceptionCheck()) guard.env()->ExceptionClear();
+}
+
+void call_java_capture_refresh(int64_t id)
+{
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_browser_mutex);
+        mid = g_mid_capture_refresh;
+    }
+    call_java_id_only(mid, id);
 }
 
 void call_chat_id_bool(jmethodID mid, int64_t id, bool flag)
@@ -334,30 +345,65 @@ obs_properties_t *browser_get_properties(void *data)
 {
     obs_properties_t *props = obs_properties_create();
     obs_properties_add_text(props, "browser_help",
-        "Video HTML5/WebRTC y WebGL se capturan por GPU. Para VDO.Ninja usa el enlace de visualización (?view=...). "
-        "El emisor debe mantener el envío activo.", OBS_TEXT_INFO);
-    obs_property_t *local_chk = obs_properties_add_bool(props, "is_local_file", "Archivo local");
+        NTR("Video HTML5/WebRTC y WebGL se capturan por GPU. Para VDO.Ninja usa el enlace de visualización (?view=...). "
+            "El emisor debe mantener el envío activo.",
+            "Vídeo HTML5/WebRTC e WebGL são capturados via GPU. Para VDO.Ninja use o link de visualização (?view=...). "
+            "O transmissor deve manter o envio ativo.",
+            "HTML5/WebRTC video and WebGL are GPU-captured. For VDO.Ninja use the view link (?view=...). "
+            "The sender must keep transmitting."),
+        OBS_TEXT_INFO);
+    obs_property_t *local_chk = obs_properties_add_bool(props, "is_local_file",
+        NTR("Archivo local", "Arquivo local", "Local file"));
     obs_property_set_modified_callback(local_chk, on_is_local_file_modified);
 
     obs_properties_add_path(
-        props, "local_file", "Archivo local", OBS_PATH_FILE,
-        "Archivos HTML (*.html *.htm);;Todos los archivos (*.*)", nullptr);
+        props, "local_file", NTR("Archivo local", "Arquivo local", "Local file"), OBS_PATH_FILE,
+        NTR("Archivos HTML (*.html *.htm);;Todos los archivos (*.*)",
+            "Arquivos HTML (*.html *.htm);;Todos os arquivos (*.*)",
+            "HTML Files (*.html *.htm);;All Files (*.*)"),
+        nullptr);
     obs_properties_add_text(props, "url", "URL", OBS_TEXT_DEFAULT);
-    obs_properties_add_int(props, "width", "Ancho", 64, 3840, 1);
-    obs_properties_add_int(props, "height", "Alto", 64, 2160, 1);
+    obs_properties_add_int(props, "width", NTR("Ancho", "Largura", "Width"), 64, 3840, 1);
+    obs_properties_add_int(props, "height", NTR("Alto", "Altura", "Height"), 64, 2160, 1);
     obs_properties_add_int(props, "fps", "FPS", 1, 60, 1);
-    obs_properties_add_bool(props, "transparent", "Fondo transparente (RGBA)");
-    obs_properties_add_bool(props, "adaptive_capture", "Optimizar captura según tamaño y carga");
-    obs_properties_add_bool(props, "capture_audio", "Capturar audio de esta página (Web Audio)");
-    obs_properties_add_text(props, "audio_help", "Audio HTML5 y WebRTC accesible a la página. Los medios de otro origen necesitan permiso CORS. Evita duplicarlo con Audio interno.", OBS_TEXT_INFO);
-    obs_properties_add_text(props, "css", "CSS personalizado", OBS_TEXT_MULTILINE);
-    obs_properties_add_bool(props, "shutdown", "Pausar también la página cuando no esté visible");
+    obs_properties_add_bool(props, "transparent",
+        NTR("Fondo transparente (RGBA)", "Fundo transparente (RGBA)", "Transparent background (RGBA)"));
+    obs_properties_add_bool(props, "adaptive_capture",
+        NTR("Optimizar captura según tamaño y carga",
+            "Otimizar captura conforme tamanho e carga",
+            "Optimize capture by size and load"));
+    obs_properties_add_bool(props, "capture_audio",
+        NTR("Capturar audio de esta página (Web Audio)",
+            "Capturar áudio desta página (Web Audio)",
+            "Capture audio from this page (Web Audio)"));
+    obs_properties_add_text(props, "audio_help",
+        NTR("Audio HTML5 y WebRTC accesible a la página. Los medios de otro origen necesitan permiso CORS. Evita duplicarlo con Audio interno.",
+            "Áudio HTML5 e WebRTC acessível à página. Mídias de outra origem exigem CORS. Evite duplicar com Áudio interno.",
+            "HTML5 and WebRTC audio accessible to the page. Cross-origin media requires CORS. Avoid duplicating with Internal Audio."),
+        OBS_TEXT_INFO);
+    obs_properties_add_text(props, "css",
+        NTR("CSS personalizado", "CSS personalizado", "Custom CSS"), OBS_TEXT_MULTILINE);
+    obs_properties_add_bool(props, "shutdown",
+        NTR("Pausar también la página cuando no esté visible",
+            "Pausar também a página quando não estiver visível",
+            "Also pause page when not visible"));
     obs_properties_add_text(props, "capture_savings",
-        "Las capturas se pausan automáticamente al ocultar la fuente. Si no pausas también la página, "
-        "se conserva la sesión para volver más rápido. El límite térmico puede reducir los FPS de esta fuente.", OBS_TEXT_INFO);
-    obs_properties_add_button(props, "interact", "Interactuar con la página", on_interact_clicked);
+        NTR("Las capturas se pausan automáticamente al ocultar la fuente. Si no pausas también la página, "
+            "se conserva la sesión para volver más rápido. El límite térmico puede reducir los FPS de esta fuente.",
+            "As capturas são pausadas automaticamente ao ocultar a fonte. Se não pausar a página, "
+            "a sessão é mantida para retornar mais rápido. O limite térmico pode reduzir os FPS desta fonte.",
+            "Capture pauses automatically when hidden. Leaving the page running preserves its session for faster resume. "
+            "Thermal limits may reduce this source's FPS."),
+        OBS_TEXT_INFO);
+    obs_properties_add_button(props, "interact",
+        NTR("Interactuar con la página", "Interagir com a página", "Interact with page"),
+        on_interact_clicked);
     obs_properties_add_button(
-        props, "refreshnocache", "Actualizar caché de la página actual", on_refresh_clicked);
+        props, "refreshnocache",
+        NTR("Actualizar caché de la página actual",
+            "Atualizar cache da página atual",
+            "Refresh cache of current page"),
+        on_refresh_clicked);
 
     auto *inst = static_cast<BrowserSourceInstance *>(data);
     if (inst) {
@@ -639,13 +685,14 @@ std::string normalize_chat_url(std::string url)
     if (url.find("://") == std::string::npos) {
         url = std::string("https://") + url;
     }
-    // Auto-convert standard YouTube watch/live links to clean popout live chat
+    // Auto-convert standard YouTube watch/live/live_chat links to clean popout live chat
     if (url.find("youtube.com/watch") != std::string::npos || url.find("youtu.be/") != std::string::npos ||
-        url.find("youtube.com/live/") != std::string::npos) {
+        url.find("youtube.com/live/") != std::string::npos || url.find("youtube.com/live_chat") != std::string::npos) {
         std::string vid;
-        auto pos = url.find("v=");
+        auto pos = url.find("?v=");
+        if (pos == std::string::npos) pos = url.find("&v=");
         if (pos != std::string::npos) {
-            vid = url.substr(pos + 2);
+            vid = url.substr(pos + 3);
         } else if ((pos = url.find("youtu.be/")) != std::string::npos) {
             vid = url.substr(pos + 9);
         } else if ((pos = url.find("youtube.com/live/")) != std::string::npos) {
@@ -703,7 +750,8 @@ void apply_chat_settings(BrowserSourceInstance *inst, obs_data_t *settings)
         }
         obs_data_set_array(config, "channels", channels);
         obs_data_array_release(channels);
-        rawUrl = std::string("obs-multichat:") + obs_data_get_json(config);
+        const char *cfgJson = obs_data_get_json(config);
+        rawUrl = std::string("obs-multichat:") + (cfgJson ? cfgJson : "{}");
         obs_data_release(config);
     }
     int style = static_cast<int>(obs_data_get_int(settings, "chat_style"));
@@ -801,72 +849,119 @@ void chat_get_defaults(obs_data_t *settings)
 bool on_multichat_modified(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
 {
     const bool enabled = obs_data_get_bool(settings, "multichat_enabled");
+    const bool nativeMode = enabled || obs_data_get_bool(settings, "use_native_engine");
     const int count = std::clamp(int(obs_data_get_int(settings, "multichat_count")), 1, 6);
-    obs_property_set_visible(obs_properties_get(props, "url"), !enabled);
-    obs_property_set_visible(obs_properties_get(props, "use_native_engine"), !enabled);
-    obs_property_set_visible(obs_properties_get(props, "multichat_count"), enabled);
-    obs_property_set_visible(obs_properties_get(props, "multichat_show_platform"), enabled);
-    obs_property_set_visible(obs_properties_get(props, "multichat_show_channel"), enabled);
-    for (int index = 1; index <= 6; ++index)
-        obs_property_set_visible(obs_properties_get(props, ("multichat_channel_" + std::to_string(index)).c_str()), enabled && index <= count);
+    if (auto *p = obs_properties_get(props, "url")) obs_property_set_visible(p, !enabled);
+    if (auto *p = obs_properties_get(props, "use_native_engine")) obs_property_set_visible(p, !enabled);
+    if (auto *p = obs_properties_get(props, "multichat_count")) obs_property_set_visible(p, enabled);
+    if (auto *p = obs_properties_get(props, "multichat_show_platform")) obs_property_set_visible(p, enabled);
+    if (auto *p = obs_properties_get(props, "multichat_show_channel")) obs_property_set_visible(p, enabled);
+    for (int index = 1; index <= 6; ++index) {
+        if (auto *p = obs_properties_get(props, ("multichat_channel_" + std::to_string(index)).c_str()))
+            obs_property_set_visible(p, enabled && index <= count);
+    }
+    if (auto *p = obs_properties_get(props, "chat_render_scale")) obs_property_set_visible(p, nativeMode);
+    if (auto *p = obs_properties_get(props, "apply_css")) obs_property_set_visible(p, !nativeMode);
+    if (auto *p = obs_properties_get(props, "hide_chrome")) obs_property_set_visible(p, !nativeMode);
     return true;
 }
 
 obs_properties_t *chat_get_properties(void *)
 {
     obs_properties_t *p = obs_properties_create();
-    auto *multi = obs_properties_add_bool(p, "multichat_enabled", "Multichat · combinar varios canales");
+    auto *multi = obs_properties_add_bool(p, "multichat_enabled",
+        NTR("Multichat · combinar varios canales",
+            "Multichat · combinar vários canais",
+            "Multichat · combine multiple channels"));
     obs_property_set_modified_callback(multi, on_multichat_modified);
-    auto *count = obs_properties_add_int(p, "multichat_count", "Cantidad de canales", 1, 6, 1);
+    auto *count = obs_properties_add_int(p, "multichat_count",
+        NTR("Cantidad de canales", "Quantidade de canais", "Number of channels"), 1, 6, 1);
     obs_property_set_modified_callback(count, on_multichat_modified);
-    obs_properties_add_bool(p, "multichat_show_platform", "Mostrar icono de la plataforma");
-    obs_properties_add_bool(p, "multichat_show_channel", "Mostrar nombre del canal");
+    obs_properties_add_bool(p, "multichat_show_platform",
+        NTR("Mostrar icono de la plataforma", "Mostrar ícone da plataforma", "Show platform icon"));
+    obs_properties_add_bool(p, "multichat_show_channel",
+        NTR("Mostrar nombre del canal", "Mostrar nome do canal", "Show channel name"));
     for (int index = 1; index <= 6; ++index) {
         auto suffix = std::to_string(index);
         obs_properties_t *channel = obs_properties_create();
-        obs_properties_add_text(channel, ("multichat_url_" + suffix).c_str(), "URL de YouTube, Twitch o Kick", OBS_TEXT_DEFAULT);
-        obs_properties_add_group(p, ("multichat_channel_" + suffix).c_str(), ("Canal " + suffix).c_str(), OBS_GROUP_CHECKABLE, channel);
+        obs_properties_add_text(channel, ("multichat_url_" + suffix).c_str(),
+            NTR("URL de YouTube, Twitch o Kick",
+                "URL do YouTube, Twitch ou Kick",
+                "YouTube, Twitch, or Kick URL"),
+            OBS_TEXT_DEFAULT);
+        const std::string chTitle = std::string(NTR("Canal ", "Canal ", "Channel ")) + suffix;
+        obs_properties_add_group(p, ("multichat_channel_" + suffix).c_str(), chTitle.c_str(), OBS_GROUP_CHECKABLE, channel);
     }
-    obs_properties_add_text(p, "url", "URL del chat (Twitch, YouTube, Kick — vacío = vista previa)", OBS_TEXT_DEFAULT);
-    obs_properties_add_bool(p, "use_native_engine", "Motor nativo (10 diseños idénticos, WebSocket/extractor)");
-    obs_property_t *st = obs_properties_add_list(p, "chat_style", "Diseño del chat",
-                                                 OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-    obs_property_list_add_int(st, "Aurora Neon (Gaming Pro)", 0);
-    obs_property_list_add_int(st, "Nombre Flotante (Streamer Top)", 1);
-    obs_property_list_add_int(st, "Cristal Frosted (Glassmorphism)", 2);
-    obs_property_list_add_int(st, "Minimal Flotante (Sin cajas)", 3);
-    obs_property_list_add_int(st, "Esports HUD (Cyber Clean)", 4);
-    obs_property_list_add_int(st, "Kawaii / VTuber Soft", 5);
-    obs_property_list_add_int(st, "YouTube / Twitch Limpio", 6);
-    obs_property_list_add_int(st, "Degradado Neón (RGB Glow)", 7);
-    obs_property_list_add_int(st, "Podcast / Estudio Pro", 8);
-    obs_property_list_add_int(st, "Burbujas Chat (Estilo App)", 9);
+    obs_properties_add_text(p, "url",
+        NTR("URL del chat (Twitch, YouTube, Kick — vacío = vista previa)",
+            "URL do chat (Twitch, YouTube, Kick — vazio = prévia)",
+            "Chat URL (Twitch, YouTube, Kick — empty = preview)"),
+        OBS_TEXT_DEFAULT);
+    auto *nativeChk = obs_properties_add_bool(p, "use_native_engine",
+        NTR("Motor nativo (10 diseños idénticos, WebSocket/extractor)",
+            "Motor nativo (10 layouts idênticos, WebSocket/extrator)",
+            "Native engine (10 identical layouts, WebSocket/extractor)"));
+    obs_property_set_modified_callback(nativeChk, on_multichat_modified);
+    obs_property_t *st = obs_properties_add_list(p, "chat_style",
+        NTR("Diseño del chat", "Layout do chat", "Chat layout"),
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(st, NTR("Aurora Neon (Gaming Pro)", "Aurora Neon (Gaming Pro)", "Aurora Neon (Gaming Pro)"), 0);
+    obs_property_list_add_int(st, NTR("Nombre Flotante (Streamer Top)", "Nome Flutuante (Streamer Top)", "Floating Name (Top Streamer)"), 1);
+    obs_property_list_add_int(st, NTR("Cristal Frosted (Glassmorphism)", "Vidro Fosco (Glassmorphism)", "Frosted Glass (Glassmorphism)"), 2);
+    obs_property_list_add_int(st, NTR("Minimal Flotante (Sin cajas)", "Minimal Flutuante (Sem caixas)", "Minimal Floating (No boxes)"), 3);
+    obs_property_list_add_int(st, NTR("Esports HUD (Cyber Clean)", "Esports HUD (Cyber Clean)", "Esports HUD (Cyber Clean)"), 4);
+    obs_property_list_add_int(st, NTR("Kawaii / VTuber Soft", "Kawaii / VTuber Soft", "Kawaii / VTuber Soft"), 5);
+    obs_property_list_add_int(st, NTR("YouTube / Twitch Limpio", "YouTube / Twitch Limpo", "Clean YouTube / Twitch"), 6);
+    obs_property_list_add_int(st, NTR("Degradado Neón (RGB Glow)", "Degradê Neon (RGB Glow)", "Neon Gradient (RGB Glow)"), 7);
+    obs_property_list_add_int(st, NTR("Podcast / Estudio Pro", "Podcast / Estúdio Pro", "Podcast / Pro Studio"), 8);
+    obs_property_list_add_int(st, NTR("Burbujas Chat (Estilo App)", "Bolhas de Chat (Estilo App)", "Chat Bubbles (App Style)"), 9);
 
-    obs_properties_add_int_slider(p, "font_size", "Tamaño del texto (px)", 12, 72, 1);
-    auto *quality = obs_properties_add_list(p, "chat_render_scale", "Resolución del chat (motor nativo)",
-                                          OBS_COMBO_TYPE_RADIO, OBS_COMBO_FORMAT_INT);
-    obs_property_set_long_description(quality, "Aumenta la nitidez. Para cambiar el tama\xc3\xb1o en la escena, ajusta Ancho y Alto.");
-    obs_property_list_add_int(quality, "Normal (1×)", 1);
-    obs_property_list_add_int(quality, "Alta (2×)", 2);
-    obs_property_list_add_int(quality, "Ultra (3×)", 3);
-    obs_properties_add_int_slider(p, "bg_opacity", "Opacidad del fondo (%)", 0, 100, 5);
+    obs_properties_add_int_slider(p, "font_size",
+        NTR("Tamaño del texto (px)", "Tamanho do texto (px)", "Text size (px)"), 12, 72, 1);
+    auto *quality = obs_properties_add_list(p, "chat_render_scale",
+        NTR("Resolución del chat (motor nativo)",
+            "Resolução do chat (motor nativo)",
+            "Chat resolution (native engine)"),
+        OBS_COMBO_TYPE_RADIO, OBS_COMBO_FORMAT_INT);
+    obs_property_set_long_description(quality,
+        NTR("Aumenta la nitidez. Para cambiar el tamaño en la escena, ajusta Ancho y Alto.",
+            "Aumenta a nitidez. Para mudar o tamanho na cena, ajuste Largura e Altura.",
+            "Increases sharpness. To change size in the scene, adjust Width and Height."));
+    obs_property_list_add_int(quality, NTR("Normal (1×)", "Normal (1×)", "Normal (1×)"), 1);
+    obs_property_list_add_int(quality, NTR("Alta (2×)", "Alta (2×)", "High (2×)"), 2);
+    obs_property_list_add_int(quality, NTR("Ultra (3×)", "Ultra (3×)", "Ultra (3×)"), 3);
+    obs_properties_add_int_slider(p, "bg_opacity",
+        NTR("Opacidad del fondo (%)", "Opacidade do fundo (%)", "Background opacity (%)"), 0, 100, 5);
 
-    obs_property_t *ac = obs_properties_add_list(p, "accent_color", "Color de acento",
-                                                 OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-    obs_property_list_add_string(ac, "Cian Neón", "38BDF8");
-    obs_property_list_add_string(ac, "Morado Twitch", "A855F7");
-    obs_property_list_add_string(ac, "Rojo YouTube", "F43F5E");
-    obs_property_list_add_string(ac, "Verde Kick", "22C55E");
-    obs_property_list_add_string(ac, "Dorado", "F59E0B");
-    obs_property_list_add_string(ac, "Rosa Neón", "EC4899");
-    obs_property_list_add_string(ac, "Blanco", "FFFFFF");
+    obs_property_t *ac = obs_properties_add_list(p, "accent_color",
+        NTR("Color de acento", "Cor de destaque", "Accent color"),
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(ac, NTR("Cian Neón", "Ciano Neon", "Neon Cyan"), "38BDF8");
+    obs_property_list_add_string(ac, NTR("Morado Twitch", "Roxo Twitch", "Twitch Purple"), "A855F7");
+    obs_property_list_add_string(ac, NTR("Rojo YouTube", "Vermelho YouTube", "YouTube Red"), "F43F5E");
+    obs_property_list_add_string(ac, NTR("Verde Kick", "Verde Kick", "Kick Green"), "22C55E");
+    obs_property_list_add_string(ac, NTR("Dorado", "Dourado", "Gold"), "F59E0B");
+    obs_property_list_add_string(ac, NTR("Rosa Neón", "Rosa Neon", "Neon Pink"), "EC4899");
+    obs_property_list_add_string(ac, NTR("Blanco", "Branco", "White"), "FFFFFF");
 
-    obs_properties_add_int(p, "width", "Ancho", 160, 1920, 10);
-    obs_properties_add_int(p, "height", "Alto", 160, 1920, 10);
-    obs_properties_add_bool(p, "apply_css", "[Modo WebView] Aplicar CSS sobre la URL");
-    obs_properties_add_bool(p, "hide_chrome", "[Modo WebView] Ocultar barra superior y caja de escribir");
-    obs_properties_add_button(p, "interact", "Interactuar / Iniciar sesión en el chat", on_interact_clicked);
-    obs_properties_add_button(p, "refreshnocache", "Recargar chat", on_refresh_clicked);
+    obs_properties_add_int(p, "width", NTR("Ancho", "Largura", "Width"), 160, 1920, 10);
+    obs_properties_add_int(p, "height", NTR("Alto", "Altura", "Height"), 160, 1920, 10);
+    obs_properties_add_bool(p, "apply_css",
+        NTR("[Modo WebView] Aplicar CSS sobre la URL",
+            "[Modo WebView] Aplicar CSS sobre a URL",
+            "[WebView Mode] Apply CSS over URL"));
+    obs_properties_add_bool(p, "hide_chrome",
+        NTR("[Modo WebView] Ocultar barra superior y caja de escribir",
+            "[Modo WebView] Ocultar barra superior e campo de texto",
+            "[WebView Mode] Hide top bar and input box"));
+    obs_properties_add_button(p, "interact",
+        NTR("Interactuar / Iniciar sesión en el chat",
+            "Interagir / Entrar no chat",
+            "Interact / Sign in to chat"),
+        on_interact_clicked);
+    obs_properties_add_button(p, "refreshnocache",
+        NTR("Recargar chat", "Recarregar chat", "Reload chat"),
+        on_refresh_clicked);
     return p;
 }
 
@@ -975,28 +1070,22 @@ void android_browser_register()
     info.get_width = [](void *data) -> uint32_t {
         auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
         if (!holder || !*holder) return 1280;
-        auto *inst = holder->get();
-        if (inst->hw.active.load(std::memory_order_relaxed)) {
-            uint32_t hwW = inst->hw.reported_w.load(std::memory_order_relaxed);
-            if (hwW > 0) return hwW;
-        }
-        return uint32_t(inst->width);
+        const int w = holder->get()->width.load(std::memory_order_relaxed);
+        return w > 0 ? uint32_t(w) : 1280u;
     };
     info.get_height = [](void *data) -> uint32_t {
         auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
         if (!holder || !*holder) return 720;
-        auto *inst = holder->get();
-        if (inst->hw.active.load(std::memory_order_relaxed)) {
-            uint32_t hwH = inst->hw.reported_h.load(std::memory_order_relaxed);
-            if (hwH > 0) return hwH;
-        }
-        return uint32_t(inst->height);
+        const int h = holder->get()->height.load(std::memory_order_relaxed);
+        return h > 0 ? uint32_t(h) : 720u;
     };
     info.video_render = [](void *data, gs_effect_t *effect) {
         auto *holder = static_cast<std::shared_ptr<BrowserSourceInstance> *>(data);
         if (!holder || !*holder) return;
         auto *inst = holder->get();
         update_capture_scale(*inst);
+        const uint32_t draw_w = uint32_t(std::max(1, inst->width.load(std::memory_order_relaxed)));
+        const uint32_t draw_h = uint32_t(std::max(1, inst->height.load(std::memory_order_relaxed)));
         if (inst->hw.active.load(std::memory_order_acquire)) {
             // The upload already ran under OBS's graphics lock in
             // push_browser_hw_impl. Only sample the retained output here.
@@ -1011,13 +1100,13 @@ void android_browser_register()
                 else
                     gs_effect_set_texture(param, inst->hw.obs_tex);
                 while (gs_effect_loop(eff, "Draw")) {
-                    gs_draw_sprite(inst->hw.obs_tex, 0, inst->hw.tex_w, inst->hw.tex_h);
+                    gs_draw_sprite(inst->hw.obs_tex, 0, draw_w, draw_h);
                 }
                 gs_enable_framebuffer_srgb(previous_srgb);
                 return;
             }
         }
-        inst->frame.render(uint32_t(inst->width), uint32_t(inst->height));
+        inst->frame.render(draw_w, draw_h);
     };
     info.icon_type = OBS_ICON_TYPE_BROWSER;
     obs_register_source(&info);

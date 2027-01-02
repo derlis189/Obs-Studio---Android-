@@ -15,11 +15,12 @@ import java.util.function.Consumer;
 /** One Firefox session per source. Only this session receives its native bridge. */
 final class FirefoxPage extends GeckoView {
     static final ConcurrentHashMap<String,byte[]> documents = new ConcurrentHashMap<>();
+    static final ConcurrentHashMap<String,java.io.File> localRoots = new ConcurrentHashMap<>();
     private static GeckoResult<WebExtension> extension;
     private final GeckoSession session = new GeckoSession();
     private WebExtension.Port port;
     private boolean destroyed, ready, back, active = true, chatRequested;
-    private String pendingUrl, document, sourceCss, currentUrl;
+    private String pendingUrl, document, localToken, sourceCss, currentUrl;
     private Consumer<String> measured;
     private final java.util.ArrayDeque<String> pendingScripts = new java.util.ArrayDeque<>();
     long sourceId;
@@ -79,13 +80,23 @@ final class FirefoxPage extends GeckoView {
                         || !BrowserSourceManager.sameOrigin(Uri.parse(uri), Uri.parse(currentUrl))) {
                     cb.reject(); return;
                 }
-                new android.app.AlertDialog.Builder(activity).setTitle("Fuente Navegador " + sourceId)
-                    .setMessage(Uri.parse(uri).getHost() + " solicita cámara o micrófono.")
-                    .setPositiveButton("Permitir", (d,i) -> {
+                String host = Uri.parse(uri).getHost();
+                new android.app.AlertDialog.Builder(activity)
+                    .setTitle(ObsLanguage.t(activity,
+                        "Fuente Navegador " + sourceId,
+                        "Fonte Navegador " + sourceId,
+                        "Browser Source " + sourceId))
+                    .setMessage(ObsLanguage.t(activity,
+                        host + " solicita cámara o micrófono.",
+                        host + " solicita câmera ou microfone.",
+                        host + " is requesting camera or microphone access."))
+                    .setPositiveButton(ObsLanguage.t(activity, "Permitir", "Permitir", "Allow"), (d, i) -> {
                         if (destroyed || !BrowserSourceManager.sameOrigin(Uri.parse(uri),Uri.parse(currentUrl))) cb.reject();
                         else cb.grant(video == null || video.length == 0 ? null : video[0],
                                       mic == null || mic.length == 0 ? null : mic[0]);
-                    }).setNegativeButton("Cancelar",(d,i) -> cb.reject()).setOnCancelListener(d -> cb.reject()).show();
+                    })
+                    .setNegativeButton(ObsLanguage.t(activity, "Cancelar", "Cancelar", "Cancel"), (d, i) -> cb.reject())
+                    .setOnCancelListener(d -> cb.reject()).show();
             }
         });
         if (extension == null) extension = runtime.getWebExtensionController().ensureBuiltIn(
@@ -167,9 +178,37 @@ final class FirefoxPage extends GeckoView {
     void loadUrl(String url) {
         if (destroyed) return;
         if (document != null) { documents.remove(document); document = null; }
+        if (localToken != null) { localRoots.remove(localToken); localToken = null; }
         if (url != null && url.startsWith("file:///android_asset/chat/preview.html")) {
             WebRemoteServer.ensureStarted(getContext());
             url = WebRemoteServer.getLocalLoopbackBase() + url.substring("file:///android_asset".length());
+        } else if (url != null && url.startsWith("file://")) {
+            String path = null;
+            try {
+                path = Uri.parse(url).getPath();
+            } catch (Throwable ignored) {}
+            if (path == null || path.isEmpty()) {
+                path = url.substring("file://".length());
+            }
+            try {
+                java.io.File target = new java.io.File(path).getCanonicalFile();
+                java.io.File parent = target.getParentFile();
+                if (target.isFile() && target.canRead() && parent != null && parent.isDirectory()) {
+                    WebRemoteServer.ensureStarted(getContext());
+                    String tok = java.util.UUID.randomUUID().toString();
+                    localRoots.put(tok, parent);
+                    localToken = tok;
+                    url = WebRemoteServer.getLocalLoopbackBase()
+                        + "/obs-local/" + WebRemoteServer.getLocalToken()
+                        + "/" + tok + "/" + Uri.encode(target.getName());
+                } else {
+                    Log.w("ObsFirefox", "Local browser file not readable: " + path);
+                    url = "about:blank";
+                }
+            } catch (Throwable e) {
+                Log.w("ObsFirefox", "Failed to prepare local browser file", e);
+                url = "about:blank";
+            }
         }
         if (!isAllowedUri(url)) {
             Log.w("ObsFirefox", "Rejected disallowed URL in loadUrl: " + url);
@@ -181,6 +220,7 @@ final class FirefoxPage extends GeckoView {
         if (ready) session.loadUri(url);
     }
     void loadDataWithBaseURL(String base, String html, String mime, String charset, String unused) {
+        if (destroyed) return;
         WebRemoteServer.ensureStarted(getContext());
         String key = "/obs-document/" + WebRemoteServer.getLocalToken() + "/" + java.util.UUID.randomUUID();
         String prefix = "<meta name=referrer content=no-referrer><base href='" + android.text.TextUtils.htmlEncode(base) + "'>";
@@ -196,7 +236,8 @@ final class FirefoxPage extends GeckoView {
     void stopLoading() { if (ready) session.stop(); }
     void destroy() {
         destroyed = true;
-        if (document != null) documents.remove(document);
+        if (document != null) { documents.remove(document); document = null; }
+        if (localToken != null) { localRoots.remove(localToken); localToken = null; }
         if (port != null) port.disconnect();
         port = null;
         if (ready) { releaseSession(); session.close(); ready = false; }

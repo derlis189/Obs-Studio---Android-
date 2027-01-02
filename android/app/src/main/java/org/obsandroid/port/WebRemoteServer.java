@@ -558,6 +558,11 @@ public final class WebRemoteServer {
                 sendResponse(out, documentBytes == null ? 404 : 200, "text/html; charset=utf-8", documentBytes == null ? new byte[0] : documentBytes);
                 return;
             }
+            String localPrefix = "/obs-local/" + LOCAL_TOKEN + "/";
+            if (isLoopback && "GET".equals(method) && path.startsWith(localPrefix)) {
+                serveLocalBrowserFile(path.substring(localPrefix.length()), out);
+                return;
+            }
             if (isLoopback && path.startsWith("/vtuber/")) {
                 serveVtuberAsset(path.substring(8), out);
                 return;
@@ -821,6 +826,45 @@ public final class WebRemoteServer {
         File root = new File(sAppCtx.getFilesDir(), "obs-studio/vtuber").getCanonicalFile();
         File file = new File(root, relative).getCanonicalFile();
         return file.getPath().startsWith(root.getPath() + File.separator) ? file : null;
+    }
+
+    private static void serveLocalBrowserFile(String encodedRest, OutputStream out) throws IOException {
+        if (encodedRest == null || encodedRest.isEmpty()) {
+            sendResponse(out, 404, "text/plain", "Not Found".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        int slash = encodedRest.indexOf('/');
+        if (slash <= 0 || slash + 1 >= encodedRest.length()) {
+            sendResponse(out, 404, "text/plain", "Not Found".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        String token = encodedRest.substring(0, slash);
+        File root = FirefoxPage.localRoots.get(token);
+        if (root == null || !root.isDirectory()) {
+            sendResponse(out, 404, "text/plain", "Not Found".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        String rel;
+        try {
+            rel = URLDecoder.decode(encodedRest.substring(slash + 1).replace("+", "%2B"), "UTF-8");
+        } catch (Throwable ignored) {
+            sendResponse(out, 400, "text/plain", "Bad Path".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        if (rel.isEmpty() || rel.indexOf('\0') >= 0 || rel.contains("..") || rel.contains("\\") || rel.startsWith("/")) {
+            sendResponse(out, 403, "text/plain", "Forbidden".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        File canonicalRoot = root.getCanonicalFile();
+        File target = new File(canonicalRoot, rel).getCanonicalFile();
+        String rootPrefix = canonicalRoot.getPath();
+        if (!rootPrefix.endsWith(File.separator)) rootPrefix = rootPrefix + File.separator;
+        if (!target.getPath().startsWith(rootPrefix) || !target.isFile() || !target.canRead()
+                || target.length() > 32L * 1024L * 1024L) {
+            sendResponse(out, 404, "text/plain", "File Not Found".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        sendFileResponse(out, target);
     }
 
     private static boolean isAllowedHostHeader(String hostHeader) {
