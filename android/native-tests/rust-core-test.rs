@@ -812,3 +812,54 @@ fn test_vocal_chain_dsp() {
         }
     }
 }
+
+#[test]
+fn test_ptp_container_and_liveview_jpeg_trimming() {
+    unsafe {
+        // 1. PTP command container encode + header decode round-trip
+        let params = [0x0000_0001u32, 0xFFFF_C002u32];
+        let mut cmd = [0u8; 32];
+        let n = obs_rust_ptp_encode_cmd(cmd.as_mut_ptr(), cmd.len(), 0x1009, 42, params.as_ptr(), params.len());
+        assert_eq!(n, 20);
+        let mut total = 0u32;
+        let mut ctype = 0u16;
+        let mut code = 0u16;
+        assert!(obs_rust_ptp_decode_header(cmd.as_ptr(), n, &mut total, &mut ctype, &mut code));
+        assert_eq!(total, 20);
+        assert_eq!(ctype, 1);
+        assert_eq!(code, 0x1009);
+        assert_eq!(u32::from_le_bytes([cmd[8], cmd[9], cmd[10], cmd[11]]), 42);
+        assert_eq!(u32::from_le_bytes([cmd[12], cmd[13], cmd[14], cmd[15]]), 1);
+        assert_eq!(u32::from_le_bytes([cmd[16], cmd[17], cmd[18], cmd[19]]), 0xFFFF_C002);
+
+        // Reject oversized/undersized PTP container lengths
+        let bad_short = [8u8, 0, 0, 0, 2, 0, 0x01, 0x20, 1, 0, 0, 0];
+        assert!(!obs_rust_ptp_decode_header(bad_short.as_ptr(), bad_short.len(), &mut total, &mut ctype, &mut code));
+        let bad_huge = [0xFFu8, 0xFF, 0xFF, 0x7F, 2, 0, 0x01, 0x20, 1, 0, 0, 0];
+        assert!(!obs_rust_ptp_decode_header(bad_huge.as_ptr(), bad_huge.len(), &mut total, &mut ctype, &mut code));
+
+        // 2. Nikon-style 384-byte LiveView metadata header + JPEG with EXIF thumbnail + trailing Sony/Nikon padding
+        let mut lv = vec![0x11u8; 384];
+        let soi_expected = lv.len();
+        lv.extend_from_slice(&[0xFF, 0xD8]); // Main SOI
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&[0xFF, 0xD8, 0xAA, 0xBB, 0xFF, 0xD9]); // Nested thumbnail EOI must be ignored
+        let app1_len = (exif.len() + 2) as u16;
+        lv.extend_from_slice(&[0xFF, 0xE1]);
+        lv.extend_from_slice(&app1_len.to_be_bytes());
+        lv.extend_from_slice(&exif);
+        lv.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]); // SOS
+        lv.extend_from_slice(&[0x42; 512]);
+        lv.extend_from_slice(&[0xFF, 0x00, 0x99, 0xFF, 0xD9]); // Stuffed FF 00 + real EOI
+        let jpeg_end = lv.len();
+        lv.extend_from_slice(&[0x00; 256]); // Trailing camera padding / focus metadata
+
+        let soi = obs_rust_ptp_find_jpeg_soi(lv.as_ptr(), lv.len(), 2048);
+        assert_eq!(soi, soi_expected as isize);
+
+        let jpg_slice = &lv[soi as usize..];
+        let trimmed_len = obs_rust_uvc_find_jpeg_eoi(jpg_slice.as_ptr(), jpg_slice.len());
+        assert_eq!(trimmed_len, jpeg_end - soi_expected);
+    }
+}
+

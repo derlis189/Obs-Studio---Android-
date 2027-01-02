@@ -456,6 +456,12 @@ public final class DiagnosticLogExporter {
         } catch (Throwable t) {
             sb.append("(listCameras error: ").append(t.getMessage()).append(")\n");
         }
+        sb.append("-- USB PTP DSLR Snapshot --\n");
+        try {
+            sb.append(prettyJson(UsbPtpController.getDiagnosticSnapshot(app))).append('\n');
+        } catch (Throwable t) {
+            sb.append("(UsbPtpController error: ").append(t.getMessage()).append(")\n");
+        }
         sb.append("-- Device Diagnostics (Encoders, Network, Audio, Runtimes) --\n");
         sb.append(prettyJson(DeviceDiagnostics.getDiagnosticsJson(app))).append('\n');
 
