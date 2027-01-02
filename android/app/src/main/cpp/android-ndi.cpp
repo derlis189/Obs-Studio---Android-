@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "android-ndi.h"
+#include "android-srt.h"
+#include "android-rist.h"
 #include "android-native-i18n.h"
 #ifdef OBS_RUST_CORE
 #include "android-rust-core.h"
@@ -11,8 +13,11 @@
 #include <jni.h>
 #include <android/log.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -378,56 +383,99 @@ struct NdiSourceInstance {
     obs_source_t *source{};
     std::string source_name;
     std::string url_address;
-    int bw_mode{0};    // 0=highest, 1=lowest, 2=audio_only
-    int sync_mode{0};  // 0=internal, 1=network
-    bool audio_enabled{true};
+    std::atomic<int> bw_mode{0};    // 0=highest, 1=lowest, 2=audio_only
+    std::atomic<int> sync_mode{0};  // 0=internal, 1=network
+    std::atomic<bool> audio_enabled{true};
 
     std::atomic<bool> running{false};
+    std::atomic<bool> connected{false};
+    std::atomic<uint64_t> video_frames{0};
+    std::atomic<uint64_t> audio_frames{0};
+    std::atomic<uint64_t> error_frames{0};
+    std::atomic<int> last_width{0};
+    std::atomic<int> last_height{0};
+    std::atomic<int> last_sample_rate{0};
+    std::atomic<int> last_channels{0};
     std::thread worker;
 };
 
 void stop_worker(NdiSourceInstance *inst)
 {
+    if (!inst) return;
     inst->running.store(false);
     if (inst->worker.joinable()) {
         inst->worker.join();
     }
+    inst->connected.store(false);
+}
+
+uint64_t map_ndi_timestamp_to_monotonic(int64_t ndi_ts_100ns, bool &synced, int64_t &offset_ns)
+{
+    const uint64_t now_ns = os_gettime_ns();
+    if (ndi_ts_100ns <= 0) return now_ns;
+    const uint64_t raw_ns = uint64_t(ndi_ts_100ns) * 100ULL;
+    const int64_t candidate_offset = int64_t(now_ns) - int64_t(raw_ns);
+    if (!synced) {
+        offset_ns = candidate_offset;
+        synced = true;
+        return now_ns;
+    }
+    const int64_t mapped = int64_t(raw_ns) + offset_ns;
+    const int64_t drift = mapped - int64_t(now_ns);
+    if (drift > 500000000LL || drift < -500000000LL) {
+        offset_ns = candidate_offset;
+        return now_ns;
+    }
+    return mapped > 0 ? uint64_t(mapped) : now_ns;
 }
 
 void worker_loop(NdiSourceInstance *inst)
 {
+    pthread_setname_np(pthread_self(), "OBS-NdiRecv");
+    inst->connected.store(false);
+
     NdiRuntime rt_copy{};
     {
         std::lock_guard<std::mutex> lock(g_ndi_mutex);
         if (!load_ndi_runtime_locked()) {
             blog(LOG_INFO, "[android-ndi] Receiver waiting: libndi.so (ARM64) not installed yet.");
+            inst->running.store(false);
             return;
         }
         rt_copy = g_rt;
     }
 
     if (inst->source_name.empty() && inst->url_address.empty()) {
+        inst->running.store(false);
         return;
     }
+
+    const int bw_mode = inst->bw_mode.load(std::memory_order_relaxed);
+    const int sync_mode = inst->sync_mode.load(std::memory_order_relaxed);
 
     NDIlib_recv_create_v3_t desc{};
     desc.source_to_connect_to.p_ndi_name = inst->source_name.empty() ? nullptr : inst->source_name.c_str();
     desc.source_to_connect_to.p_url_address = inst->url_address.empty() ? nullptr : inst->url_address.c_str();
     desc.color_format = NDIlib_recv_color_format_UYVY_BGRA;
-    desc.bandwidth = (inst->bw_mode == 1) ? NDIlib_recv_bandwidth_lowest
-                   : (inst->bw_mode == 2) ? NDIlib_recv_bandwidth_audio_only
-                                          : NDIlib_recv_bandwidth_highest;
+    desc.bandwidth = (bw_mode == 1) ? NDIlib_recv_bandwidth_lowest
+                   : (bw_mode == 2) ? NDIlib_recv_bandwidth_audio_only
+                                    : NDIlib_recv_bandwidth_highest;
     desc.allow_video_fields = false;
     desc.p_ndi_recv_name = "OBS Studio Android";
 
     void *recv = rt_copy.recv_create_v3(&desc);
     if (!recv) {
         blog(LOG_WARNING, "[android-ndi] NDIlib_recv_create_v3 failed for '%s'", inst->source_name.c_str());
+        inst->running.store(false);
         return;
     }
 
-    blog(LOG_INFO, "[android-ndi] Connected receiver to '%s' (url='%s', bw=%d)",
-         inst->source_name.c_str(), inst->url_address.c_str(), inst->bw_mode);
+    inst->connected.store(true);
+    blog(LOG_INFO, "[android-ndi] Connected receiver to '%s' (bw=%d, sync=%d)",
+         inst->source_name.c_str(), bw_mode, sync_mode);
+
+    bool ndi_clock_synced = false;
+    int64_t ndi_clock_offset_ns = 0;
 
     while (inst->running.load()) {
         NDIlib_video_frame_v2_t vframe{};
@@ -439,8 +487,8 @@ void worker_loop(NdiSourceInstance *inst)
             obs_source_frame frame{};
             frame.width = uint32_t(vframe.xres);
             frame.height = uint32_t(vframe.yres);
-            frame.timestamp = (inst->sync_mode == 1 && vframe.timestamp > 0)
-                                  ? uint64_t(vframe.timestamp) * 100ULL
+            frame.timestamp = (inst->sync_mode == 1)
+                                  ? map_ndi_timestamp_to_monotonic(vframe.timestamp, ndi_clock_synced, ndi_clock_offset_ns)
                                   : os_gettime_ns();
             frame.full_range = false;
             bool ok = true;
@@ -497,6 +545,9 @@ void worker_loop(NdiSourceInstance *inst)
             }
 
             if (ok && inst->source) {
+                inst->last_width.store(vframe.xres, std::memory_order_relaxed);
+                inst->last_height.store(vframe.yres, std::memory_order_relaxed);
+                inst->video_frames.fetch_add(1, std::memory_order_relaxed);
                 obs_source_t *ref = obs_source_get_ref(inst->source);
                 if (ref) {
                     if (obs_source_showing(ref))
@@ -512,17 +563,21 @@ void worker_loop(NdiSourceInstance *inst)
                 audio.samples_per_sec = uint32_t(aframe.sample_rate > 0 ? aframe.sample_rate : 48000);
                 audio.format = AUDIO_FORMAT_FLOAT_PLANAR;
                 audio.speakers = channels_to_speakers(aframe.no_channels);
-                audio.timestamp = (inst->sync_mode == 1 && aframe.timestamp > 0)
-                                      ? uint64_t(aframe.timestamp) * 100ULL
+                audio.timestamp = (inst->sync_mode == 1)
+                                      ? map_ndi_timestamp_to_monotonic(aframe.timestamp, ndi_clock_synced, ndi_clock_offset_ns)
                                       : os_gettime_ns();
-                int planes = std::min(aframe.no_channels, MAX_AV_PLANES);
-                int stride = aframe.channel_stride_in_bytes > 0
-                                 ? aframe.channel_stride_in_bytes
-                                 : int(aframe.no_samples * sizeof(float));
+                const int max_layout_planes = (aframe.no_channels == 7 || aframe.no_channels > 8) ? 2 : aframe.no_channels;
+                const int planes = std::min(max_layout_planes, MAX_AV_PLANES);
+                const int stride = aframe.channel_stride_in_bytes > 0
+                                       ? aframe.channel_stride_in_bytes
+                                       : int(aframe.no_samples * sizeof(float));
                 const uint8_t *base = reinterpret_cast<const uint8_t *>(aframe.p_data);
                 for (int c = 0; c < planes; ++c) {
                     audio.data[c] = base + size_t(c) * size_t(stride);
                 }
+                inst->last_sample_rate.store(int(audio.samples_per_sec), std::memory_order_relaxed);
+                inst->last_channels.store(planes, std::memory_order_relaxed);
+                inst->audio_frames.fetch_add(1, std::memory_order_relaxed);
                 obs_source_t *ref = obs_source_get_ref(inst->source);
                 if (ref) {
                     obs_source_output_audio(ref, &audio);
@@ -532,14 +587,24 @@ void worker_loop(NdiSourceInstance *inst)
             rt_copy.recv_free_audio_v2(recv, &aframe);
         } else if (ftype == NDIlib_frame_type_metadata && rt_copy.recv_free_metadata) {
             rt_copy.recv_free_metadata(recv, &mframe);
+        } else if (ftype == NDIlib_frame_type_error) {
+            const uint64_t errs = inst->error_frames.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (errs == 1 || (errs % 20) == 0) {
+                blog(LOG_WARNING, "[android-ndi] Receiver reported NDIlib_frame_type_error (count=%llu)",
+                     (unsigned long long)errs);
+            }
+            ndi_clock_synced = false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
         }
     }
 
+    inst->connected.store(false);
     rt_copy.recv_destroy(recv);
 }
 
 void start_worker(NdiSourceInstance *inst)
 {
+    if (!inst) return;
     stop_worker(inst);
     if (inst->source_name.empty() && inst->url_address.empty()) return;
     inst->running.store(true);
@@ -587,42 +652,70 @@ obs_properties_t *ndi_get_properties(void *)
         std::lock_guard<std::mutex> lock(g_ndi_mutex);
         load_ndi_runtime_locked();
         if (g_rt.initialized) {
-            status_msg = "Runtime NDI activo (" + g_rt.version + ") — listo para recibir " +
-                         std::string(g_rt.send_create ? "y emitir " : "") + "video y audio NDI en red.";
+            status_msg = std::string(NTR(
+                "Runtime NDI activo (",
+                "Runtime NDI ativo (",
+                "NDI runtime active (")) + g_rt.version + ") — " +
+                std::string(g_rt.send_create
+                    ? NTR("listo para recibir y emitir video y audio NDI en red.",
+                          "pronto para receber e transmitir vídeo e áudio NDI na rede.",
+                          "ready to receive and send NDI video and audio over the network.")
+                    : NTR("listo para recibir video y audio NDI en red.",
+                          "pronto para receber vídeo e áudio NDI na rede.",
+                          "ready to receive NDI video and audio over the network."));
         } else {
-            status_msg = "Runtime libndi.so (ARM64) no instalado. El descubrimiento mDNS (_ndi._tcp) ya funciona; "
-                         "para recibir video/audio NDI descarga 'NDI SDK for Android' desde ndi.video y pulsa 'Instalar libndi.so (ARM64)...' "
-                         "(o copia libndi.so en Android/media/org.obsandroid.port/ndi/).";
+            status_msg = NTR(
+                "Runtime libndi.so (ARM64) no instalado. El descubrimiento mDNS (_ndi._tcp) ya funciona; "
+                "para recibir video/audio NDI descarga 'NDI SDK for Android' desde ndi.video y pulsa 'Instalar librería libndi.so (ARM64)...' "
+                "(o copia libndi.so en Android/media/org.obsandroid.port/ndi/).",
+                "Runtime libndi.so (ARM64) não instalado. A descoberta mDNS (_ndi._tcp) já funciona; "
+                "para receber vídeo/áudio NDI baixe o 'NDI SDK for Android' em ndi.video e toque em 'Instalar biblioteca libndi.so (ARM64)...' "
+                "(ou copie libndi.so para Android/media/org.obsandroid.port/ndi/).",
+                "libndi.so (ARM64) runtime not installed. mDNS discovery (_ndi._tcp) is already active; "
+                "to receive NDI video/audio, download 'NDI SDK for Android' from ndi.video and tap 'Install libndi.so library (ARM64)...' "
+                "(or copy libndi.so to Android/media/org.obsandroid.port/ndi/).");
         }
     }
     obs_properties_add_text(props, "ndi_status", status_msg.c_str(), OBS_TEXT_INFO);
 
     obs_property_t *src_list = obs_properties_add_list(
-        props, "ndi_source_name", "Nombre de fuente NDI", OBS_COMBO_TYPE_EDITABLE, OBS_COMBO_FORMAT_STRING);
+        props, "ndi_source_name",
+        NTR("Nombre de fuente NDI", "Nome da fonte NDI", "NDI Source Name"),
+        OBS_COMBO_TYPE_EDITABLE, OBS_COMBO_FORMAT_STRING);
     populate_ndi_list(src_list, false);
 
-    obs_properties_add_button2(props, "ndi_refresh", "Buscar fuentes NDI en red", on_ndi_refresh_clicked, nullptr);
+    obs_properties_add_button2(props, "ndi_refresh",
+        NTR("Buscar fuentes NDI en red", "Buscar fontes NDI na rede", "Search NDI Sources on Network"),
+        on_ndi_refresh_clicked, nullptr);
 
     obs_property_t *bw = obs_properties_add_list(
-        props, "ndi_bw_mode", "Ancho de banda", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-    obs_property_list_add_int(bw, "Alta calidad (Máximo)", 0);
-    obs_property_list_add_int(bw, "Baja calidad (Proxy / Wi-Fi)", 1);
-    obs_property_list_add_int(bw, "Solo audio", 2);
+        props, "ndi_bw_mode",
+        NTR("Ancho de banda", "Largura de banda", "Bandwidth"),
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(bw, NTR("Alta calidad (Máximo)", "Alta qualidade (Máximo)", "High Quality (Highest)"), 0);
+    obs_property_list_add_int(bw, NTR("Baja calidad (Proxy / Wi-Fi)", "Baixa qualidade (Proxy / Wi-Fi)", "Low Quality (Proxy / Wi-Fi)"), 1);
+    obs_property_list_add_int(bw, NTR("Solo audio", "Somente áudio", "Audio Only"), 2);
 
     obs_property_t *sync = obs_properties_add_list(
-        props, "ndi_sync", "Sincronización", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
-    obs_property_list_add_int(sync, "Interna (reloj local)", 0);
-    obs_property_list_add_int(sync, "Red (marca de tiempo NDI)", 1);
+        props, "ndi_sync",
+        NTR("Sincronización", "Sincronização", "Sync"),
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(sync, NTR("Interna (reloj local)", "Interna (relógio local)", "Internal (Local Clock)"), 0);
+    obs_property_list_add_int(sync, NTR("Red (marca de tiempo NDI)", "Rede (timestamp NDI)", "Network (NDI Timestamp)"), 1);
 
-    obs_properties_add_bool(props, "ndi_audio", "Recibir audio NDI");
+    obs_properties_add_bool(props, "ndi_audio",
+        NTR("Recibir audio NDI", "Receber áudio NDI", "Receive NDI Audio"));
     obs_properties_add_button2(
-        props, "ndi_install_lib", "Instalar librería libndi.so (ARM64)...", on_ndi_install_lib_clicked, nullptr);
+        props, "ndi_install_lib",
+        NTR("Instalar librería libndi.so (ARM64)...", "Instalar biblioteca libndi.so (ARM64)...", "Install libndi.so Library (ARM64)..."),
+        on_ndi_install_lib_clicked, nullptr);
 
     return props;
 }
 
 void ndi_update(void *data, obs_data_t *settings)
 {
+    if (!data || !settings) return;
     auto inst = *static_cast<std::shared_ptr<NdiSourceInstance> *>(data);
     std::lock_guard<std::recursive_mutex> lifecycle(g_ndi_lifecycle_mutex);
     if (!inst) return;
@@ -659,16 +752,19 @@ void *ndi_create(obs_data_t *settings, obs_source_t *source)
 
 void ndi_destroy(void *data)
 {
-    auto inst = *static_cast<std::shared_ptr<NdiSourceInstance> *>(data);
+    if (!data) return;
+    auto *holder = static_cast<std::shared_ptr<NdiSourceInstance> *>(data);
+    auto inst = *holder;
     std::lock_guard<std::recursive_mutex> lifecycle(g_ndi_lifecycle_mutex);
-    if (!inst) return;
-    {
-        std::lock_guard<std::mutex> lock(g_ndi_mutex);
-        auto it = std::find(g_active_ndi_instances.begin(), g_active_ndi_instances.end(), inst);
-        if (it != g_active_ndi_instances.end()) g_active_ndi_instances.erase(it);
+    if (inst) {
+        {
+            std::lock_guard<std::mutex> lock(g_ndi_mutex);
+            auto it = std::find(g_active_ndi_instances.begin(), g_active_ndi_instances.end(), inst);
+            if (it != g_active_ndi_instances.end()) g_active_ndi_instances.erase(it);
+        }
+        stop_worker(inst.get());
     }
-    stop_worker(inst.get());
-    delete static_cast<std::shared_ptr<NdiSourceInstance> *>(data);
+    delete holder;
 }
 } // namespace
 
@@ -678,7 +774,7 @@ void *ndi_output_create(obs_data_t *settings, obs_output_t *output)
 {
     auto *inst = new NdiOutputInstance{};
     inst->output = output;
-    const char *name = obs_data_get_string(settings, "ndi_name");
+    const char *name = settings ? obs_data_get_string(settings, "ndi_name") : nullptr;
     inst->name = name && *name ? name : "OBS Android";
     obs_video_info vi{};
     if (obs_get_video_info(&vi)) {
@@ -700,6 +796,7 @@ void ndi_output_destroy(void *data) { delete static_cast<NdiOutputInstance *>(da
 bool ndi_output_start(void *data)
 {
     auto *inst = static_cast<NdiOutputInstance *>(data);
+    if (!inst) return false;
     void *(*create_fn)(const NDIlib_send_create_t *) = nullptr;
     void (*destroy_fn)(void *) = nullptr;
     void (*video_fn)(void *, const NDIlib_send_video_v2_t *) = nullptr;
@@ -716,7 +813,7 @@ bool ndi_output_start(void *data)
         audio_fn = g_rt.send_audio_v2;
     }
     obs_video_info vi{};
-    if (!obs_get_video_info(&vi)) return false;
+    if (!obs_get_video_info(&vi) || vi.output_width == 0 || vi.output_height == 0) return false;
     std::unique_lock<std::shared_mutex> slock(inst->sender_mutex);
     inst->width = int(vi.output_width); inst->height = int(vi.output_height);
     inst->fps_n = int(vi.fps_num); inst->fps_d = int(vi.fps_den);
@@ -744,7 +841,7 @@ void ndi_output_stop(void *data, uint64_t)
 void ndi_output_video(void *data, video_data *frame)
 {
     auto *inst = static_cast<NdiOutputInstance *>(data);
-    if (!inst || !frame || !frame->data[0]) return;
+    if (!inst || !frame || !frame->data[0] || inst->width <= 0 || inst->height <= 0) return;
     std::shared_lock<std::shared_mutex> slock(inst->sender_mutex);
     if (!inst->sender || !inst->send_video_v2) return;
     NDIlib_send_video_v2_t v{}; v.xres = inst->width; v.yres = inst->height;
@@ -816,6 +913,60 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_ndi_output_st
     std::lock_guard<std::mutex> lock(g_ndi_output_mutex);
     std::snprintf(out, cap, "{\"active\":%s}", g_ndi_tool_output && obs_output_active(g_ndi_tool_output) ? "true" : "false");
     return true;
+}
+
+extern "C" size_t android_ndi_diagnostics_json(char *out, size_t capacity)
+{
+    if (!out || capacity < 4) return 0;
+    bool rt_init = false;
+    bool has_sender = false;
+    std::string rt_ver;
+    std::vector<std::shared_ptr<NdiSourceInstance>> active;
+    {
+        std::lock_guard<std::mutex> lock(g_ndi_mutex);
+        rt_init = g_rt.initialized;
+        has_sender = g_rt.send_create != nullptr;
+        rt_ver = g_rt.version;
+        active = g_active_ndi_instances;
+    }
+    bool out_active = false;
+    {
+        std::lock_guard<std::mutex> olock(g_ndi_output_mutex);
+        out_active = g_ndi_tool_output && obs_output_active(g_ndi_tool_output);
+    }
+    std::ostringstream oss;
+    oss << "{\"runtimeLoaded\":" << (rt_init ? "true" : "false")
+        << ",\"hasSender\":" << (has_sender ? "true" : "false")
+        << ",\"version\":\"";
+    for (char c : rt_ver) {
+        if (c == '"' || c == '\\') oss << '\\';
+        if (static_cast<unsigned char>(c) >= 0x20) oss << c;
+    }
+    oss << "\",\"toolOutputActive\":" << (out_active ? "true" : "false")
+        << ",\"activeSources\":" << active.size() << ",\"sources\":[";
+    bool first = true;
+    for (const auto &inst : active) {
+        if (!inst) continue;
+        if (!first) oss << ',';
+        first = false;
+        oss << "{\"connected\":" << (inst->connected.load(std::memory_order_relaxed) ? "true" : "false")
+            << ",\"bwMode\":" << inst->bw_mode.load(std::memory_order_relaxed)
+            << ",\"syncMode\":" << inst->sync_mode.load(std::memory_order_relaxed)
+            << ",\"audioEnabled\":" << (inst->audio_enabled.load(std::memory_order_relaxed) ? "true" : "false")
+            << ",\"width\":" << inst->last_width.load(std::memory_order_relaxed)
+            << ",\"height\":" << inst->last_height.load(std::memory_order_relaxed)
+            << ",\"audioSr\":" << inst->last_sample_rate.load(std::memory_order_relaxed)
+            << ",\"audioCh\":" << inst->last_channels.load(std::memory_order_relaxed)
+            << ",\"videoFrames\":" << inst->video_frames.load(std::memory_order_relaxed)
+            << ",\"audioFrames\":" << inst->audio_frames.load(std::memory_order_relaxed)
+            << ",\"errorFrames\":" << inst->error_frames.load(std::memory_order_relaxed) << '}';
+    }
+    oss << "]}";
+    const std::string s = oss.str();
+    const size_t n = std::min(s.size(), capacity - 1);
+    std::memcpy(out, s.data(), n);
+    out[n] = '\0';
+    return n;
 }
 
 void android_ndi_register()
@@ -893,5 +1044,34 @@ Java_org_obsandroid_port_NativeBridge_reloadNdiRuntime(JNIEnv *env, jclass, jstr
         ok = load_ndi_runtime_locked(utf);
     }
     if (utf) env->ReleaseStringUTFChars(path, utf);
+    if (ok) {
+        // Wake any existing NDI sources that were created before libndi.so was installed
+        std::lock_guard<std::recursive_mutex> lifecycle(g_ndi_lifecycle_mutex);
+        std::vector<std::shared_ptr<NdiSourceInstance>> active;
+        {
+            std::lock_guard<std::mutex> lock(g_ndi_mutex);
+            active = g_active_ndi_instances;
+        }
+        for (const auto &inst : active) {
+            if (inst && !inst->running.load() && (!inst->source_name.empty() || !inst->url_address.empty())) {
+                start_worker(inst.get());
+            }
+        }
+    }
     return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_obsandroid_port_NativeBridge_getNetworkSourcesDiagnostics(JNIEnv *env, jclass)
+{
+    char ndiBuf[4096] = "{}";
+    char srtBuf[4096] = "{}";
+    char ristBuf[4096] = "{}";
+    android_ndi_diagnostics_json(ndiBuf, sizeof(ndiBuf));
+    android_srt_diagnostics_json(srtBuf, sizeof(srtBuf));
+    android_rist_diagnostics_json(ristBuf, sizeof(ristBuf));
+    std::string combined;
+    combined.reserve(256 + std::strlen(ndiBuf) + std::strlen(srtBuf) + std::strlen(ristBuf));
+    combined = std::string("{\"ndi\":") + ndiBuf + ",\"srt\":" + srtBuf + ",\"rist\":" + ristBuf + "}";
+    return env->NewStringUTF(combined.c_str());
 }

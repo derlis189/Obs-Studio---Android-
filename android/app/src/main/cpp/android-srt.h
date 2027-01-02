@@ -11,4 +11,5 @@ bool obs_android_srt_output_start(
     const char *streamid, const char *passphrase, int bitrate_kbps);
 void obs_android_srt_output_stop();
 bool obs_android_srt_output_status(char *out_buf, size_t out_cap);
+size_t android_srt_diagnostics_json(char *out_buf, size_t out_cap);
 }

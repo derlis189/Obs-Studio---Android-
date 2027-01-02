@@ -23,6 +23,7 @@ extern "C" {
 
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -48,6 +49,13 @@ constexpr int kSrtChunkSize = 1316; // 7 * 188-byte MPEG-TS packets
 
 std::once_flag g_srt_init_once;
 bool g_srt_registered = false;
+
+std::string SafeStr(obs_data_t *s, const char *key)
+{
+    if (!s || !key) return {};
+    const char *v = obs_data_get_string(s, key);
+    return v ? std::string(v) : std::string();
+}
 
 void EnsureSrtStarted()
 {
@@ -231,18 +239,26 @@ SRTSOCKET OpenSrtSocket(const SrtEndpoint &ep, bool sender, std::atomic<bool> &r
                         std::string *outPeer, std::string *outErr)
 {
     EnsureSrtStarted();
-    SRTSOCKET sock = srt_create_socket();
-    if (sock == SRT_INVALID_SOCK) {
-        if (outErr) *outErr = srt_getlasterror_str();
-        return SRT_INVALID_SOCK;
-    }
-    if (!ApplyCommonSrtOptions(sock, ep, sender)) {
-        if (outErr) *outErr = "Configuracion AES invalida (contrasena de 10 a 79 bytes)";
-        srt_close(sock);
+    if (!ep.passphrase.empty() && (ep.passphrase.size() < 10 || ep.passphrase.size() > 79)) {
+        if (outErr) *outErr = NTR("Configuración AES inválida (contraseña de 10 a 79 bytes)",
+                                  "Configuração AES inválida (senha de 10 a 79 bytes)",
+                                  "Invalid AES config (passphrase must be 10 to 79 bytes)");
         return SRT_INVALID_SOCK;
     }
 
     if (ep.mode == "listener") {
+        SRTSOCKET sock = srt_create_socket();
+        if (sock == SRT_INVALID_SOCK) {
+            if (outErr) *outErr = srt_getlasterror_str();
+            return SRT_INVALID_SOCK;
+        }
+        if (!ApplyCommonSrtOptions(sock, ep, sender)) {
+            if (outErr) *outErr = NTR("Configuración AES inválida (contraseña de 10 a 79 bytes)",
+                                      "Configuração AES inválida (senha de 10 a 79 bytes)",
+                                      "Invalid AES config (passphrase must be 10 to 79 bytes)");
+            srt_close(sock);
+            return SRT_INVALID_SOCK;
+        }
         sockaddr_in sa{};
         sa.sin_family = AF_INET;
         sa.sin_port = htons(uint16_t(ep.port));
@@ -263,7 +279,7 @@ SRTSOCKET OpenSrtSocket(const SrtEndpoint &ep, bool sender, std::atomic<bool> &r
         int nonblock = 0;
         srt_setsockflag(sock, SRTO_RCVSYN, &nonblock, sizeof(nonblock));
         while (running.load()) {
-            sockaddr_in peer{};
+            sockaddr_storage peer{};
             int plen = sizeof(peer);
             SRTSOCKET client = srt_accept(sock, reinterpret_cast<sockaddr *>(&peer), &plen);
             if (client != SRT_INVALID_SOCK) {
@@ -274,9 +290,16 @@ SRTSOCKET OpenSrtSocket(const SrtEndpoint &ep, bool sender, std::atomic<bool> &r
                 srt_setsockflag(client, SRTO_RCVTIMEO, &ioTimeout, sizeof(ioTimeout));
                 srt_setsockflag(client, SRTO_SNDTIMEO, &ioTimeout, sizeof(ioTimeout));
                 if (outPeer) {
-                    char ipbuf[64] = {};
-                    inet_ntop(AF_INET, &peer.sin_addr, ipbuf, sizeof(ipbuf));
-                    *outPeer = std::string(ipbuf) + ":" + std::to_string(ntohs(peer.sin_port));
+                    char ipbuf[INET6_ADDRSTRLEN] = {};
+                    if (peer.ss_family == AF_INET6) {
+                        auto *sin6 = reinterpret_cast<sockaddr_in6 *>(&peer);
+                        inet_ntop(AF_INET6, &sin6->sin6_addr, ipbuf, sizeof(ipbuf));
+                        *outPeer = std::string("[") + ipbuf + "]:" + std::to_string(ntohs(sin6->sin6_port));
+                    } else {
+                        auto *sin = reinterpret_cast<sockaddr_in *>(&peer);
+                        inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf));
+                        *outPeer = std::string(ipbuf) + ":" + std::to_string(ntohs(sin->sin_port));
+                    }
                 }
                 srt_close(sock);
                 return client;
@@ -287,57 +310,79 @@ SRTSOCKET OpenSrtSocket(const SrtEndpoint &ep, bool sender, std::atomic<bool> &r
         return SRT_INVALID_SOCK;
     }
 
-    // Caller mode (works over Wi-Fi AND 4G/5G mobile data)
+    // Caller mode (supports IPv4 & IPv6 over Wi-Fi AND 4G/5G mobile data / NAT64)
     if (ep.host.empty()) {
-        if (outErr) *outErr = "Host SRT vacio";
-        srt_close(sock);
+        if (outErr) *outErr = NTR("Host SRT vacío", "Host SRT vazio", "Empty SRT host");
         return SRT_INVALID_SOCK;
     }
     addrinfo hints{};
-    hints.ai_family = AF_INET;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_DGRAM;
     addrinfo *res = nullptr;
     std::string portStr = std::to_string(ep.port);
     int gai = getaddrinfo(ep.host.c_str(), portStr.c_str(), &hints, &res);
     if (gai != 0 || !res) {
         if (outErr) *outErr = std::string("DNS:") + gai_strerror(gai);
-        srt_close(sock);
         return SRT_INVALID_SOCK;
     }
-    int synchronous = 0;
-    bool connected = false;
-    if (running.load() &&
-        srt_setsockflag(sock, SRTO_RCVSYN, &synchronous, sizeof(synchronous)) != SRT_ERROR) {
-        int rc = srt_connect(sock, res->ai_addr, int(res->ai_addrlen));
-        if (rc != SRT_ERROR) {
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+
+    const auto overall_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    SRTSOCKET connected_sock = SRT_INVALID_SOCK;
+    for (addrinfo *rp = res; rp && running.load() && connected_sock == SRT_INVALID_SOCK; rp = rp->ai_next) {
+        if (rp->ai_family != AF_INET && rp->ai_family != AF_INET6) continue;
+        if (std::chrono::steady_clock::now() >= overall_deadline) break;
+
+        SRTSOCKET sock = srt_create_socket();
+        if (sock == SRT_INVALID_SOCK) continue;
+        if (!ApplyCommonSrtOptions(sock, ep, sender)) {
+            srt_close(sock);
+            continue;
+        }
+        int synchronous = 0;
+        if (srt_setsockflag(sock, SRTO_RCVSYN, &synchronous, sizeof(synchronous)) == SRT_ERROR) {
+            srt_close(sock);
+            continue;
+        }
+        if (srt_connect(sock, rp->ai_addr, int(rp->ai_addrlen)) != SRT_ERROR) {
+            const auto attempt_deadline = std::min(
+                overall_deadline,
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(3000));
             while (running.load()) {
                 const SRT_SOCKSTATUS state = srt_getsockstate(sock);
                 if (state == SRTS_CONNECTED) {
                     synchronous = 1;
-                    connected = srt_setsockflag(sock, SRTO_RCVSYN, &synchronous,
-                                                 sizeof(synchronous)) != SRT_ERROR;
+                    if (srt_setsockflag(sock, SRTO_RCVSYN, &synchronous, sizeof(synchronous)) != SRT_ERROR) {
+                        connected_sock = sock;
+                        if (outPeer) {
+                            char ipbuf[INET6_ADDRSTRLEN] = {};
+                            if (rp->ai_family == AF_INET6) {
+                                auto *sin6 = reinterpret_cast<sockaddr_in6 *>(rp->ai_addr);
+                                inet_ntop(AF_INET6, &sin6->sin6_addr, ipbuf, sizeof(ipbuf));
+                                *outPeer = std::string("[") + ipbuf + "]:" + std::to_string(ep.port);
+                            } else {
+                                auto *sin = reinterpret_cast<sockaddr_in *>(rp->ai_addr);
+                                inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf));
+                                *outPeer = std::string(ipbuf) + ":" + std::to_string(ep.port);
+                            }
+                        }
+                    }
                     break;
                 }
-                if (state != SRTS_CONNECTING || std::chrono::steady_clock::now() >= deadline) break;
+                if (state != SRTS_CONNECTING || std::chrono::steady_clock::now() >= attempt_deadline) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         }
-    }
-    if (!connected) {
-        if (outErr) *outErr = "No se pudo establecer la conexion SRT";
-        freeaddrinfo(res);
-        srt_close(sock);
-        return SRT_INVALID_SOCK;
-    }
-    if (outPeer) {
-        char ipbuf[64] = {};
-        auto *sin = reinterpret_cast<sockaddr_in *>(res->ai_addr);
-        inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf));
-        *outPeer = std::string(ipbuf) + ":" + std::to_string(ep.port);
+        if (connected_sock == SRT_INVALID_SOCK) {
+            srt_close(sock);
+        }
     }
     freeaddrinfo(res);
-    return sock;
+    if (connected_sock == SRT_INVALID_SOCK) {
+        if (outErr) *outErr = NTR("No se pudo establecer la conexión SRT",
+                                  "Não foi possível estabelecer a conexão SRT",
+                                  "Could not establish SRT connection");
+    }
+    return connected_sock;
 }
 
 // ==================== 1. FUENTE SRT (OBS INPUT SOURCE) ====================
@@ -349,9 +394,20 @@ struct SrtSourceInstance {
     bool auto_reconnect{true};
     bool enable_audio{true};
     std::atomic<bool> running{false};
+    std::atomic<bool> connected{false};
+    std::atomic<uint64_t> video_frames{0};
+    std::atomic<uint64_t> audio_frames{0};
+    std::atomic<int> last_width{0};
+    std::atomic<int> last_height{0};
+    std::atomic<int> last_audio_sr{0};
+    std::atomic<int> last_audio_ch{0};
+    std::atomic<int> reconnects{0};
     std::atomic<SRTSOCKET> active_sock{SRT_INVALID_SOCK};
     std::thread worker;
 };
+
+std::mutex g_srt_src_mutex;
+std::vector<SrtSourceInstance *> g_active_srt_sources;
 
 struct SrtAvioReadCtx {
     SrtSourceInstance *inst;
@@ -398,8 +454,17 @@ speaker_layout ChannelsToObsSpeakers(int ch)
     }
 }
 
+void SleepInterruptible(std::atomic<bool> &running, int total_ms)
+{
+    for (int elapsed = 0; elapsed < total_ms && running.load(); elapsed += 100) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min(100, total_ms - elapsed)));
+    }
+}
+
 void SrtSourceWorker(SrtSourceInstance *inst)
 {
+    pthread_setname_np(pthread_self(), "OBS-SrtSrc");
+    int fail_streak = 0;
     while (inst->running.load()) {
         SrtEndpoint ep;
         bool reconnect = true;
@@ -414,25 +479,31 @@ void SrtSourceWorker(SrtSourceInstance *inst)
         std::string peer, err;
         SRTSOCKET sock = OpenSrtSocket(ep, false, inst->running, &peer, &err);
         if (sock == SRT_INVALID_SOCK) {
+            inst->connected.store(false);
             if (!inst->running.load() || !reconnect) break;
-            __android_log_print(ANDROID_LOG_WARN, kTag, "SRT source connect failed (%s): %s",
-                                ep.host.c_str(), err.c_str());
-            for (int i = 0; i < 15 && inst->running.load(); ++i)
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            inst->reconnects.fetch_add(1, std::memory_order_relaxed);
+            __android_log_print(ANDROID_LOG_WARN, kTag, "SRT source connect failed (mode=%s port=%d): %s",
+                                ep.mode.c_str(), ep.port, err.c_str());
+            const int backoff_ms = (fail_streak == 0) ? 1500 : (fail_streak == 1 ? 3000 : 5000);
+            if (fail_streak < 3) ++fail_streak;
+            SleepInterruptible(inst->running, backoff_ms);
             continue;
         }
         inst->active_sock.store(sock);
-        __android_log_print(ANDROID_LOG_INFO, kTag, "SRT source connected peer=%s mode=%s lat=%dms",
-                            peer.c_str(), ep.mode.c_str(), ep.latency_ms);
+        inst->connected.store(true);
+        const auto connected_at = std::chrono::steady_clock::now();
+        __android_log_print(ANDROID_LOG_INFO, kTag, "SRT source connected mode=%s port=%d lat=%dms",
+                            ep.mode.c_str(), ep.port, ep.latency_ms);
 
         SrtAvioReadCtx ioCtx{inst, sock};
         uint8_t *ioBuf = static_cast<uint8_t *>(av_malloc(32768));
-        AVIOContext *avio = avio_alloc_context(ioBuf, 32768, 0, &ioCtx, &SrtAvioReadPacket, nullptr, nullptr);
+        AVIOContext *avio = ioBuf ? avio_alloc_context(ioBuf, 32768, 0, &ioCtx, &SrtAvioReadPacket, nullptr, nullptr) : nullptr;
         AVFormatContext *fmt = avformat_alloc_context();
         if (!avio || !fmt) {
             if (avio) { av_freep(&avio->buffer); avio_context_free(&avio); }
             else av_free(ioBuf);
             if (fmt) avformat_free_context(fmt);
+            inst->connected.store(false);
             if (inst->active_sock.exchange(SRT_INVALID_SOCK) == sock) srt_close(sock);
             break;
         }
@@ -454,6 +525,8 @@ void SrtSourceWorker(SrtSourceInstance *inst)
             SwsContext *sws = nullptr;
             SwrContext *swr = nullptr;
             int swsW = 0, swsH = 0, swsFmt = AV_PIX_FMT_NONE;
+            int swrSr = 0, swrInCh = 0, swrOutCh = 0, swrFmt = AV_SAMPLE_FMT_NONE;
+            uint64_t audio_ts_ns = 0;
             std::vector<uint8_t> i420Buf;
             std::vector<float> ch0;
             std::vector<float> ch1;
@@ -462,10 +535,14 @@ void SrtSourceWorker(SrtSourceInstance *inst)
                 const AVCodec *vc = avcodec_find_decoder(fmt->streams[vIdx]->codecpar->codec_id);
                 if (vc) {
                     vDec = avcodec_alloc_context3(vc);
-                    if (vDec && avcodec_parameters_to_context(vDec, fmt->streams[vIdx]->codecpar) >= 0) {
-                        vDec->thread_count = 4;
-                        vDec->flags |= AV_CODEC_FLAG_LOW_DELAY;
-                        if (avcodec_open2(vDec, vc, nullptr) < 0) {
+                    if (vDec) {
+                        if (avcodec_parameters_to_context(vDec, fmt->streams[vIdx]->codecpar) >= 0) {
+                            vDec->thread_count = 4;
+                            vDec->flags |= AV_CODEC_FLAG_LOW_DELAY;
+                            if (avcodec_open2(vDec, vc, nullptr) < 0) {
+                                avcodec_free_context(&vDec);
+                            }
+                        } else {
                             avcodec_free_context(&vDec);
                         }
                     }
@@ -475,8 +552,12 @@ void SrtSourceWorker(SrtSourceInstance *inst)
                 const AVCodec *ac = avcodec_find_decoder(fmt->streams[aIdx]->codecpar->codec_id);
                 if (ac) {
                     aDec = avcodec_alloc_context3(ac);
-                    if (aDec && avcodec_parameters_to_context(aDec, fmt->streams[aIdx]->codecpar) >= 0) {
-                        if (avcodec_open2(aDec, ac, nullptr) < 0) {
+                    if (aDec) {
+                        if (avcodec_parameters_to_context(aDec, fmt->streams[aIdx]->codecpar) >= 0) {
+                            if (avcodec_open2(aDec, ac, nullptr) < 0) {
+                                avcodec_free_context(&aDec);
+                            }
+                        } else {
                             avcodec_free_context(&aDec);
                         }
                     }
@@ -485,69 +566,76 @@ void SrtSourceWorker(SrtSourceInstance *inst)
 
             AVPacket *pkt = av_packet_alloc();
             AVFrame *frm = av_frame_alloc();
-            while (inst->running.load() && av_read_frame(fmt, pkt) >= 0) {
+            while (pkt && frm && inst->running.load() && av_read_frame(fmt, pkt) >= 0) {
                 if (pkt->stream_index == vIdx && vDec) {
                     if (avcodec_send_packet(vDec, pkt) == 0) {
                         while (avcodec_receive_frame(vDec, frm) == 0 && inst->running.load()) {
                             int w = frm->width, h = frm->height;
-                            if (w > 0 && h > 0) {
-                                obs_source_frame of{};
-                                bool frameReady = false;
-                            if (inst->source && obs_source_showing(inst->source)) {
-                                if ((frm->format == AV_PIX_FMT_YUV420P || frm->format == AV_PIX_FMT_YUVJ420P) &&
-                                    frm->data[0] && frm->data[1] && frm->data[2]) {
-                                    of.data[0] = frm->data[0]; of.data[1] = frm->data[1]; of.data[2] = frm->data[2];
-                                    of.linesize[0] = uint32_t(frm->linesize[0]);
-                                    of.linesize[1] = uint32_t(frm->linesize[1]);
-                                    of.linesize[2] = uint32_t(frm->linesize[2]);
-                                    of.format = VIDEO_FORMAT_I420;
-                                    frameReady = true;
-                                } else if (frm->format == AV_PIX_FMT_NV12 && frm->data[0] && frm->data[1]) {
-                                    of.data[0] = frm->data[0]; of.data[1] = frm->data[1];
-                                    of.linesize[0] = uint32_t(frm->linesize[0]);
-                                    of.linesize[1] = uint32_t(frm->linesize[1]);
-                                    of.format = VIDEO_FORMAT_NV12;
-                                    frameReady = true;
-                                } else {
-                                    if (!sws || swsW != w || swsH != h || swsFmt != frm->format) {
-                                        if (sws) sws_freeContext(sws);
-                                        sws = sws_getContext(w, h, static_cast<AVPixelFormat>(frm->format),
-                                                             w, h, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
-                                        swsW = w; swsH = h; swsFmt = frm->format;
-                                        i420Buf.resize(size_t(w) * size_t(h) * 3 / 2);
+                            if (w > 0 && h > 0 && inst->source) {
+                                inst->last_width.store(w, std::memory_order_relaxed);
+                                inst->last_height.store(h, std::memory_order_relaxed);
+                                inst->video_frames.fetch_add(1, std::memory_order_relaxed);
+                                obs_source_t *ref = obs_source_get_ref(inst->source);
+                                if (ref) {
+                                    if (obs_source_showing(ref)) {
+                                        obs_source_frame of{};
+                                        bool frameReady = false;
+                                        if ((frm->format == AV_PIX_FMT_YUV420P || frm->format == AV_PIX_FMT_YUVJ420P) &&
+                                            frm->data[0] && frm->data[1] && frm->data[2]) {
+                                            of.data[0] = frm->data[0]; of.data[1] = frm->data[1]; of.data[2] = frm->data[2];
+                                            of.linesize[0] = uint32_t(frm->linesize[0]);
+                                            of.linesize[1] = uint32_t(frm->linesize[1]);
+                                            of.linesize[2] = uint32_t(frm->linesize[2]);
+                                            of.format = VIDEO_FORMAT_I420;
+                                            frameReady = true;
+                                        } else if (frm->format == AV_PIX_FMT_NV12 && frm->data[0] && frm->data[1]) {
+                                            of.data[0] = frm->data[0]; of.data[1] = frm->data[1];
+                                            of.linesize[0] = uint32_t(frm->linesize[0]);
+                                            of.linesize[1] = uint32_t(frm->linesize[1]);
+                                            of.format = VIDEO_FORMAT_NV12;
+                                            frameReady = true;
+                                        } else {
+                                            const int cw = (w + 1) / 2;
+                                            const int ch_h = (h + 1) / 2;
+                                            const size_t ySize = size_t(w) * size_t(h);
+                                            const size_t uvSize = size_t(cw) * size_t(ch_h);
+                                            if (!sws || swsW != w || swsH != h || swsFmt != frm->format) {
+                                                if (sws) sws_freeContext(sws);
+                                                sws = sws_getContext(w, h, static_cast<AVPixelFormat>(frm->format),
+                                                                     w, h, AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
+                                                swsW = w; swsH = h; swsFmt = frm->format;
+                                                i420Buf.resize(ySize + uvSize * 2);
+                                            }
+                                            if (sws) {
+                                                uint8_t *dst[3] = {
+                                                    i420Buf.data(),
+                                                    i420Buf.data() + ySize,
+                                                    i420Buf.data() + ySize + uvSize
+                                                };
+                                                int dstStride[3] = {w, cw, cw};
+                                                sws_scale(sws, frm->data, frm->linesize, 0, h, dst, dstStride);
+                                                of.data[0] = dst[0]; of.data[1] = dst[1]; of.data[2] = dst[2];
+                                                of.linesize[0] = uint32_t(dstStride[0]);
+                                                of.linesize[1] = uint32_t(dstStride[1]);
+                                                of.linesize[2] = uint32_t(dstStride[2]);
+                                                of.format = VIDEO_FORMAT_I420;
+                                                frameReady = true;
+                                            }
+                                        }
+                                        if (frameReady) {
+                                            of.width = uint32_t(w);
+                                            of.height = uint32_t(h);
+                                            of.timestamp = os_gettime_ns();
+                                            bool full = (frm->color_range == AVCOL_RANGE_JPEG || frm->format == AV_PIX_FMT_YUVJ420P);
+                                            of.full_range = full;
+                                            video_format_get_parameters(h >= 720 ? VIDEO_CS_709 : VIDEO_CS_601,
+                                                                        full ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
+                                                                        of.color_matrix, of.color_range_min, of.color_range_max);
+                                            obs_source_output_video(ref, &of);
+                                        }
                                     }
-                                    if (sws) {
-                                        uint8_t *dst[3] = {
-                                            i420Buf.data(),
-                                            i420Buf.data() + size_t(w) * size_t(h),
-                                            i420Buf.data() + size_t(w) * size_t(h) * 5 / 4
-                                        };
-                                        int dstStride[3] = {w, w / 2, w / 2};
-                                        sws_scale(sws, frm->data, frm->linesize, 0, h, dst, dstStride);
-                                        of.data[0] = dst[0]; of.data[1] = dst[1]; of.data[2] = dst[2];
-                                        of.linesize[0] = uint32_t(dstStride[0]);
-                                        of.linesize[1] = uint32_t(dstStride[1]);
-                                        of.linesize[2] = uint32_t(dstStride[2]);
-                                        of.format = VIDEO_FORMAT_I420;
-                                        frameReady = true;
-                                    }
+                                    obs_source_release(ref);
                                 }
-                                if (frameReady) {
-                                    of.width = uint32_t(w);
-                                    of.height = uint32_t(h);
-                                    of.timestamp = os_gettime_ns();
-                                    bool full = (frm->color_range == AVCOL_RANGE_JPEG || frm->format == AV_PIX_FMT_YUVJ420P);
-                                    of.full_range = full;
-                                    video_format_get_parameters(h >= 720 ? VIDEO_CS_709 : VIDEO_CS_601,
-                                                                full ? VIDEO_RANGE_FULL : VIDEO_RANGE_PARTIAL,
-                                                                of.color_matrix, of.color_range_min, of.color_range_max);
-                                    obs_source_t *ref = obs_source_get_ref(inst->source);
-                                    if (ref) {
-                                        obs_source_output_video(ref, &of);
-                                        obs_source_release(ref);
-                                    }
-                                }
-                            }
                             }
                             av_frame_unref(frm);
                         }
@@ -556,40 +644,63 @@ void SrtSourceWorker(SrtSourceInstance *inst)
                     if (avcodec_send_packet(aDec, pkt) == 0) {
                         while (avcodec_receive_frame(aDec, frm) == 0 && inst->running.load()) {
                             int sr = frm->sample_rate > 0 ? frm->sample_rate : 48000;
-                            int ch = std::clamp(frm->ch_layout.nb_channels > 0 ? frm->ch_layout.nb_channels : 2, 1, 2);
-                            if (!swr) {
+                            int inCh = frm->ch_layout.nb_channels > 0 ? frm->ch_layout.nb_channels : 2;
+                            int ch = std::clamp(inCh, 1, 2);
+                            if (!swr || swrSr != sr || swrInCh != inCh || swrOutCh != ch || swrFmt != frm->format) {
+                                if (swr) swr_free(&swr);
+                                AVChannelLayout inLayout{};
                                 AVChannelLayout outLayout{};
+                                if (frm->ch_layout.nb_channels > 0) {
+                                    av_channel_layout_copy(&inLayout, &frm->ch_layout);
+                                } else {
+                                    av_channel_layout_default(&inLayout, inCh);
+                                }
                                 av_channel_layout_default(&outLayout, ch);
                                 swr_alloc_set_opts2(&swr, &outLayout, AV_SAMPLE_FMT_FLTP, 48000,
-                                                    &frm->ch_layout, static_cast<AVSampleFormat>(frm->format), sr, 0, nullptr);
+                                                    &inLayout, static_cast<AVSampleFormat>(frm->format), sr, 0, nullptr);
                                 if (swr && swr_init(swr) < 0) swr_free(&swr);
+                                av_channel_layout_uninit(&inLayout);
                                 av_channel_layout_uninit(&outLayout);
+                                swrSr = sr; swrInCh = inCh; swrOutCh = ch; swrFmt = frm->format;
+                                audio_ts_ns = 0;
                             }
-                            if (swr) {
+                            if (swr && frm->nb_samples > 0) {
                                 int outSamples = int(av_rescale_rnd(swr_get_delay(swr, sr) + frm->nb_samples, 48000, sr, AV_ROUND_UP));
-                                if (ch0.size() < static_cast<size_t>(outSamples)) {
-                                    ch0.resize(static_cast<size_t>(outSamples));
-                                    ch1.resize(static_cast<size_t>(outSamples));
-                                }
-                                uint8_t *outPlanes[2] = {
-                                    reinterpret_cast<uint8_t *>(ch0.data()),
-                                    reinterpret_cast<uint8_t *>(ch1.data())
-                                };
-                                int got = swr_convert(swr, outPlanes, outSamples,
-                                                      const_cast<const uint8_t **>(frm->extended_data), frm->nb_samples);
-                                if (got > 0) {
-                                    obs_source_audio oa{};
-                                    oa.data[0] = outPlanes[0];
-                                    if (ch > 1) oa.data[1] = outPlanes[1];
-                                    oa.frames = uint32_t(got);
-                                    oa.samples_per_sec = 48000;
-                                    oa.format = AUDIO_FORMAT_FLOAT_PLANAR;
-                                    oa.speakers = ChannelsToObsSpeakers(ch);
-                                    oa.timestamp = os_gettime_ns();
-                                    obs_source_t *ref = obs_source_get_ref(inst->source);
-                                    if (ref) {
-                                        obs_source_output_audio(ref, &oa);
-                                        obs_source_release(ref);
+                                if (outSamples > 0) {
+                                    if (ch0.size() < static_cast<size_t>(outSamples)) {
+                                        ch0.resize(static_cast<size_t>(outSamples));
+                                        ch1.resize(static_cast<size_t>(outSamples));
+                                    }
+                                    uint8_t *outPlanes[2] = {
+                                        reinterpret_cast<uint8_t *>(ch0.data()),
+                                        reinterpret_cast<uint8_t *>(ch1.data())
+                                    };
+                                    int got = swr_convert(swr, outPlanes, outSamples,
+                                                          const_cast<const uint8_t **>(frm->extended_data), frm->nb_samples);
+                                    if (got > 0) {
+                                        const uint64_t now_ns = os_gettime_ns();
+                                        if (audio_ts_ns == 0 ||
+                                            audio_ts_ns + 150000000ULL < now_ns ||
+                                            now_ns + 150000000ULL < audio_ts_ns) {
+                                            audio_ts_ns = now_ns;
+                                        }
+                                        obs_source_audio oa{};
+                                        oa.data[0] = outPlanes[0];
+                                        if (ch > 1) oa.data[1] = outPlanes[1];
+                                        oa.frames = uint32_t(got);
+                                        oa.samples_per_sec = 48000;
+                                        oa.format = AUDIO_FORMAT_FLOAT_PLANAR;
+                                        oa.speakers = ChannelsToObsSpeakers(ch);
+                                        oa.timestamp = audio_ts_ns;
+                                        audio_ts_ns += (uint64_t(got) * 1000000000ULL) / 48000ULL;
+                                        inst->last_audio_sr.store(48000, std::memory_order_relaxed);
+                                        inst->last_audio_ch.store(ch, std::memory_order_relaxed);
+                                        inst->audio_frames.fetch_add(1, std::memory_order_relaxed);
+                                        obs_source_t *ref = obs_source_get_ref(inst->source);
+                                        if (ref) {
+                                            obs_source_output_audio(ref, &oa);
+                                            obs_source_release(ref);
+                                        }
                                     }
                                 }
                             }
@@ -615,23 +726,32 @@ void SrtSourceWorker(SrtSourceInstance *inst)
             av_freep(&avio->buffer);
             avio_context_free(&avio);
         }
+        inst->connected.store(false);
         if (inst->active_sock.exchange(SRT_INVALID_SOCK) == sock) srt_close(sock);
 
+        if (std::chrono::steady_clock::now() - connected_at >= std::chrono::seconds(3)) {
+            fail_streak = 0;
+        }
         if (!inst->running.load() || !reconnect) break;
-        for (int i = 0; i < 12 && inst->running.load(); ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        inst->reconnects.fetch_add(1, std::memory_order_relaxed);
+        const int backoff_ms = (fail_streak == 0) ? 1200 : (fail_streak == 1 ? 2500 : 4000);
+        if (fail_streak < 3) ++fail_streak;
+        SleepInterruptible(inst->running, backoff_ms);
     }
+    inst->connected.store(false);
 }
 
 void StopSrtSourceWorker(SrtSourceInstance *inst)
 {
+    if (!inst) return;
     inst->running.store(false);
     SRTSOCKET s = inst->active_sock.exchange(SRT_INVALID_SOCK);
     if (s != SRT_INVALID_SOCK) srt_close(s);
     if (inst->worker.joinable()) inst->worker.join();
+    inst->connected.store(false);
 }
 
-const char *srt_src_get_name(void *) { return NTR("Fuente SRT (Wi-Fi / Datos moviles)", "Fonte SRT (Wi-Fi / Dados móveis)", "SRT Source (Wi-Fi / Cellular)"); }
+const char *srt_src_get_name(void *) { return NTR("Fuente SRT (Wi-Fi / Datos móviles)", "Fonte SRT (Wi-Fi / Dados móveis)", "SRT Source (Wi-Fi / Cellular)"); }
 
 void srt_src_get_defaults(obs_data_t *s)
 {
@@ -649,40 +769,67 @@ obs_properties_t *srt_src_get_properties(void *)
 {
     obs_properties_t *p = obs_properties_create();
     obs_properties_add_text(p, "info",
-        "Recibe video y audio SRT por Wi-Fi o datos moviles (4G/5G).\n"
-        "- Caller: conecta a un servidor/OBS/vMix/MediaMTX remoto.\n"
-        "- Listener: recibe conexion entrante en el puerto local de este telefono.",
+        NTR("Recibe video y audio SRT por Wi-Fi o datos móviles (4G/5G).\n"
+            "- Caller: conecta a un servidor/OBS/vMix/MediaMTX remoto.\n"
+            "- Listener: recibe conexión entrante en el puerto local de este teléfono.",
+            "Recebe vídeo e áudio SRT por Wi-Fi ou dados móveis (4G/5G).\n"
+            "- Caller: conecta a um servidor/OBS/vMix/MediaMTX remoto.\n"
+            "- Listener: recebe conexão de entrada na porta local deste celular.",
+            "Receives SRT video and audio over Wi-Fi or cellular data (4G/5G).\n"
+            "- Caller: connects to a remote server/OBS/vMix/MediaMTX.\n"
+            "- Listener: listens for an incoming connection on this phone's local port."),
         OBS_TEXT_INFO);
-    obs_property_t *mode = obs_properties_add_list(p, "srt_mode", "Modo SRT", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
-    obs_property_list_add_string(mode, "Caller (Conectar a URL / IP remota)", "caller");
-    obs_property_list_add_string(mode, "Listener (Esperar conexion en este telefono)", "listener");
-    obs_properties_add_text(p, "srt_url", "URL o IP remota (ej: srt://IP:9999 o 192.168.1.10)", OBS_TEXT_DEFAULT);
-    obs_properties_add_int(p, "srt_port", "Puerto SRT", 1024, 65535, 1);
-    obs_properties_add_int(p, "srt_latency_ms", "Latencia SRT (ms, 200 Wi-Fi / 400 datos)", 20, 4000, 10);
-    obs_properties_add_text(p, "srt_streamid", "Stream ID (opcional)", OBS_TEXT_DEFAULT);
-    obs_properties_add_text(p, "srt_passphrase", "Contrasena AES (opcional, 10+ chars)", OBS_TEXT_PASSWORD);
-    obs_properties_add_bool(p, "enable_audio", "Activar audio de la fuente SRT");
-    obs_properties_add_bool(p, "reconnect", "Reconexion automatica (Wi-Fi / 4G)");
+    obs_property_t *mode = obs_properties_add_list(p, "srt_mode",
+        NTR("Modo SRT", "Modo SRT", "SRT Mode"),
+        OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(mode,
+        NTR("Caller (Conectar a URL / IP remota)", "Caller (Conectar a URL / IP remoto)", "Caller (Connect to remote URL / IP)"), "caller");
+    obs_property_list_add_string(mode,
+        NTR("Listener (Esperar conexión en este teléfono)", "Listener (Aguardar conexão neste celular)", "Listener (Wait for connection on this phone)"), "listener");
+    obs_properties_add_text(p, "srt_url",
+        NTR("URL o IP remota (ej: srt://IP:9999 o 192.168.1.10)",
+            "URL ou IP remoto (ex: srt://IP:9999 ou 192.168.1.10)",
+            "Remote URL or IP (e.g. srt://IP:9999 or 192.168.1.10)"),
+        OBS_TEXT_DEFAULT);
+    obs_properties_add_int(p, "srt_port",
+        NTR("Puerto SRT", "Porta SRT", "SRT Port"), 1024, 65535, 1);
+    obs_properties_add_int(p, "srt_latency_ms",
+        NTR("Latencia SRT (ms, 200 Wi-Fi / 400 datos)",
+            "Latência SRT (ms, 200 Wi-Fi / 400 dados)",
+            "SRT Latency (ms, 200 Wi-Fi / 400 cellular)"), 20, 4000, 10);
+    obs_properties_add_text(p, "srt_streamid",
+        NTR("Stream ID (opcional)", "Stream ID (opcional)", "Stream ID (optional)"), OBS_TEXT_DEFAULT);
+    obs_properties_add_text(p, "srt_passphrase",
+        NTR("Contraseña AES (opcional, 10+ caracteres)",
+            "Senha AES (opcional, 10+ caracteres)",
+            "AES Passphrase (optional, 10+ chars)"), OBS_TEXT_PASSWORD);
+    obs_properties_add_bool(p, "enable_audio",
+        NTR("Activar audio de la fuente SRT", "Ativar áudio da fonte SRT", "Enable SRT source audio"));
+    obs_properties_add_bool(p, "reconnect",
+        NTR("Reconexión automática (Wi-Fi / 4G)", "Reconexão automática (Wi-Fi / 4G)", "Auto-reconnect (Wi-Fi / 4G)"));
     return p;
 }
 
 void srt_src_update(void *data, obs_data_t *s)
 {
     auto *inst = static_cast<SrtSourceInstance *>(data);
+    if (!inst || !s) return;
     StopSrtSourceWorker(inst);
+    bool shouldStart = false;
     {
         std::lock_guard<std::mutex> lock(inst->cfg_mutex);
-        std::string mode = obs_data_get_string(s, "srt_mode");
-        std::string url = obs_data_get_string(s, "srt_url");
+        std::string mode = SafeStr(s, "srt_mode");
+        std::string url = SafeStr(s, "srt_url");
         int port = int(obs_data_get_int(s, "srt_port"));
         int lat = int(obs_data_get_int(s, "srt_latency_ms"));
-        std::string sid = obs_data_get_string(s, "srt_streamid");
-        std::string pass = obs_data_get_string(s, "srt_passphrase");
+        std::string sid = SafeStr(s, "srt_streamid");
+        std::string pass = SafeStr(s, "srt_passphrase");
         inst->ep = ParseSrtConfig(url, mode, port, lat, sid, pass);
         inst->auto_reconnect = obs_data_get_bool(s, "reconnect");
         inst->enable_audio = obs_data_get_bool(s, "enable_audio");
+        shouldStart = (inst->ep.mode == "listener" || !inst->ep.host.empty());
     }
-    if (inst->ep.mode == "listener" || !inst->ep.host.empty()) {
+    if (shouldStart) {
         inst->running.store(true);
         inst->worker = std::thread(SrtSourceWorker, inst);
     }
@@ -692,6 +839,10 @@ void *srt_src_create(obs_data_t *s, obs_source_t *src)
 {
     auto *inst = new SrtSourceInstance();
     inst->source = src;
+    {
+        std::lock_guard<std::mutex> lock(g_srt_src_mutex);
+        g_active_srt_sources.push_back(inst);
+    }
     obs_source_set_async_unbuffered(src, false);
     srt_src_update(inst, s);
     return inst;
@@ -701,6 +852,11 @@ void srt_src_destroy(void *data)
 {
     auto *inst = static_cast<SrtSourceInstance *>(data);
     if (!inst) return;
+    {
+        std::lock_guard<std::mutex> lock(g_srt_src_mutex);
+        auto it = std::find(g_active_srt_sources.begin(), g_active_srt_sources.end(), inst);
+        if (it != g_active_srt_sources.end()) g_active_srt_sources.erase(it);
+    }
     StopSrtSourceWorker(inst);
     delete inst;
 }
@@ -789,6 +945,7 @@ void UpdateOutStatus(SrtOutputInstance *o, const std::string &st, const std::str
 
 void SrtOutputSenderLoop(SrtOutputInstance *o)
 {
+    pthread_setname_np(pthread_self(), "OBS-SrtOut");
     MobileReconnect retry;
     while (o->running.load()) {
         UpdateOutStatus(o, o->ep.mode == "listener" ? "Esperando conexion..." : "Conectando...",
@@ -965,12 +1122,12 @@ void *srt_out_create(obs_data_t *s, obs_output_t *output)
     auto *o = new SrtOutputInstance();
     o->output = output;
     if (s) {
-        std::string mode = obs_data_get_string(s, "mode");
-        std::string host = obs_data_get_string(s, "host");
+        std::string mode = SafeStr(s, "mode");
+        std::string host = SafeStr(s, "host");
         int port = int(obs_data_get_int(s, "port"));
         int lat = int(obs_data_get_int(s, "latency_ms"));
-        std::string sid = obs_data_get_string(s, "streamid");
-        std::string pass = obs_data_get_string(s, "passphrase");
+        std::string sid = SafeStr(s, "streamid");
+        std::string pass = SafeStr(s, "passphrase");
         o->ep = ParseSrtConfig(host, mode, port, lat, sid, pass);
         o->v_bitrate = int(obs_data_get_int(s, "bitrate_kbps")) * 1000;
         if (o->v_bitrate < 300000) o->v_bitrate = 3500000;
@@ -980,6 +1137,7 @@ void *srt_out_create(obs_data_t *s, obs_output_t *output)
 
 void srt_out_stop_internal(SrtOutputInstance *o)
 {
+    if (!o) return;
     {
         std::lock_guard<std::mutex> lock(o->q_mutex);
         o->running.store(false);
@@ -1013,6 +1171,7 @@ void srt_out_destroy(void *data)
 bool srt_out_start(void *data)
 {
     auto *o = static_cast<SrtOutputInstance *>(data);
+    if (!o) return false;
     srt_out_stop_internal(o);
     if (!obs_output_can_begin_data_capture(o->output, 0))
         return false;
@@ -1048,6 +1207,7 @@ bool srt_out_start(void *data)
 void srt_out_stop(void *data, uint64_t)
 {
     auto *o = static_cast<SrtOutputInstance *>(data);
+    if (!o) return;
     obs_output_end_data_capture(o->output);
     srt_out_stop_internal(o);
 }
@@ -1111,6 +1271,7 @@ std::string JsonEscape(const std::string &in)
     for (char c : in) {
         if (c == '"' || c == '\\') o.push_back('\\');
         if (c == '\n') o += "\\n";
+        else if (c == '\t') o += "\\t";
         else if (c != '\r') o.push_back(c);
     }
     return o;
@@ -1269,4 +1430,60 @@ extern "C" __attribute__((visibility("default"))) bool obs_android_srt_output_st
                   active ? "true" : "false", JsonEscape(state).c_str(), JsonEscape(detail).c_str(),
                   kbps, rtt, (long long)lost, (long long)retrans, (unsigned long long)upSec);
     return true;
+}
+
+extern "C" size_t android_srt_diagnostics_json(char *out_buf, size_t out_cap)
+{
+    if (!out_buf || out_cap < 4) return 0;
+    bool toolActive = false;
+    {
+        std::lock_guard<std::mutex> lock(g_srt_tool_mutex);
+        toolActive = (g_srt_tool_out && obs_output_active(g_srt_tool_out));
+    }
+    std::ostringstream oss;
+    {
+        std::lock_guard<std::mutex> lock(g_srt_src_mutex);
+        oss << "{\"toolOutputActive\":" << (toolActive ? "true" : "false")
+            << ",\"activeSources\":" << g_active_srt_sources.size() << ",\"sources\":[";
+        bool first = true;
+        for (SrtSourceInstance *inst : g_active_srt_sources) {
+            if (!inst) continue;
+            if (!first) oss << ',';
+            first = false;
+            std::string mode;
+            int port = 0, lat = 0;
+            bool encrypted = false, hasStreamId = false, autoRec = false, audioEn = false;
+            {
+                std::lock_guard<std::mutex> cfgLock(inst->cfg_mutex);
+                mode = inst->ep.mode;
+                port = inst->ep.port;
+                lat = inst->ep.latency_ms;
+                encrypted = !inst->ep.passphrase.empty();
+                hasStreamId = !inst->ep.streamid.empty();
+                autoRec = inst->auto_reconnect;
+                audioEn = inst->enable_audio;
+            }
+            oss << "{\"mode\":\"" << JsonEscape(mode)
+                << "\",\"port\":" << port
+                << ",\"latencyMs\":" << lat
+                << ",\"encrypted\":" << (encrypted ? "true" : "false")
+                << ",\"hasStreamId\":" << (hasStreamId ? "true" : "false")
+                << ",\"audioEnabled\":" << (audioEn ? "true" : "false")
+                << ",\"autoReconnect\":" << (autoRec ? "true" : "false")
+                << ",\"connected\":" << (inst->connected.load(std::memory_order_relaxed) ? "true" : "false")
+                << ",\"width\":" << inst->last_width.load(std::memory_order_relaxed)
+                << ",\"height\":" << inst->last_height.load(std::memory_order_relaxed)
+                << ",\"audioSr\":" << inst->last_audio_sr.load(std::memory_order_relaxed)
+                << ",\"audioCh\":" << inst->last_audio_ch.load(std::memory_order_relaxed)
+                << ",\"videoFrames\":" << inst->video_frames.load(std::memory_order_relaxed)
+                << ",\"audioFrames\":" << inst->audio_frames.load(std::memory_order_relaxed)
+                << ",\"reconnects\":" << inst->reconnects.load(std::memory_order_relaxed) << '}';
+        }
+        oss << "]}";
+    }
+    const std::string s = oss.str();
+    const size_t n = std::min(s.size(), out_cap - 1);
+    std::memcpy(out_buf, s.data(), n);
+    out_buf[n] = '\0';
+    return n;
 }

@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import org.json.JSONObject;
 
 public final class NdiDiscoveryManager {
     private static final String TAG = "ObsNdiDiscovery";
@@ -41,8 +42,8 @@ public final class NdiDiscoveryManager {
     private static final Runnable sAutoStop = NdiDiscoveryManager::stopDiscovery;
     private static Context sAppCtx;
     private static long sLastScanStartedMs = 0L;
-    private static boolean sRunning = false;
-    private static boolean sOmtRunning = false;
+    private static volatile boolean sRunning = false;
+    private static volatile boolean sOmtRunning = false;
 
     public static synchronized void initContext(Context ctx) {
         if (ctx != null) sAppCtx = ctx.getApplicationContext();
@@ -63,8 +64,9 @@ public final class NdiDiscoveryManager {
                 sMulticastLock.setReferenceCounted(false);
                 sMulticastLock.acquire();
             }
-            sNsdManager = (NsdManager) app.getSystemService(Context.NSD_SERVICE);
-            if (sNsdManager == null) return;
+            final NsdManager nsd = (NsdManager) app.getSystemService(Context.NSD_SERVICE);
+            sNsdManager = nsd;
+            if (nsd == null) return;
             sListener = new NsdManager.DiscoveryListener() {
                 @Override
                 public void onDiscoveryStarted(String regType) {
@@ -73,11 +75,11 @@ public final class NdiDiscoveryManager {
 
                 @Override
                 public void onServiceFound(NsdServiceInfo service) {
-                    if (service == null || service.getServiceName() == null) return;
+                    if (!sRunning || service == null || service.getServiceName() == null) return;
                     final String rawName = service.getServiceName();
                     sDiscovered.putIfAbsent(rawName, "");
                     try {
-                        sNsdManager.resolveService(service, new NsdManager.ResolveListener() {
+                        nsd.resolveService(service, new NsdManager.ResolveListener() {
                             @Override
                             public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
                                 Log.d(TAG, "mDNS resolve failed (" + errorCode + ") for " + rawName);
@@ -116,7 +118,7 @@ public final class NdiDiscoveryManager {
                 @Override
                 public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
             };
-            sNsdManager.discoverServices(NDI_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, sListener);
+            nsd.discoverServices(NDI_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, sListener);
             sRunning = true;
 
             if (!sOmtRunning) {
@@ -128,11 +130,11 @@ public final class NdiDiscoveryManager {
 
                     @Override
                     public void onServiceFound(NsdServiceInfo service) {
-                        if (service == null || service.getServiceName() == null) return;
+                        if (!sOmtRunning || service == null || service.getServiceName() == null) return;
                         final String rawName = service.getServiceName();
                         sDiscoveredOmt.putIfAbsent(rawName, "");
                         try {
-                            sNsdManager.resolveService(service, new NsdManager.ResolveListener() {
+                            nsd.resolveService(service, new NsdManager.ResolveListener() {
                                 @Override
                                 public void onResolveFailed(NsdServiceInfo serviceInfo, int errorCode) {
                                     Log.d(TAG, "mDNS OMT resolve failed (" + errorCode + ") for " + rawName);
@@ -172,7 +174,7 @@ public final class NdiDiscoveryManager {
                     public void onStopDiscoveryFailed(String serviceType, int errorCode) {}
                 };
                 try {
-                    sNsdManager.discoverServices(OMT_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, sOmtListener);
+                    nsd.discoverServices(OMT_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, sOmtListener);
                     sOmtRunning = true;
                 } catch (Throwable t) {
                     Log.w(TAG, "OMT mDNS discoverServices failed: " + t.getMessage());
@@ -335,17 +337,40 @@ public final class NdiDiscoveryManager {
         return null;
     }
 
+    public static JSONObject getDiagnosticSnapshot(Context ctx) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("mdnsNdiRunning", sRunning);
+            o.put("mdnsOmtRunning", sOmtRunning);
+            o.put("discoveredNdiCount", sDiscovered.size());
+            o.put("discoveredOmtCount", sDiscoveredOmt.size());
+            if (ctx != null) {
+                File f = new File(new File(ctx.getFilesDir(), "obs-studio/ndi"), "libndi.so");
+                o.put("internalLibInstalled", f.isFile() && f.length() > 64);
+                o.put("internalLibBytes", f.isFile() ? f.length() : 0L);
+            }
+        } catch (Throwable ignored) {}
+        return o;
+    }
+
     public static String installNdiLibrary(Context ctx, String sourcePath) {
         if (ctx == null || sourcePath == null || sourcePath.isEmpty()) {
-            return "ERR\tRuta de archivo vacía.";
+            return "ERR\t" + ObsLanguage.t(ctx,
+                    "Ruta de archivo vacía.",
+                    "Caminho de arquivo vazio.",
+                    "Empty file path.");
         }
         File src = new File(sourcePath);
         if (!src.isFile() || !src.canRead()) {
-            return "ERR\tNo se puede leer el archivo: " + sourcePath;
+            return "ERR\t" + ObsLanguage.t(ctx,
+                    "No se puede leer el archivo: ",
+                    "Não é possível ler o arquivo: ",
+                    "Cannot read file: ") + src.getName();
         }
         File dst = getInternalNdiLibFile(ctx);
         File tmp = new File(dst.getParentFile(), "libndi.so.tmp." + System.nanoTime());
         String lower = src.getName().toLowerCase(Locale.US);
+        boolean installed = false;
         try {
             if (lower.endsWith(".zip") || lower.endsWith(".aar") || lower.endsWith(".apk")) {
                 String matchEntry = null;
@@ -354,7 +379,10 @@ public final class NdiDiscoveryManager {
                     int entries = 0;
                     while ((e = zis.getNextEntry()) != null) {
                         if (++entries > MAX_NDI_ZIP_ENTRIES) {
-                            return "ERR\tArchivo comprimido excede el límite de entradas (" + MAX_NDI_ZIP_ENTRIES + ").";
+                            return "ERR\t" + ObsLanguage.t(ctx,
+                                    "Archivo comprimido excede el límite de entradas (" + MAX_NDI_ZIP_ENTRIES + ").",
+                                    "Arquivo compactado excede o limite de entradas (" + MAX_NDI_ZIP_ENTRIES + ").",
+                                    "Archive exceeds entry limit (" + MAX_NDI_ZIP_ENTRIES + ").");
                         }
                         String n = e.getName().replace('\\', '/');
                         if (e.isDirectory() || n.contains("..") || !n.toLowerCase(Locale.US).endsWith("libndi.so")) continue;
@@ -373,7 +401,10 @@ public final class NdiDiscoveryManager {
                     }
                 }
                 if (matchEntry == null) {
-                    return "ERR\tEl paquete no contiene ningún libndi.so válido para Android ARM64 (arm64-v8a).";
+                    return "ERR\t" + ObsLanguage.t(ctx,
+                            "El paquete no contiene ningún libndi.so válido para Android ARM64 (arm64-v8a).",
+                            "O pacote não contém nenhum libndi.so válido para Android ARM64 (arm64-v8a).",
+                            "Package does not contain a valid Android ARM64 (arm64-v8a) libndi.so.");
                 }
                 try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(src)))) {
                     ZipEntry e;
@@ -381,7 +412,10 @@ public final class NdiDiscoveryManager {
                     int entries = 0;
                     while ((e = zis.getNextEntry()) != null) {
                         if (++entries > MAX_NDI_ZIP_ENTRIES) {
-                            return "ERR\tArchivo comprimido excede el límite de entradas.";
+                            return "ERR\t" + ObsLanguage.t(ctx,
+                                    "Archivo comprimido excede el límite de entradas.",
+                                    "Arquivo compactado excede o limite de entradas.",
+                                    "Archive exceeds entry limit.");
                         }
                         if (e.getName().replace('\\', '/').equals(matchEntry)) {
                             long written = 0L;
@@ -390,7 +424,10 @@ public final class NdiDiscoveryManager {
                                 while ((r = zis.read(buf)) != -1) {
                                     written += r;
                                     if (written > MAX_NDI_LIB_BYTES) {
-                                        return "ERR\tlibndi.so excede el límite de 64 MiB.";
+                                        return "ERR\t" + ObsLanguage.t(ctx,
+                                                "libndi.so excede el límite de 64 MiB.",
+                                                "libndi.so excede o limite de 64 MiB.",
+                                                "libndi.so exceeds the 64 MiB limit.");
                                     }
                                     out.write(buf, 0, r);
                                 }
@@ -401,7 +438,10 @@ public final class NdiDiscoveryManager {
                 }
             } else {
                 if (src.length() > MAX_NDI_LIB_BYTES) {
-                    return "ERR\tlibndi.so excede el límite de 64 MiB.";
+                    return "ERR\t" + ObsLanguage.t(ctx,
+                            "libndi.so excede el límite de 64 MiB.",
+                            "libndi.so excede o limite de 64 MiB.",
+                            "libndi.so exceeds the 64 MiB limit.");
                 }
                 try (InputStream in = new FileInputStream(src); FileOutputStream out = new FileOutputStream(tmp)) {
                     byte[] buf = new byte[65536];
@@ -410,7 +450,10 @@ public final class NdiDiscoveryManager {
                     while ((r = in.read(buf)) != -1) {
                         written += r;
                         if (written > MAX_NDI_LIB_BYTES) {
-                            return "ERR\tlibndi.so excede el límite de 64 MiB.";
+                            return "ERR\t" + ObsLanguage.t(ctx,
+                                    "libndi.so excede el límite de 64 MiB.",
+                                    "libndi.so excede o limite de 64 MiB.",
+                                    "libndi.so exceeds the 64 MiB limit.");
                         }
                         out.write(buf, 0, r);
                     }
@@ -418,7 +461,6 @@ public final class NdiDiscoveryManager {
             }
             String valErr = validateStagedNdiFile(tmp);
             if (valErr != null) {
-                tmp.delete();
                 return "ERR\t" + valErr;
             }
             tmp.setReadable(false, false);
@@ -427,15 +469,25 @@ public final class NdiDiscoveryManager {
             tmp.setExecutable(true, true);
             tmp.setWritable(false, false);
             if (!tmp.renameTo(dst)) {
-                tmp.delete();
-                return "ERR\tNo se pudo reemplazar libndi.so de forma atómica.";
+                return "ERR\t" + ObsLanguage.t(ctx,
+                        "No se pudo reemplazar libndi.so de forma atómica.",
+                        "Não foi possível substituir libndi.so de forma atômica.",
+                        "Could not atomically replace libndi.so.");
             }
+            installed = true;
             Log.i(TAG, "Installed libndi.so -> " + dst.getAbsolutePath() + " (" + dst.length() + " bytes)");
             return "OK\t" + dst.getAbsolutePath();
         } catch (Exception e) {
-            tmp.delete();
             Log.e(TAG, "installNdiLibrary failed", e);
-            return "ERR\tError instalando libndi.so: " + e.getMessage();
+            return "ERR\t" + ObsLanguage.t(ctx,
+                    "Error instalando libndi.so: ",
+                    "Erro ao instalar libndi.so: ",
+                    "Error installing libndi.so: ") + e.getMessage();
+        } finally {
+            if (!installed && tmp.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
         }
     }
 

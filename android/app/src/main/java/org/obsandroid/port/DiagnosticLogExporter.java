@@ -486,6 +486,17 @@ public final class DiagnosticLogExporter {
         } catch (Throwable t) {
             sb.append("(LiveGraphicsManager error: ").append(t.getMessage()).append(")\n");
         }
+        sb.append("-- Network Inputs Snapshot (NDI / SRT / RIST) --\n");
+        try {
+            sb.append(prettyJson(NdiDiscoveryManager.getDiagnosticSnapshot(app))).append('\n');
+        } catch (Throwable t) {
+            sb.append("(NdiDiscoveryManager error: ").append(t.getMessage()).append(")\n");
+        }
+        try {
+            sb.append(prettyJson(NativeBridge.getNetworkSourcesDiagnostics())).append('\n');
+        } catch (Throwable t) {
+            sb.append("(Network sources diagnostics unavailable: ").append(t.getMessage()).append(")\n");
+        }
         sb.append("-- Device Diagnostics (Encoders, Network, Audio, Runtimes) --\n");
         sb.append(prettyJson(DeviceDiagnostics.getDiagnosticsJson(app))).append('\n');
 

@@ -24,8 +24,17 @@ final class BondedSrt implements AutoCloseable {
 
     BondedSrt(Context app, String host, int port) throws IOException {
         if (host == null || host.trim().isEmpty() || host.contains("/") || port < 1 || port > 65535)
-            throw new IOException("Receptor SRTLA inválido");
-        cm = app.getSystemService(ConnectivityManager.class);
+            throw new IOException(ObsLanguage.t(app,
+                    "Receptor SRTLA inválido",
+                    "Receptor SRTLA inválido",
+                    "Invalid SRTLA receiver"));
+        cm = app != null ? app.getSystemService(ConnectivityManager.class) : null;
+        if (cm == null) {
+            throw new IOException(ObsLanguage.t(app,
+                    "Servicio de conectividad no disponible",
+                    "Serviço de conectividade indisponível",
+                    "Connectivity service unavailable"));
+        }
         long h = 0L;
         try {
             h = NativeBridge.rustSrtlaCreate();
@@ -45,7 +54,10 @@ final class BondedSrt implements AutoCloseable {
             watch(1, NetworkCapabilities.TRANSPORT_CELLULAR, host, port);
         } catch (RuntimeException ex) {
             close();
-            throw new IOException("No se pudo solicitar la red", ex);
+            throw new IOException(ObsLanguage.t(app,
+                    "No se pudo solicitar la red",
+                    "Não foi possível solicitar a rede",
+                    "Could not request network"), ex);
         }
     }
 
